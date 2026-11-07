@@ -1,0 +1,828 @@
+{
+  "totals": {
+    "files": 163,
+    "files_failed": 0,
+    "calls_seen": 4835,
+    "calls_gated": 4635,
+    "calls_skipped_credential_shape": 20,
+    "calls_kept": 1660
+  },
+  "per_session_cap": 30,
+  "per_file": [
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-infra-pi-harness-_meta-liquid-surface-2026-11-06-a-hmr--/2026-11-07T04-42-36-144Z_01a1b450-caea-72ac-9dfe-fed59c61351f.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_6634f2beb0220ce7671ab23b97fa79abaf1a11cbe9f727273c3ddabdf9b69243/transcript.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A31417e20-7308-4bd7-99e5-8d564cef8ba2_3Adelegate-task_3Ab10f648c-ad29-443d-96a4-b238bc9854d6/transcript.jsonl",
+      "gated": 41,
+      "kept": 30
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_31d270e3-0768-40fb-9f08-8ddccb1ec523/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-87f33a02-7968-4d12-a84b-965182a47c47/transcript.jsonl",
+      "gated": 220,
+      "kept": 48
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-aa61a351-a061-4c4b-b164-3449bab0a0dd/transcript.jsonl",
+      "gated": 213,
+      "kept": 60
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-18e86883-b5fc-4a70-9151-ac93273ad222/transcript.jsonl",
+      "gated": 232,
+      "kept": 61
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-dabb4275-075a-4fdb-9d13-986b9a2136c4/transcript.jsonl",
+      "gated": 140,
+      "kept": 38
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-f8e4f6eb-27ab-4895-b98f-62c6118cd864/transcript.jsonl",
+      "gated": 68,
+      "kept": 35
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-60341cbe-f726-471e-9cae-9a259b23204b/transcript.jsonl",
+      "gated": 82,
+      "kept": 35
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A08978790-c7a3-46f9-a010-3896224367ab_3Adelegate-task_3Abfe9ac2f-05a3-4cce-b74c-9763f6d5d0c2/transcript.jsonl",
+      "gated": 23,
+      "kept": 23
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-thread_mcp_0fdf166e-a983-44c5-953e-48ceaed511ae_95a7ddc0-d772-477a-8bcf-d4e9314fb2c1_0/transcript.jsonl",
+      "gated": 4,
+      "kept": 4
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A08978790-c7a3-46f9-a010-3896224367ab_3Adelegate-task_3Af44c708b-6893-4a68-91bd-268c3dd6b92f/transcript.jsonl",
+      "gated": 4,
+      "kept": 4
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_baffab202b9e9195e43aacf80476f6da11ff791975f93fde154739c0f825929f/transcript.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A9868724e-cd74-446a-bebf-c017a62cc848_3Adelegate-task_3A0a4c0497-fe50-4e8c-88a0-4fad36b5276b/transcript.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A9868724e-cd74-446a-bebf-c017a62cc848_3Adelegate-task_3A14c54daf-4a4d-41da-89a7-f7af03115572/transcript.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-a033c0bb-7ede-4e70-b05d-037fa8e42ecd/transcript.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-df8cc270-4d84-4753-97ae-71fc75c81013/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3Aedd32eb3-3ed5-4e4f-82c1-d21d026d649d_3Adelegate-task_3A86c43767-e1a7-4a5c-9f4a-e9f3a0f977bf/transcript.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_bcd46f9b52619cbc866dfd3f647712e8f308e120549e3949c02e6c0d8440bb11/transcript.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3Aedd32eb3-3ed5-4e4f-82c1-d21d026d649d_3Adelegate-task_3A29cec9ea-ea90-4b99-a5d3-1e11cc814db5/transcript.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_aff75adcb628de123ebbcb284690ba9dc2596f46ef1dd8ba2e608fa288b81345/transcript.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A0f93450f-eecf-43b9-8792-b3d21b212f5a_3Adelegate-task_3A2b2a890a-13ba-448a-aa63-b90d234f91df/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A9beeb323-aeb6-4d68-b821-87b28c9f607c_3Adelegate-task_3Aa6ee52b0-bf36-488f-9219-100b29401c0a/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A069d7613-c56c-4542-8923-c9147ad57b88_3Adelegate-task_3Ad0204077-2c1e-493d-bbb8-278dd5309edc/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A9beeb323-aeb6-4d68-b821-87b28c9f607c_3Adelegate-task_3Ad8b3efec-9b4f-4634-a1d0-5f7eb04583d1/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-cp_3A069d7613-c56c-4542-8923-c9147ad57b88_3Adelegate-task_3A8405f942-d125-4a4d-8b6a-c5dea2fc78b1/transcript.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_6e5590112f12bf208c6ba39a233159044f5eeb6a89cb59ee4d183e9f3ff4d35d/transcript.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-05T06-53-06-434Z_01a1aa7b-8e01-753e-9baf-07d5a3f30092.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.t3/userdata/pi-durable/pi-mcp_launch_b12e6e5be9f03ac22cb2b7865cab9bf2597e92852b34ef5587162dbce550fdef/transcript.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-05T06-52-58-517Z_01a1aa7b-6f14-75b2-9202-c1c2c5e0fac0.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-05T06-51-13-296Z_01a1aa79-d40f-740a-a84a-d61a83474194.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-05T04-38-04-933Z_01a1a9ff-ef84-7774-a1fb-4aa4ee1c9374.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-infra-throughline-_meta-rewind-now-2026-11-04-scratch-work--/2026-11-04T09-36-29-992Z_01a1a5ea-c928-7582-997b-0d2d537728df.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-infra-throughline-_meta-rewind-now-2026-11-04-scratch-work--/2026-11-04T09-35-01-011Z_01a1a5e9-6d92-7582-997b-0d2a1d2734dd.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-infra-throughline-_meta-rewind-now-2026-11-04-scratch-work--/2026-11-04T09-32-37-422Z_01a1a5e7-3cad-7582-997b-0d28083902aa.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T09-26-02-993Z_01a1a5e1-37f1-7668-ae94-d56b155b3161.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T09-05-49-192Z_01a1a5ce-b288-713b-8424-436503e6fbfb.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T09-05-45-626Z_01a1a5ce-a49a-7715-ab81-5b2e04fbcfd7.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T04-45-43-346Z_01a1a4e0-9232-741a-b9a2-f8311c398952.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T04-42-19-021Z_01a1a4dd-740c-708c-a811-5ebb307a9450.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T04-42-02-482Z_01a1a4dd-3371-706a-96a4-9f89e15f6d80.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T04-23-10-824Z_01a1a4cb-eee7-7545-b7dc-18cd465a54cb.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-04T04-23-08-466Z_01a1a4cb-e5b1-7572-9dbb-3ef9d56bd2cc.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-03T05-05-46-069Z_01a19fcc-9055-72d7-b8cf-90a5f87da52d.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-03T03-56-10-972Z_01a19f8c-db5b-7654-ace0-442de3e327a4.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-03T03-16-49-161Z_01a19f68-d189-73e5-9655-69d00e8e2e1b.jsonl",
+      "gated": 4,
+      "kept": 4
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-02T20-41-04-734Z_01a19dfe-81de-72e1-baa7-a23eb0a611ad.jsonl",
+      "gated": 23,
+      "kept": 23
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-02T20-40-30-483Z_01a19dfd-fc13-7241-baba-fcfb6809d19d.jsonl",
+      "gated": 4,
+      "kept": 4
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-02T05-30-36-310Z_01a19abc-f195-720c-b395-e502f0dd2a3f.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-01T18-50-43-955Z_01a19873-1f72-7652-9ba6-b85b0e5f493f.jsonl",
+      "gated": 8,
+      "kept": 8
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T00-38-43-973Z_01a18a3e-a605-7429-bae4-dc6d06064d9d.jsonl",
+      "gated": 213,
+      "kept": 60
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-11-01T08-59-15-182Z_01a19655-9b6d-7052-a9e8-570b59f8872b.jsonl",
+      "gated": 205,
+      "kept": 35
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T06-45-05-249Z_01a18b8e-0e61-7425-8daf-d0443d6933c5.jsonl",
+      "gated": 140,
+      "kept": 38
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T12-03-39-275Z_01a18cb1-b68b-72cf-928e-e45c1f222b55.jsonl",
+      "gated": 41,
+      "kept": 30
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T06-02-36-361Z_01a18b67-29c8-7231-a31f-7a9ed0d9d048.jsonl",
+      "gated": 82,
+      "kept": 35
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-29T15-36-31-357Z_01a1884e-3d7c-7766-a302-1aec26bac0e1.jsonl",
+      "gated": 232,
+      "kept": 61
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T03-56-26-124Z_01a18af3-a68c-7471-80ca-427ee4fe590f.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-30T01-34-57-534Z_01a18a72-1ffd-71f0-a9a4-073ce61ab795.jsonl",
+      "gated": 68,
+      "kept": 35
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-20T00-45-30-301Z_01a156c5-413c-771b-af6a-c06735c19399.jsonl",
+      "gated": 220,
+      "kept": 48
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-19T15-57-16-985Z_01a154e1-a739-74d3-b7f3-e2e859b05780.jsonl",
+      "gated": 6,
+      "kept": 6
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-19T00-03-12-233Z_01a15178-2ae9-72ed-b17b-12f690f62a64.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-state-throughline-judge-rw061-home-workspace--/2026-10-18T09-02-39-775Z_01a14e3f-b29f-751f-af99-dab89d5db8ee.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-state-throughline-judge-rw061-home-workspace--/2026-10-18T09-02-28-465Z_01a14e3f-8670-751f-af99-dab6c44d6112.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-56-49-085Z_01a14e3a-58bd-739f-a897-ab35e5fca740.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-56-41-831Z_01a14e3a-3c67-739f-a897-ab320a19948a.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-54-30-734Z_01a14e38-3c4e-765a-b3c7-d59b1e63c15d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-54-23-527Z_01a14e38-2027-765a-b3c7-d598540a9f5b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-50-21-262Z_01a14e34-6dce-73d0-8115-478af623d62b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-50-13-938Z_01a14e34-5131-73d0-8115-4789030ccdf0.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-46-53-729Z_01a14e31-4321-74f0-8d86-b41e95c28c7d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-46-46-333Z_01a14e31-263c-74f0-8d86-b41d75b2ea1b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-34-10-380Z_01a14e25-9d4c-73c5-87f0-d191a75ac178.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-34-01-591Z_01a14e25-7af6-73c5-87f0-d18fc00fcb4d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-33-26-267Z_01a14e24-f0fb-76fd-abed-a40551631995.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-.t3-rewind-wcc264-workspace--/2026-10-18T08-33-16-072Z_01a14e24-c927-76fd-abed-a402ff038383.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-17T03-40-54-374Z_01a147f2-c2e6-76ce-b953-615f68927d54.jsonl",
+      "gated": 239,
+      "kept": 44
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-17T02-39-20-729Z_01a147ba-6699-7765-b881-1a803d684051.jsonl",
+      "gated": 274,
+      "kept": 38
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-17T01-42-14-673Z_01a14786-1f90-72f4-b0b9-650c91b12744.jsonl",
+      "gated": 277,
+      "kept": 33
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-infra-throughline-_meta-codex-boundary-and-messaging-2026-10-16-release-lead-01a1472e-rwdesk3-judge-r4-workspace--/2026-10-17T01-56-10-583Z_01a14792-e0d6-77ac-b585-e10abef811fb.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-17T00-06-03-673Z_01a1472e-1098-71c4-b76d-8c70b42244f1.jsonl",
+      "gated": 246,
+      "kept": 46
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-state-throughline-upgrade-scratch-rwdesk3-01a1472e-state-td-witness--/2026-10-17T01-36-53-374Z_01a14781-387e-759c-b495-c27137b7e207.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-state-throughline-upgrade-scratch-rwdesk3-01a1472e-state-td-witness--/2026-10-17T01-32-47-199Z_01a1477d-76de-759c-b495-c26f48f6fc8d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-16T22-48-13-251Z_01a146e6-ccc3-71aa-8be5-35cd1dabfce8.jsonl",
+      "gated": 225,
+      "kept": 33
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-share-throughline-candidate-2026-10-16-workspace--/2026-10-16T16-28-18-148Z_01a1458a-f964-7345-b035-57ce825028ce.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-share-throughline-candidate-2026-10-16-workspace--/2026-10-16T16-27-53-224Z_01a1458a-9808-7345-b035-57ccafb7c282.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-share-throughline-candidate-2026-10-16-workspace--/2026-10-16T16-25-32-375Z_01a14588-71d7-761a-bdee-0651718fde7a.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-.local-share-throughline-candidate-2026-10-16-workspace--/2026-10-16T16-23-14-537Z_01a14586-5768-761a-bdee-064ec33029ac.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-16T16-17-41-238Z_01a14581-4176-71a8-a715-e4453da4d4fa.jsonl",
+      "gated": 14,
+      "kept": 14
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-16T13-27-20-551Z_01a144e5-4ce6-72d4-b120-2995650cebdc.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-10-16T12-52-03-071Z_01a144c4-fd7f-7619-a92d-fdfc53027164.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-03T12-28-31-090Z_01a101bc-c5f2-7276-96e1-ab3ba55e4704.jsonl",
+      "gated": 32,
+      "kept": 29
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-01T08-09-28-549Z_01a0f682-e4e4-718a-908e-c8f21550f976.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-02T00-46-09-886Z_01a0fa13-63dc-7649-bc8a-5a047a0e1f28.jsonl",
+      "gated": 8,
+      "kept": 8
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-l7e--/2026-10-02T00-26-17-074Z_01a0fa01-3072-76dd-9774-18020aec27f0.jsonl",
+      "gated": 14,
+      "kept": 14
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-l7b--/2026-10-02T00-03-17-862Z_01a0f9ec-24e4-747d-878e-e698d78cc2c8.jsonl",
+      "gated": 16,
+      "kept": 16
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-l7d--/2026-10-02T00-13-37-200Z_01a0f9f5-982f-7007-94a6-dfeeff122814.jsonl",
+      "gated": 41,
+      "kept": 30
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-l7c--/2026-10-02T00-07-54-711Z_01a0f9f0-5e55-766f-9ea9-4ab7c2be445c.jsonl",
+      "gated": 10,
+      "kept": 10
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-worktrees-level7-pi-test-bound-2--/2026-10-01T20-24-50-731Z_01a0f924-252b-77a3-9ff1-e2200bc4d71f.jsonl",
+      "gated": 20,
+      "kept": 20
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-worktrees-level7-pi-test-record-free-3--/2026-10-01T20-24-49-626Z_01a0f924-20d7-736f-887e-5e6be26d7c1f.jsonl",
+      "gated": 12,
+      "kept": 12
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-worktrees-level7-pi-test-bound--/2026-10-01T20-10-02-191Z_01a0f916-964f-7320-95ec-f261f11293cf.jsonl",
+      "gated": 15,
+      "kept": 15
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-worktrees-level7-pi-test-record-free-2--/2026-10-01T20-13-52-329Z_01a0f91a-1945-701b-833d-f01676266a52.jsonl",
+      "gated": 13,
+      "kept": 13
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-10-01T20-15-00-180Z_01a0f91b-2254-755d-8674-31471fc284d6.jsonl",
+      "gated": 10,
+      "kept": 10
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-throughline-worktrees-level7-pi-test-record-free--/2026-10-01T20-04-07-791Z_01a0f911-2dee-7552-a4f0-fa94299c2b15.jsonl",
+      "gated": 7,
+      "kept": 7
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-09-16T00-52-43-455Z_01a0a7b3-a53f-7485-a2d9-6fec2fc875e3.jsonl",
+      "gated": 31,
+      "kept": 30
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-01T04-29-35-393Z_01a05b3a-cd21-705a-aa82-4cb8c4e53224.jsonl",
+      "gated": 287,
+      "kept": 150
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root-vault-01_Projects-workbench-tools-boundary-gate--/2026-09-03T11-37-31-680Z_01a0670f-4f20-7204-8c16-ee4e11336e91.jsonl",
+      "gated": 15,
+      "kept": 15
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-01T20-11-07-796Z_01a05e98-ce94-7b45-988b-b449613ae239.jsonl",
+      "gated": 166,
+      "kept": 81
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-03T11-14-48-626Z_01a066fa-82b2-70ab-8a56-345843cacc86.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-03T11-10-09-532Z_01a066f6-407c-7d75-a1e7-7b0af9c8a58b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-03T11-06-28-194Z_01a066f2-dfe2-7faa-b9e2-87d40a6e331f.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-09-02T00-34-48-254Z_01a05f8a-353e-752c-a479-5055b1cb073e.jsonl",
+      "gated": 134,
+      "kept": 44
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-01T23-53-13-642Z_01a05f64-24aa-7358-a5f6-b87e4f74756b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-09-01T21-05-19-720Z_01a05eca-6d68-7817-ad25-2fc873d28b74.jsonl",
+      "gated": 102,
+      "kept": 69
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-57-36-542Z_019f3b95-1f9d-7c27-be8e-89d0b70ca7bb.jsonl",
+      "gated": 13,
+      "kept": 13
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-55-31-526Z_019f3b93-3746-70c8-9e8b-e14c9831b830.jsonl",
+      "gated": 5,
+      "kept": 5
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-32-27-667Z_019f3b7e-1993-723c-99e7-cf0bf47ed677.jsonl",
+      "gated": 20,
+      "kept": 20
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-14-12-490Z_019f3b6d-638a-7124-8a4c-074308ac135e.jsonl",
+      "gated": 12,
+      "kept": 12
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-12-02-678Z_019f3b6b-6876-702d-96b4-43f14e090f89.jsonl",
+      "gated": 3,
+      "kept": 3
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-06-47-933Z_019f3b66-9afd-7223-8d7f-3dc567e909e2.jsonl",
+      "gated": 5,
+      "kept": 5
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T07-00-04-683Z_019f3b60-73cb-7434-904c-a082724ff771.jsonl",
+      "gated": 28,
+      "kept": 28
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T06-55-08-320Z_019f3b5b-ee20-7d78-ae78-bf2523fc08f5.jsonl",
+      "gated": 6,
+      "kept": 6
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T05-22-26-825Z_019f3b07-1188-76a2-8a63-d280ac659d15.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T05-17-43-563Z_019f3b02-bf0b-7c72-a307-63f2c6a464d2.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T03-24-37-968Z_019f3a9b-34d0-7b47-abe7-77d7092988b9.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T03-03-38-512Z_019f3a87-fd10-7af6-ad01-e0102a8c4a67.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T03-01-10-667Z_019f3a85-bb8b-7b9f-b4c1-29d255fb29b6.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T02-59-37-789Z_019f3a84-50bd-7880-bfad-1ac6863b923b.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T02-42-17-801Z_019f3a74-7249-774a-8837-8e22b6306b85.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-07T02-40-33-017Z_019f3a72-d8f9-7694-a31d-642dcd454e50.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-53-35-697Z_019f39a3-1051-7051-8a51-09274abe3710.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-51-15-182Z_019f39a0-eb6e-7c55-95fd-a5cbf1b1d6fa.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-44-33-151Z_019f399a-c8fe-7854-b0f9-a4b1762dbf29.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-42-10-913Z_019f3998-9d61-79e1-984d-cf3352a77eae.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-40-01-032Z_019f3996-a207-707c-a2cb-913ee29ffed6.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-37-48-940Z_019f3994-9e0c-7515-97e4-bc0d551b948d.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-35-04-262Z_019f3992-1ac6-7e38-921a-3018743eaa21.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-32-29-462Z_019f398f-be16-7857-bb1d-2469e083c494.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T22-29-49-528Z_019f398d-4d58-79ca-9778-446e43a6870c.jsonl",
+      "gated": 2,
+      "kept": 2
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T14-42-08-070Z_019f37e1-1e46-76ca-afd6-519198b8535d.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T14-40-45-953Z_019f37df-dd81-785f-a529-8264bcc4c74f.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T14-29-50-893Z_019f37d5-dead-7689-bfce-5367cfc1de8d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T14-25-10-946Z_019f37d1-9922-79f3-91c5-809aca5b0160.jsonl",
+      "gated": 1,
+      "kept": 1
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T14-19-55-394Z_019f37cc-c882-71f2-8cde-1a42e58f6383.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T11-46-04-309Z_019f373f-ed95-7afa-8fb9-4a62f1a2aa71.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T11-44-32-210Z_019f373e-85d2-75fa-9345-32283f2e9d39.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T10-53-41-290Z_019f370f-f82a-71d8-b356-b88772f39235.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--private-tmp-claude-502--Users-Admin-4d89f60e-bff1-4a72-b7ed-a04eceab4688-scratchpad--/2026-07-06T10-52-47-074Z_019f370f-2462-7dd9-ab0b-3665843ff92f.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-07-06T10-41-41-278Z_019f3704-fb9e-735c-9142-93afbb361603.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--private-tmp-claude-502--Users-Admin-4d89f60e-bff1-4a72-b7ed-a04eceab4688-scratchpad--/2026-07-06T10-38-03-452Z_019f3701-a8bc-7664-8bae-1d332c27bd19.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T10-17-50-999Z_019f36ef-2897-7867-9ac2-fd678ee19a0d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T09-59-06-467Z_019f36dd-ffe3-7bbc-b0b7-c8737541e5a9.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-07-06T09-00-46-300Z_019f36a8-975c-7a65-afab-0f0f0ba2946b.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin--/2026-07-06T08-59-50-847Z_019f36a7-bebf-7509-8718-89a40db2bebc.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T01-06-56-949Z_019f34f6-cb35-76af-8f4b-47c26276f388.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--private-tmp-claude-502--Users-Admin-4d89f60e-bff1-4a72-b7ed-a04eceab4688-scratchpad--/2026-07-06T01-05-42-921Z_019f34f5-aa09-79d8-baa9-635dcbb6c359.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--private-tmp-claude-502--Users-Admin-4d89f60e-bff1-4a72-b7ed-a04eceab4688-scratchpad--/2026-07-06T01-05-41-766Z_019f34f5-a586-79b8-a281-8acf6f1cbd56.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-06T01-02-14-128Z_019f34f2-7a70-710a-9709-4e942b360cc4.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-05T07-31-21-519Z_019f3130-5f2f-751d-a9cd-77bdd29486b4.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-05T04-08-33-404Z_019f3076-b37c-79ab-a3de-fcb29cc58662.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-05T04-05-29-427Z_019f3073-e4d3-77d8-a0f5-010d835b1f4a.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-05T03-56-04-734Z_019f306b-46fd-7625-a9bd-1b9c36d40f8d.jsonl",
+      "gated": 0,
+      "kept": 0
+    },
+    {
+      "file": "/Users/Admin/.pi/agent/sessions/--Users-Admin-core-root--/2026-07-05T03-50-57-585Z_019f3066-9731-714b-a2a0-03a4d29867ff.jsonl",
+      "gated": 0,
+      "kept": 0
+    }
+  ]
+}

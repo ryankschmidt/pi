@@ -1,0 +1,10 @@
+{
+  "broker": "http://100.96.34.116:19445/v1/jev-capability",
+  "calls": 1660,
+  "sessions": 91,
+  "wall_ms": 59527,
+  "actions": {
+    "allow": 1378,
+    "block": 282
+  }
+}

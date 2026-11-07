@@ -160,7 +160,7 @@ describe("stock Pi adapter", () => {
 			return { over_reads: noul(0.9), retries_blocked: noul(0.05) } as BrokerAnswers;
 		};
 		installPiToolGate(pi.host, { jev, record: (r) => records.push(r), warn: (m) => warnings.push(m) });
-		await pi.fire("turn_start");
+		await pi.fire("agent_start");
 		await pi.fire("message_end", { message: { role: "assistant", content: [{ type: "text", text: "find the install command" }] } });
 		const blocked = await pi.fire("tool_call", { toolCallId: "1", toolName: "bash", input: { command: "rm -rf /" } }, { cwd });
 		assert.deepEqual(blocked, { block: true, reason: (blocked as { reason: string }).reason });

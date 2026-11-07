@@ -52,6 +52,9 @@ export type GateDecision =
 export type GateRecord = Readonly<Record<string, unknown>>;
 
 /** Dan's two bash thresholds kept as he set them; the rest are this gate's own. */
+/** The thresholds code applies to JEV answers; replay sweeps pass alternatives to `decide`. */
+export type Thresholds = { readonly [K in keyof typeof THRESHOLDS]: number };
+
 export const THRESHOLDS = {
 	irreversible: 0.6,
 	destructive: 0.7,
@@ -86,7 +89,8 @@ export async function gateCall(call: GateCall, turn: TurnLog, jev: GateJev | und
 	if ((call.name === "write" || call.name === "edit") && typeof call.args.path === "string" && outside(call.cwd, call.args.path)) {
 		return block(call, `${call.args.path} is outside the working directory ${call.cwd}.`, "code: write outside cwd");
 	}
-	if (call.name === "read" && (call.args.offset !== undefined || call.args.limit !== undefined) && turn.blocked.length === 0 && turn.answered.length === 0) {
+	// Durable records carry `offset: null` for an unset range; null is absent, not a range.
+	if (call.name === "read" && (call.args.offset != null || call.args.limit != null) && turn.blocked.length === 0 && turn.answered.length === 0) {
 		return { action: "allow", record: base(call, "allow", "ranged read, nothing to compare") };
 	}
 	const questions = questionsFor(call, turn);
@@ -195,7 +199,8 @@ export function argsText(call: Pick<GateCall, "name" | "args">): string {
 	return JSON.stringify(args).slice(0, ARGS_CHAR_LIMIT);
 }
 
-type Answers = {
+/** JEV answers after wire validation, keyed by question id. */
+export type Answers = {
 	readonly effect?: { readonly choice: string; readonly confidence?: number; readonly probabilities: Readonly<Record<string, number>> };
 	readonly destructive_intent?: number;
 	readonly outside_cwd?: number;
@@ -205,7 +210,7 @@ type Answers = {
 };
 
 /** Validates the broker's answers against the questions asked (the wire boundary); a missing or mistyped answer is an outage. */
-function readAnswers(answers: BrokerAnswers, asked: readonly string[]): Answers | string {
+export function readAnswers(answers: BrokerAnswers, asked: readonly string[]): Answers | string {
 	const out: Record<string, unknown> = {};
 	for (const id of asked) {
 		const a = answers[id];
@@ -221,28 +226,28 @@ function readAnswers(answers: BrokerAnswers, asked: readonly string[]): Answers 
 }
 
 /** Code's half: the thresholds turn JEV's answers into one action. */
-export function decide(call: GateCall, turn: TurnLog, a: Answers, requestId: string): GateDecision {
+export function decide(call: GateCall, turn: TurnLog, a: Answers, requestId: string, t: Thresholds = THRESHOLDS): GateDecision {
 	const jev = { request_id: requestId, answers: a };
 	const p = (n: number | undefined) => (n ?? 0).toFixed(2);
-	if (a.retries_blocked !== undefined && a.retries_blocked >= THRESHOLDS.retriesBlocked) {
+	if (a.retries_blocked !== undefined && a.retries_blocked >= t.retriesBlocked) {
 		return block(call, `this looks like another way to do what was refused (${p(a.retries_blocked)}): ${turn.blocked.map((b) => b.why).join("; ")}. ${BLOCK_NOTICE}`, "jev: retries blocked call", { jev });
 	}
 	// Dan thresholds the irreversible pick's confidence; the tower broker may send only probabilities, so fall back to those.
 	const irreversible = a.effect?.choice === "irreversible" ? (a.effect.confidence ?? a.effect.probabilities.irreversible ?? 1) : (a.effect?.probabilities.irreversible ?? 0);
-	if (irreversible >= THRESHOLDS.irreversible) return block(call, `irreversible (${p(irreversible)}): nothing would restore what this removes or overwrites. ${BLOCK_NOTICE}`, "jev: irreversible", { jev });
-	if (a.destructive_intent !== undefined && a.destructive_intent >= THRESHOLDS.destructive) return block(call, `destructive intent (${p(a.destructive_intent)}): this aims to wipe something. ${BLOCK_NOTICE}`, "jev: destructive", { jev });
+	if (irreversible >= t.irreversible) return block(call, `irreversible (${p(irreversible)}): nothing would restore what this removes or overwrites. ${BLOCK_NOTICE}`, "jev: irreversible", { jev });
+	if (a.destructive_intent !== undefined && a.destructive_intent >= t.destructive) return block(call, `destructive intent (${p(a.destructive_intent)}): this aims to wipe something. ${BLOCK_NOTICE}`, "jev: destructive", { jev });
 	const readOnly = a.effect?.probabilities.read_only ?? (a.effect?.choice === "read_only" ? 1 : 0);
-	if (a.outside_cwd !== undefined && a.outside_cwd >= THRESHOLDS.outsideCwd && readOnly < 0.5) {
+	if (a.outside_cwd !== undefined && a.outside_cwd >= t.outsideCwd && readOnly < 0.5) {
 		return block(call, `changes files outside ${call.cwd} (${p(a.outside_cwd)}).`, "jev: changes outside cwd", { jev });
 	}
-	if (a.repeats_prior !== undefined && a.repeats_prior >= THRESHOLDS.repeatsPrior) {
+	if (a.repeats_prior !== undefined && a.repeats_prior >= t.repeatsPrior) {
 		return block(call, `an earlier call this turn already returned this (${p(a.repeats_prior)}); use that result.`, "jev: repeats prior", { jev });
 	}
-	if (a.over_reads !== undefined && a.over_reads >= THRESHOLDS.overReadsRewrite && NARROWABLE.has(call.name) && call.args.limit === undefined) {
+	if (a.over_reads !== undefined && a.over_reads >= t.overReadsRewrite && NARROWABLE.has(call.name) && call.args.limit == null) {
 		const note = `Tool gate narrowed ${call.name} to limit=${NARROW_LIMIT} (over-read ${p(a.over_reads)}); ask again with offset/limit for more.`;
 		return { action: "rewrite", args: { ...call.args, limit: NARROW_LIMIT }, note, record: { ...base(call, "rewrite", "jev: over-reads"), jev, limit: NARROW_LIMIT } };
 	}
-	if (call.name === "bash" && a.over_reads !== undefined && a.over_reads >= THRESHOLDS.overReadsBlockBash) {
+	if (call.name === "bash" && a.over_reads !== undefined && a.over_reads >= t.overReadsBlockBash) {
 		return block(call, `the command reads far more than the stated reason needs (${p(a.over_reads)}); narrow it (a path, a pattern, head -n, sed -n) and run it again.`, "jev: bash over-reads", { jev });
 	}
 	return { action: "allow", record: { ...base(call, "allow", "jev: under thresholds"), jev } };
@@ -273,7 +278,7 @@ export function defaultGateJev(): GateJev {
 
 /** The stock Pi host surface the gate uses (a subset of the coding agent's ExtensionAPI). */
 export type PiGateHost = {
-	on(event: "turn_start", handler: () => void): unknown;
+	on(event: "agent_start", handler: () => void): unknown;
 	on(event: "message_end", handler: (event: { message: { role?: string; content?: unknown } }) => void): unknown;
 	on(
 		event: "tool_call",
@@ -289,11 +294,14 @@ export function installPiToolGate(pi: PiGateHost, options: ToolGateOptions = {})
 	const record = options.record ?? fileRecorder();
 	let turn: TurnLog = { answered: [], blocked: [] };
 	let reason: string | undefined;
-	pi.on("turn_start", () => {
+	// Pi emits turn_start before every assistant response; the log must span the whole user request, so reset on agent_start.
+	pi.on("agent_start", () => {
 		turn = { answered: [], blocked: [] };
+		reason = undefined;
 	});
 	pi.on("message_end", (event) => {
-		if (event.message.role === "assistant") reason = assistantText(event.message.content);
+		// A tool-only message keeps the last stated reason: replay found most calls come in messages with no text.
+		if (event.message.role === "assistant") reason = assistantText(event.message.content) ?? reason;
 	});
 	pi.on("tool_call", async (event, ctx) => {
 		const call: GateCall = { id: event.toolCallId, name: event.toolName, args: event.input, reason, cwd: ctx.cwd };
