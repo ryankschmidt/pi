@@ -23,6 +23,7 @@ import { completeEnd } from "./carry-claude-exchange.ts";
 import { offChainUuids } from "./carry-claude-chain.ts";
 import { decisionDetail, parseBrokerAnswer, validNoul } from "./carry-claude-jev-answer.ts";
 import { pairToolCalls } from "./carry-claude-pairing.ts";
+import { carryClaudeSubagents, SUBAGENT_RECORD_KIND } from "./carry-claude-subagents.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -150,6 +151,8 @@ export async function carryClaudeSession(
 			if (reason !== undefined) summary.runtimeReasons[reason] = (summary.runtimeReasons[reason] ?? 0) + 1;
 			summary.images += countImages(draft);
 		}
+		const subagentRecords = await carryClaudeSubagents(tx, conversation, path, records);
+		if (subagentRecords > 0) summary.carried[SUBAGENT_RECORD_KIND] = subagentRecords;
 		if (end > start) state.lastSourceId = keys[end - 1]!;
 		state.path = path;
 	}, context);
