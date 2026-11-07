@@ -97,6 +97,48 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 
 // ==== G: reason lookup paging (L1) ====
 // Agent G adds its tests directly below this line.
+import { type EntryPages, findReason } from "../src/read-guard.ts";
+
+type FakeEntry = { readonly model?: readonly unknown[] };
+const toolResult = (i: number): FakeEntry => ({ model: [{ role: "toolResult", toolCallId: `other-${i}`, content: [] }] });
+const assistant = (text: string, callIds: readonly string[]): FakeEntry => ({
+	model: [{ role: "assistant", content: [{ type: "text", text }, ...callIds.map((id) => ({ type: "toolCall", id, name: "read", arguments: {} }))] }],
+});
+
+/** Newest first, served in pages of at most 8 with a numeric cursor; counts the entries it served. */
+function fakeEntries(newestFirst: readonly FakeEntry[]): { api: EntryPages; served: () => number } {
+	let served = 0;
+	const api = {
+		async entries(query: { readonly order?: string }, limit: number, cursor: Readonly<Record<string, unknown>> | undefined) {
+			assert.equal(query.order, "descending");
+			const at = typeof cursor?.at === "number" ? cursor.at : 0;
+			const items = newestFirst.slice(at, at + Math.min(limit, 8));
+			served += items.length;
+			const nextAt = at + items.length;
+			return { items, ...(nextAt < newestFirst.length ? { next: { at: nextAt } } : {}) };
+		},
+	};
+	return { api: api as unknown as EntryPages, served: () => served };
+}
+const noContext = undefined as unknown as Parameters<EntryPages["entries"]>[3];
+
+test("G: the reason is found behind 12 newer tool-result entries by paging with the cursor", async () => {
+	const results = Array.from({ length: 12 }, (_, i) => toolResult(i));
+	const { api } = fakeEntries([...results, assistant("Find how the tests are run.", ["call-9", "call-me"])]);
+	assert.equal(await findReason(api, "call-me", noContext), "Find how the tests are run.");
+});
+
+test("G: an unrelated older assistant entry stops the lookup without paging further", async () => {
+	const { api, served } = fakeEntries([...Array.from({ length: 10 }, (_, i) => toolResult(i)), assistant("unrelated reason", ["call-old"]), ...Array.from({ length: 20 }, (_, i) => toolResult(i + 10)), assistant("wrong", ["call-me"])]);
+	assert.equal(await findReason(api, "call-me", noContext), undefined);
+	assert.equal(served(), 16, "the page holding the older assistant entry is the last one read");
+});
+
+test("G: the lookup stops after 64 entries", async () => {
+	const { api, served } = fakeEntries([...Array.from({ length: 100 }, (_, i) => toolResult(i)), assistant("too far back", ["call-me"])]);
+	assert.equal(await findReason(api, "call-me", noContext), undefined);
+	assert.equal(served(), 64);
+});
 
 // ==== H: passage quoting for very large files (L3) ====
 // Agent H adds its tests directly below this line.
