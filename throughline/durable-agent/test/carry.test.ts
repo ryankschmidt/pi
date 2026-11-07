@@ -156,6 +156,73 @@ test("one turn forked twice gives two independent stores; a restart carries noth
 	await source.harness.close(BACKGROUND_CONTEXT);
 });
 
+/** Append one user or assistant text turn to `conversation`. */
+async function turn(harness: Harness, conversation: Conversation, role: "user" | "assistant", text: string) {
+	const message =
+		role === "user"
+			? { role, content: text, timestamp: 1 }
+			: {
+					role,
+					content: [{ type: "text", text }],
+					api: "x",
+					provider: "x",
+					model: "x",
+					stopReason: "stop",
+					timestamp: 1,
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+				};
+	return harness.commit(
+		(tx) => tx.appendEntry(conversation.id, { kind: role === "user" ? "pi.user" : "pi.assistant", model: [message as never] }),
+		BACKGROUND_CONTEXT,
+	);
+}
+
+const turnText = (entry: EntryRecord): string => {
+	const content = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
+	return typeof content === "string" ? content : String((content as { text?: string }[])[0]?.text);
+};
+
+test("forking a thread rewound twice carries only what Durable shows, never the turns rewound away", async () => {
+	const root = mkdtempSync(join(tmpdir(), "fork-rewound-"));
+	roots.push(root);
+	const { harness, conversation } = await open(root);
+	await turn(harness, conversation, "user", "u1");
+	const a1 = await turn(harness, conversation, "assistant", "a1");
+	const u2 = await turn(harness, conversation, "user", "u2");
+	const a2 = await turn(harness, conversation, "assistant", "a2");
+	await turn(harness, conversation, "user", "u3");
+	await turn(harness, conversation, "assistant", "a3");
+	// Rewind before u3: fork at a2, then chat on.
+	const c2 = await conversation.fork(a2.id, { ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
+	await turn(harness, c2, "user", "u3b");
+	await turn(harness, c2, "assistant", "a3b");
+	// Rewind before u2: the newest entry visible before u2 is a1, which lives in the root, not in c2.
+	const before = (
+		await c2.entries({ order: "descending", maxEntryId: (Number(u2.id) - 1) as EntryId }, 1, undefined, BACKGROUND_CONTEXT)
+	).items[0]!;
+	assert.equal(Number(before.id), Number(a1.id));
+	const c3 = await c2.fork(before.id, { ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
+	await turn(harness, c3, "user", "u2c");
+	const upto = await turn(harness, c3, "assistant", "a2c");
+	const sourceVisible = await allEntries(c3);
+	assert.deepEqual(sourceVisible.map(turnText), ["u1", "a1", "u2c", "a2c"]);
+	const { dest, carried } = await forkInto(root, upto.id);
+	assert.deepEqual(carried.map(turnText), sourceVisible.map(turnText));
+	assert.deepEqual(carried.map(carriedPart), sourceVisible.map(carriedPart));
+	const sourceView = await c3.context(BACKGROUND_CONTEXT, { at: upto.id });
+	const destView = await dest.conversation.context(BACKGROUND_CONTEXT);
+	assert.deepEqual(destView.messages, sourceView.messages);
+	await dest.harness.close(BACKGROUND_CONTEXT);
+	await harness.close(BACKGROUND_CONTEXT);
+});
+
 test("a low or missing JEV answer is never reported as a matching fork", async () => {
 	const { root, source, rootEntries } = await sourceStore();
 	const n = rootEntries[2]!;
