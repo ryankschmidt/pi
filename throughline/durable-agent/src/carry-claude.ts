@@ -20,6 +20,7 @@ import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
 import { completeEnd } from "./carry-claude-exchange.ts";
+import { offChainUuids } from "./carry-claude-chain.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -124,7 +125,7 @@ export async function carryClaudeSession(
 		const state = await tx.doc(CarriedDoc);
 		// Another carry of the same session moved the cursor while JEV was answering; appending now would duplicate entries.
 		if (startOf(state) !== start) throw new Error(`carry-claude: ${path} was carried concurrently; rerun the carry`);
-		for (const draft of toDrafts(slice, keys.slice(start), decisions, records.slice(0, start))) {
+		for (const draft of toDrafts(slice, keys.slice(start), decisions, records.slice(0, start), offChainUuids(records))) {
 			await tx.appendEntry(conversation.id, draft);
 			summary.carried[draft.kind] = (summary.carried[draft.kind] ?? 0) + 1;
 			const reason = (draft.data as { reason?: string } | undefined)?.reason;
@@ -251,6 +252,7 @@ export function toDrafts(
 	keys: readonly string[],
 	decisions: ReadonlyMap<string, PersonDecision>,
 	prior: readonly ClaudeRecord[] = [],
+	offChain: ReadonlySet<string> = new Set(),
 ): EntryDraft[] {
 	const drafts: EntryDraft[] = [];
 	const toolNames = new Map<string, string>();
@@ -270,6 +272,12 @@ export function toDrafts(
 	records.forEach((record, index) => {
 		const key = keys[index]!;
 		const content = record.message?.content;
+		if (offChain.has(key)) {
+			// An abandoned branch (rewind, edited prompt) is kept for forking but never sent; held so a pending message is not split.
+			const text = userTexts(record).join("\n");
+			(assistant !== null ? heldResults : drafts).push(runtimeDraft(record, "off-chain", text.length > 0 ? text : undefined));
+			return;
+		}
 		if (record.type === "assistant" && !record.isSidechain && !record.isApiErrorMessage && record.message?.model !== "<synthetic>") {
 			const blocks = Array.isArray(content) ? (content as Block[]) : [{ type: "text", text: String(content ?? "") }];
 			for (const block of blocks) if (block.type === "tool_use") toolNames.set(String(block.id), String(block.name));
