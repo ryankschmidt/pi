@@ -55,7 +55,9 @@ export type Method =
 	| "drain"
 	| "answer"
 	| "configure"
-	| "forkBefore";
+	| "forkBefore"
+	| "delegate"
+	| "children";
 
 export const METHODS: readonly Method[] = [
 	"submit",
@@ -72,6 +74,8 @@ export const METHODS: readonly Method[] = [
 	"answer",
 	"configure",
 	"forkBefore",
+	"delegate",
+	"children",
 ];
 
 export type ClientMessage = Hello | Call | Cancel | Ping | ToolResult;

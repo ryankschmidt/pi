@@ -15,6 +15,7 @@ import {
 	type ConversationWatch,
 	defineDoc,
 	type EntryId,
+	type Extension,
 	Harness,
 	type HarnessOptions,
 	type SubmissionDraft,
@@ -23,6 +24,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { carrySession } from "./carry.ts";
+import { children, delegate } from "./delegate.ts";
 import { lockStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import {
@@ -90,6 +92,8 @@ export type ProgramOptions = {
 	carryFrom?: string;
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
+	/** The extension from delegateExtension(), also installed in the registry: `delegate` creates its task. */
+	delegation?: Extension;
 	/** Called once the program has stopped, with its exit code. */
 	onExit?: (code: number) => void;
 };
@@ -203,6 +207,13 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			for (const watch of watches.values()) await watch.stop().catch(() => undefined);
 			watches.clear();
 		}
+		// A call naming a conversationId reads or watches that conversation (a child); otherwise the bound one.
+		async function target(params: Record<string, unknown>): Promise<Conversation> {
+			if (typeof params.conversationId !== "number") return conversation;
+			const found = await opened.conversation(params.conversationId as ConversationId, context);
+			if (found === undefined) throw new Error(`CONVERSATION_NOT_FOUND: ${params.conversationId}`);
+			return found;
+		}
 		let greeted = false;
 		let watchSerial = 0;
 		const handle = async (call: Call): Promise<unknown> => {
@@ -256,7 +267,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				}
 				case "watch": {
 					const id = `w${++watchSerial}`;
-					const watch = await conversation.watch(context);
+					const watch = await (await target(params)).watch(context);
 					watches.set(id, watch);
 					send({ kind: "view", watch: id, value: watch.value });
 					watch.start(async (update) => {
@@ -271,7 +282,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return { stopped: watch !== undefined };
 				}
 				case "entries":
-					return await conversation.entries(
+					return await (await target(params)).entries(
 						{
 							order: params.order === "descending" ? "descending" : "ascending",
 							...(typeof params.minEntryId === "number" ? { minEntryId: params.minEntryId as EntryId } : {}),
@@ -321,6 +332,29 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					const agent = await conversation.agent(context);
 					return { model: agent.model ?? null, thinkingLevel: agent.thinkingLevel };
 				}
+				case "delegate": {
+					// The child starts with the lead's agent; a model in the call overrides only the model.
+					const agent = await conversation.agent(context);
+					return await delegate(
+						opened,
+						options.delegation,
+						conversation.id,
+						{
+							requestId: String(params.requestId),
+							title: String(params.title ?? params.requestId),
+							task: String(params.task),
+							...(typeof params.model === "string" ? { model: params.model } : {}),
+						},
+						{
+							...options.initialAgent,
+							...(agent.model === undefined ? {} : { model: agent.model }),
+							thinkingLevel: agent.thinkingLevel,
+						},
+						context,
+					);
+				}
+				case "children":
+					return await children(opened, (await target(params)).id, context);
 				case "forkBefore": {
 					// A rewind to just before an entry: fork at the entry before it, or start an empty conversation
 					// when it was the first. The thread then shows the new conversation; nothing is deleted.
