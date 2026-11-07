@@ -82,6 +82,57 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 
 // ==== B: result replacement (H2 truncation diagnostic, M3 structuredOutput and nested calls) ====
 // Agent B adds its tests directly below this line.
+import { applyDecision, isGuardedCall } from "../src/read-guard.ts";
+
+const head3000 = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join("\n");
+const readResult3000 = {
+	output: [{ type: "text", text: head3000 }],
+	structuredOutput: head3000,
+	details: { truncation: { truncated: true, truncatedBy: "lines", totalLines: 3000, totalBytes: 30_000, outputLines: 2000, outputBytes: 20_000 } },
+	diagnostics: [
+		{ severity: "info", code: "truncated", message: "Showing lines 1-2000 of 3000. Use offset=2001 to continue." },
+		{ severity: "info", message: "1000 more lines in file. Use offset=2001 to continue." },
+		{ severity: "warn", code: "other", message: "unrelated warning" },
+	],
+	isError: false,
+	usage: { input: 1 },
+	control: { stop: false },
+};
+const guardText = "Read guard: big.txt is 3000 lines. Outline: L1 line 1";
+
+test("a replaced read drops read's continue-at-offset diagnostics and keeps the others", () => {
+	const replaced = applyDecision(readResult3000, { action: "replace", text: guardText, record: { verdict: "outline-only" } });
+	assert.ok(replaced !== undefined);
+	const all = JSON.stringify(replaced);
+	assert.doesNotMatch(all, /Showing lines/);
+	assert.doesNotMatch(all, /Use offset=/);
+	assert.doesNotMatch(all, /line 1999/);
+	assert.deepEqual(replaced.diagnostics, [{ severity: "warn", code: "other", message: "unrelated warning" }]);
+	assert.deepEqual(replaced.output, [{ type: "text", text: guardText }]);
+	assert.deepEqual(replaced.details, { readGuard: { verdict: "outline-only" } });
+	assert.equal(replaced.isError, false);
+	assert.deepEqual(replaced.usage, { input: 1 });
+	assert.deepEqual(replaced.control, { stop: false });
+});
+
+test("a replaced read gives nested callers the guard text as structuredOutput, never the file", () => {
+	const replaced = applyDecision(readResult3000, { action: "replace", text: guardText, record: {} });
+	assert.equal(replaced?.structuredOutput, guardText);
+});
+
+test("a pass with a record keeps the read result and adds readGuard beside truncation", () => {
+	const passed = applyDecision(readResult3000, { action: "pass", why: "explicit full read", record: { verdict: "explicit-full-read" } });
+	assert.ok(passed !== undefined);
+	assert.deepEqual(passed.details, { ...readResult3000.details, readGuard: { verdict: "explicit-full-read" } });
+	assert.deepEqual(passed.output, readResult3000.output);
+	assert.equal(passed.structuredOutput, readResult3000.structuredOutput);
+	assert.deepEqual(passed.diagnostics, readResult3000.diagnostics);
+	assert.equal(applyDecision(readResult3000, { action: "pass", why: "small file" }), undefined);
+});
+
+test("a nested (code-mode) read is guarded", () => {
+	assert.equal(isGuardedCall({ name: "read", id: "c1", arguments: { path: "big.txt" }, parent: { taskId: "t0" } }, readResult3000), true);
+});
 
 // ==== C: path resolution (H3 '~', '@', unicode paths; unmeasurable paths fall back to the observed output) ====
 // Agent C adds its tests directly below this line.
