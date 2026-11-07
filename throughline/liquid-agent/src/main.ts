@@ -71,7 +71,10 @@ function step(messages: Message[]): AssistantMessage {
 	const results = messages.slice(last + 1).filter((m) => m.role === "toolResult");
 	if (results.length > 0) {
 		const text = textOf(results[results.length - 1] as Message);
-		return fauxAssistantMessage(fauxText(`Done: ${text.slice(0, 200)}`));
+		const planned = messages.slice(last + 1).find((m) => m.role === "assistant");
+		const version = text.match(/"version":(\d+)/)?.[1];
+		const said = planned ? textOf(planned).replace(/^patch_ui: /, "") : "change";
+		return fauxAssistantMessage(fauxText(version ? `Done — ${said} (UI spec v${version}).` : `The patch was refused: ${text.slice(0, 200)}`));
 	}
 	const match = user.match(/<ui_spec>([\s\S]*)<\/ui_spec>/);
 	const request = user.replace(/<ui_spec>[\s\S]*<\/ui_spec>/, "").trim();
