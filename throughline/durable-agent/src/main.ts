@@ -14,6 +14,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { createClaudeStandardPromptExtension } from "./claude-standard-prompt.ts";
 import { runProgram } from "./program.ts";
+import { brokerJev, createReadGuardExtension } from "./read-guard.ts";
 import {
 	configureHttp,
 	createAgentRegistry,
@@ -66,6 +67,8 @@ const registry = createAgentRegistry(settings, cwd, {
 	// Claude Code's standard prompt renders before every other section.
 	first: [createClaudeStandardPromptExtension((provider, modelId) => models.getModel(provider, modelId)?.api)],
 	after: [
+		// First afterTool hook, so no later hook ever handles a large read whole (review L8).
+		createReadGuardExtension({ cwd, jev: brokerJev() }),
 		createToolSearchExtension(),
 		tools.extension,
 		createOrchestrationExtension(process.env),
