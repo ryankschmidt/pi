@@ -33,10 +33,14 @@ export type PersonDecision = {
 	source: "jev" | "jev-unavailable";
 };
 
-/** Answers, for each text, the probability that a person typed it; null for a text JEV did not answer. */
+/** Answers, for each text, the probability that a person typed it; null for a text JEV did not answer. Stops when `signal` fires. */
 export type PersonClassifier = (
 	texts: readonly { key: string; text: string }[],
+	signal: AbortSignal,
 ) => Promise<{ requestId: string | null; noul: (number | null)[] }>;
+
+/** How long one JEV batch may take before its texts are kept as jev-unavailable. */
+export const JEV_TIMEOUT_MS = 30_000;
 
 export type ClaudeCarrySummary = {
 	path: string;
@@ -115,7 +119,7 @@ export async function carryClaudeSession(
 	summary.alreadyCarried = start;
 	const end = completeEnd(records, start);
 	const slice = records.slice(start, end);
-	const decisions = await decidePersons(slice, keys.slice(start), classify);
+	const decisions = await decidePersons(slice, keys.slice(start), classify, context);
 	summary.decisions = [...decisions.values()];
 	await harness.commit(async (tx) => {
 		const state = await tx.doc(CarriedDoc);
@@ -156,7 +160,7 @@ function parseLines(text: string): ClaudeRecord[] {
 
 /** The JEV classifier over the tower broker: one request per batch of texts, one noul question per text. */
 export function brokerClassifier(endpoint = "http://100.96.34.116:19445/v1/jev-capability"): PersonClassifier {
-	return async (texts) => {
+	return async (texts, signal) => {
 		const requestId = `carry-claude-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const state: Record<string, { text: string }> = {};
 		const questions: Record<string, { type: "noul"; instructions: string }> = {};
@@ -174,6 +178,7 @@ export function brokerClassifier(endpoint = "http://100.96.34.116:19445/v1/jev-c
 				state: { records: state },
 				questions,
 			}),
+			signal,
 		});
 		const body = (await response.json()) as { status?: string; result?: { answers?: Record<string, { noul?: number }> } };
 		const answers = body.result?.answers ?? {};
@@ -203,12 +208,14 @@ export function runtimeReason(text: string): string | null {
 }
 
 const BATCH = 24;
+const PARALLEL_BATCHES = 4;
 
 /** Ask JEV about every user text that structure cannot classify, and decide each against PERSON_THRESHOLD. */
 async function decidePersons(
 	records: readonly ClaudeRecord[],
 	keys: readonly string[],
 	classify: PersonClassifier,
+	context: Context,
 ): Promise<Map<string, PersonDecision>> {
 	const pending: { key: string; text: string }[] = [];
 	records.forEach((record, index) => {
@@ -217,14 +224,28 @@ async function decidePersons(
 		}
 	});
 	const decisions = new Map<string, PersonDecision>();
-	for (let offset = 0; offset < pending.length; offset += BATCH) {
-		const batch = pending.slice(offset, offset + BATCH);
-		let answer: Awaited<ReturnType<PersonClassifier>> = { requestId: null, noul: batch.map(() => null) };
-		try {
-			answer = await classify(batch);
-		} catch {
-			// The broker being down must not stop a carry; the texts are kept as user messages and marked as such.
+	const batches: (typeof pending)[] = [];
+	for (let offset = 0; offset < pending.length; offset += BATCH) batches.push(pending.slice(offset, offset + BATCH));
+	const answers: Awaited<ReturnType<PersonClassifier>>[] = batches.map((batch) => ({ requestId: null, noul: batch.map(() => null) }));
+	const carrySignal = context.abortSignal;
+	let next = 0;
+	// A broker that accepts and never answers must not hold the carry; each batch gets its own deadline.
+	const worker = async () => {
+		while (next < batches.length && carrySignal?.aborted !== true) {
+			const index = next++;
+			const timeout = AbortSignal.timeout(JEV_TIMEOUT_MS);
+			try {
+				answers[index] = await classify(batches[index]!, carrySignal === undefined ? timeout : AbortSignal.any([timeout, carrySignal]));
+			} catch {
+				// The broker being down must not stop a carry; the texts are kept as user messages and marked as such.
+			}
 		}
+	};
+	await Promise.all(Array.from({ length: Math.min(PARALLEL_BATCHES, batches.length) }, worker));
+	// A cancelled carry stops here rather than writing texts whose JEV calls it cut short.
+	carrySignal?.throwIfAborted();
+	batches.forEach((batch, batchIndex) => {
+		const answer = answers[batchIndex]!;
 		batch.forEach((item, index) => {
 			const noul = answer.noul[index] ?? null;
 			decisions.set(item.key, {
@@ -236,7 +257,7 @@ async function decidePersons(
 				source: noul === null ? "jev-unavailable" : "jev",
 			});
 		});
-	}
+	});
 	return decisions;
 }
 
