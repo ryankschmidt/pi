@@ -18,7 +18,7 @@ export type UserDecision = {
 	line: number;
 	/** `typed` reaches the model as a user message; `injected` stays data-only. */
 	verdict: "typed" | "injected";
-	by: "developer-role" | "runtime-prefix" | "jev" | "jev-unavailable";
+	by: "developer-role" | "runtime-prefix" | "opening-task" | "jev" | "jev-unavailable";
 	/** JEV's noul probability that a person typed it; null when code decided or JEV did not answer. */
 	probability: number | null;
 	rule?: string;
@@ -115,6 +115,7 @@ async function decideUsers(
 ): Promise<{ decisions: Map<number, UserDecision>; requestIds: string[] }> {
 	const decisions = new Map<number, UserDecision>();
 	const ask: { line: number; text: string }[] = [];
+	let opening = start === 0;
 	records.forEach((record, index) => {
 		const line = start + index;
 		const payload = record.payload;
@@ -129,6 +130,13 @@ async function decideUsers(
 		const rule = INJECTED_PREFIXES.find((prefix) => text.trimStart().startsWith(prefix));
 		if (rule !== undefined) {
 			decisions.set(line, { line, verdict: "injected", by: "runtime-prefix", probability: null, rule, excerpt });
+			return;
+		}
+		// The first message the prefix rules leave is the seat's task, whoever wrote it: a dispatched seat whose order
+		// became data-only would resume without knowing what it was asked to do. Only a fresh carry has an opening.
+		if (opening) {
+			opening = false;
+			decisions.set(line, { line, verdict: "typed", by: "opening-task", probability: null, excerpt });
 			return;
 		}
 		ask.push({ line, text });

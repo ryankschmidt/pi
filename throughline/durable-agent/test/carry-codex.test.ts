@@ -52,14 +52,14 @@ test("a Codex rollout is carried: typed user text, reasoning, tool calls and out
 		Object.values(summary.sourceLines).reduce((a, b) => a + b, 0),
 		14,
 	);
-	// Code decided the developer and AGENTS.md messages; JEV was asked only about the two it could not place.
-	assert.deepEqual(asked, ["look at this screenshot and list the files", "[seatmail from worker-7] build finished, results at /tmp/out.json"]);
+	// Code decided the developer and AGENTS.md messages and kept the opening task; JEV was asked only about the relay.
+	assert.deepEqual(asked, ["[seatmail from worker-7] build finished, results at /tmp/out.json"]);
 	assert.deepEqual(
 		summary.decisions.map((d) => [d.line, d.verdict, d.by, d.probability]),
 		[
 			[1, "injected", "developer-role", null],
 			[2, "injected", "runtime-prefix", null],
-			[4, "typed", "jev", 0.93],
+			[4, "typed", "opening-task", null],
 			[13, "injected", "jev", 0.08],
 		],
 	);
