@@ -268,6 +268,41 @@ test("binaryRule looks for a NUL byte only in the first 8192 characters", async 
 // ==== F: JEV abort and timeout (M4) ====
 // Agent F adds its tests directly below this line.
 
+const hangsUntilAborted: JevSelect = (_state, _criteria, signal) =>
+	new Promise((_resolve, reject) => {
+		if (signal === undefined) return;
+		if (signal.aborted) reject(signal.reason);
+		else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+	});
+
+test("a JEV call that never answers times out after jevTimeoutMs and gives the outline only", async () => {
+	const started = Date.now();
+	const decision = await guardRead({ path: "big.md", absolute: big, reason: "How do I run the tests?" }, hangsUntilAborted, { ...DEFAULT_SETTINGS, jevTimeoutMs: 50 });
+	assert.ok(Date.now() - started < 1_000, "the guard does not wait past the timeout");
+	assert.equal(decision.action, "replace");
+	if (decision.action !== "replace") return;
+	assert.equal(decision.record.verdict, "outline-only");
+	assert.match(String(decision.record.why), /abort|timeout|timed out/i);
+});
+
+test("an already-aborted task signal gives the outline only without waiting", async () => {
+	const started = Date.now();
+	const decision = await guardRead({ path: "big.md", absolute: big, reason: "How do I run the tests?", signal: AbortSignal.abort() }, hangsUntilAborted);
+	assert.ok(Date.now() - started < 1_000, "the guard does not wait for an aborted task");
+	assert.equal(decision.action === "replace" && decision.record.verdict, "outline-only");
+	assert.match(String(decision.action === "replace" && decision.record.why), /abort/i);
+});
+
+test("the broker client forwards the abort signal to the post function", async () => {
+	let received: unknown;
+	const jev = brokerJev(async (_url, _body, signal) => {
+		received = signal;
+		return { status: 200, text: JSON.stringify({ status: "REFUSED", state: "down", reason: "no model" }) };
+	});
+	await assert.rejects(jev({}, { W1: "x", none: "none" }, AbortSignal.timeout(1_000)));
+	assert.ok(received instanceof AbortSignal);
+});
+
 // ==== G: reason lookup paging (L1) ====
 // Agent G adds its tests directly below this line.
 

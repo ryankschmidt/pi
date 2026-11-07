@@ -42,6 +42,7 @@ export type ReadGuardSettings = {
 	readonly jevMaxBytes: number;
 	/** Most outline entries listed. */
 	readonly outlineEntries: number;
+	readonly jevTimeoutMs: number;
 };
 
 export const DEFAULT_SETTINGS: ReadGuardSettings = {
@@ -51,6 +52,7 @@ export const DEFAULT_SETTINGS: ReadGuardSettings = {
 	quoteLines: 160,
 	jevMaxBytes: 1_500_000,
 	outlineEntries: 80,
+	jevTimeoutMs: 15_000,
 };
 
 export type OutlineEntry = { readonly line: number; readonly kind: "heading" | "symbol"; readonly text: string };
@@ -63,7 +65,7 @@ export type JevAnswers = {
 };
 
 /** Asks JEV the two questions; rejects with a reason when the broker refuses or answers badly. */
-export type JevSelect = (state: Record<string, unknown>, criteria: Record<string, string>) => Promise<JevAnswers>;
+export type JevSelect = (state: Record<string, unknown>, criteria: Record<string, string>, signal?: AbortSignal) => Promise<JevAnswers>;
 
 /** What the read tool actually returned: the fallback source when the file cannot be measured on this host. */
 export type ObservedRead = {
@@ -274,7 +276,7 @@ async function selectPassages(input: GuardInput, text: string, size: number, jev
 	const criteria = Object.fromEntries([...wins.map((w) => [w.id, w.label] as const), ["none", "None of these windows addresses the query."]]);
 	let answers: JevAnswers;
 	try {
-		answers = await jev({ source: { path: input.path, document }, query: reason }, criteria);
+		answers = await jev({ source: { path: input.path, document }, query: reason }, criteria, AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(settings.jevTimeoutMs)]));
 	} catch (error) {
 		const why = error instanceof Error ? error.message : String(error);
 		return { action: "replace", text: `${head}\n\nPassages not selected: JEV did not answer (${why}).`, record: { ...record, verdict: "outline-only", why: `jev: ${why}` } };
@@ -322,10 +324,10 @@ export function quotePassages(lines: readonly string[], ranked: ReadonlyArray<{ 
 	return parts;
 }
 
-export type Post = (url: string, body: string) => Promise<{ status: number; text: string }>;
+export type Post = (url: string, body: string, signal?: AbortSignal) => Promise<{ status: number; text: string }>;
 
-const defaultPost: Post = async (url, body) => {
-	const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(60_000) });
+const defaultPost: Post = async (url, body, signal) => {
+	const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal });
 	return { status: response.status, text: await response.text() };
 };
 
@@ -334,8 +336,8 @@ export type BrokerAnswers = Readonly<Record<string, Readonly<Record<string, unkn
 
 /** One broker `jev.evaluate` call with any question set; rejects when the broker refuses or returns no answers. Shared by the read guard and the tool gate. */
 export function brokerEvaluate(post: Post = defaultPost, url = JEV_BROKER_URL) {
-	return async (requestId: string, state: Record<string, unknown>, questions: Record<string, unknown>): Promise<BrokerAnswers> => {
-		const response = await post(url, JSON.stringify({ schema: "admin-capability-broker.request.v1", request_id: requestId, operation: "jev.evaluate", state, questions }));
+	return async (requestId: string, state: Record<string, unknown>, questions: Record<string, unknown>, signal?: AbortSignal): Promise<BrokerAnswers> => {
+		const response = await post(url, JSON.stringify({ schema: "admin-capability-broker.request.v1", request_id: requestId, operation: "jev.evaluate", state, questions }), signal);
 		let parsed: { status?: unknown; state?: unknown; reason?: unknown; result?: { answers?: BrokerAnswers } };
 		try {
 			parsed = JSON.parse(response.text);
@@ -352,7 +354,7 @@ export function brokerEvaluate(post: Post = defaultPost, url = JEV_BROKER_URL) {
 export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSelect {
 	const evaluate = brokerEvaluate(post, url);
 	let serial = 0;
-	return async (state, criteria) => {
+	return async (state, criteria, signal) => {
 		const requestId = `read-guard-${Date.now()}-${++serial}`;
 		const questions = {
 			where: { type: "choice", instructions: "Which window in source.document best answers query? Choose none if no window addresses it.", criteria },
@@ -362,7 +364,7 @@ export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSe
 				criteria: { true: "At least one window states or directly implies relevant information.", false: "No window addresses the query." },
 			},
 		};
-		const answers = await evaluate(requestId, state, questions);
+		const answers = await evaluate(requestId, state, questions, signal);
 		const where = answers.where;
 		const exists = answers.exists;
 		if (where?.type !== "choice" || typeof where.choice !== "string" || exists?.type !== "noul" || typeof exists.noul !== "number") {
@@ -493,7 +495,7 @@ export function createReadGuardExtension(options: ReadGuardOptions): Extension {
 					if (!isGuardedCall(call, result)) return undefined;
 					const args = call.arguments as { path: string; offset?: unknown; limit?: unknown };
 					const reason = await findReason(api, call.id, context);
-					const input: GuardInput = { path: args.path, absolute: localPath(args.path, options.cwd), offset: args.offset, limit: args.limit, reason, observed: observedRead(result) };
+					const input: GuardInput = { path: args.path, absolute: localPath(args.path, options.cwd), offset: args.offset, limit: args.limit, reason, observed: observedRead(result), signal: context.abortSignal };
 					let decision: GuardDecision;
 					try {
 						decision = await guardRead(input, options.jev, settings);
