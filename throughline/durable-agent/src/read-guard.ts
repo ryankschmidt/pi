@@ -193,6 +193,24 @@ export function measureFile(absolute: string, settings: ReadGuardSettings): Meas
 	return { kind: "large", text: readFileSync(absolute, "utf8"), size };
 }
 
+/** An outline built from what the read tool returned, for when the file itself cannot be read here; never the text. */
+export function observedOutline(input: GuardInput, why: string, settings: ReadGuardSettings, size?: number): GuardDecision {
+	const observed = input.observed ?? { text: "" };
+	const lines = splitLines(observed.text);
+	const entries = outline(lines);
+	const totalLines = observed.totalLines ?? lines.length;
+	const bytes = size ?? observed.totalBytes ?? Buffer.byteLength(observed.text);
+	const rows = entries.slice(0, settings.outlineEntries).map((e) => `  L${e.line}  ${e.text}`);
+	const text = [
+		`Read guard: ${input.path} is about ${totalLines} lines, ${bytes} bytes. Its text was not returned (${why}).`,
+		`Read exactly what you need with read offset=<line> limit=<count>, at most ${settings.maxLines} lines at a time.`,
+		"",
+		`Outline of the part the read tool returned (lines 1-${lines.length}, ${entries.length} headings and symbols):`,
+		...(rows.length > 0 ? rows : ["  (no headings or top-level symbols found)"]),
+	].join("\n");
+	return { action: "replace", text, record: { path: input.path, lines: totalLines, bytes, verdict: "outline-only", why, source: "observed-output" } };
+}
+
 /** Binary rule: what the guard does with a large file that is not text. */
 export function binaryRule(_path: string, text: string, _size: number): GuardDecision | undefined {
 	if (text.includes("\u0000")) return { action: "pass", why: "binary file" };
