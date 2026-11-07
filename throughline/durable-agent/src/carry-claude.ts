@@ -278,6 +278,9 @@ export function toDrafts(
 			// Claude Code may write a tool result before the last block of the same API message; hold it until that message is whole.
 			const target = assistant !== null ? heldResults : drafts;
 			for (const block of results) target.push(toolResultDraft(block, toolNames, record));
+			// Text, images and other blocks beside the results go the user-record way; decidePersons numbered the same text blocks.
+			const rest = (content as Block[]).filter((b) => b.type !== "tool_result");
+			if (rest.length > 0) target.push(...userOrRecordDrafts({ ...record, message: { ...record.message, content: rest } }, key, decisions));
 			return;
 		}
 		flush();
@@ -299,12 +302,18 @@ function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: Readon
 	const personDecisions: PersonDecision[] = [];
 	const marked: PersonDecision[] = [];
 	let textIndex = 0;
+	const unsupported: { reason: string; block: Block }[] = [];
 	for (const block of blocks) {
-		if (block.type === "image") {
+		const source = (block.source ?? {}) as { type?: string };
+		if (block.type === "image" && source.type === "base64") {
 			kept.push(toImage(block));
 			continue;
 		}
-		if (block.type !== "text") continue;
+		if (block.type !== "text") {
+			// The carry cannot send this block to the model (a document, a url image, an unknown type); hold it whole.
+			unsupported.push({ reason: `unsupported-block:${block.type === "image" ? `image-${source.type ?? "unknown"}` : (block.type ?? "unknown")}`, block });
+			continue;
+		}
 		const text = String(block.text ?? "");
 		const reason = runtimeReason(text);
 		const decision = decisions.get(`${key}#${textIndex++}`);
@@ -327,7 +336,8 @@ function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: Readon
 		drafts.push({ kind: "pi.user", model: [{ role: "user", content: kept, timestamp } as never], data: { claudeUuid: key } as never });
 	}
 	for (const item of held) drafts.push(runtimeDraft(record, item.reason, item.text));
-	// A record with no text or image (an empty prompt, a document block) is still kept, so no source record is lost.
+	for (const item of unsupported) drafts.push({ kind: "throughline.carried-claude-record", data: { reason: item.reason, block: item.block, record } as never });
+	// A record with no text, image or other block (an empty prompt) is still kept, so no source record is lost.
 	return drafts.length > 0 ? drafts : [runtimeDraft(record, "no-model-content")];
 }
 
