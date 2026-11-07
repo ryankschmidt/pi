@@ -91,11 +91,7 @@ export async function carryClaudeSession(
 	context: Context,
 ): Promise<ClaudeCarrySummary> {
 	const bytes = readFileSync(path);
-	const records = bytes
-		.toString("utf8")
-		.split("\n")
-		.filter((line) => line.trim().length > 0)
-		.map((line) => JSON.parse(line) as ClaudeRecord);
+	const records = parseLines(bytes.toString("utf8"));
 	const keys = records.map((record, index) => record.uuid ?? `line:${index}`);
 	const summary: ClaudeCarrySummary = {
 		path,
@@ -137,6 +133,25 @@ export async function carryClaudeSession(
 	}, context);
 	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify({ ...summary, decisions: undefined }, null, 2)}\n`);
 	return summary;
+}
+
+/**
+ * The session's non-empty lines as records. A final line that does not parse and has no newline after it is a write
+ * still in progress: it is left out, so the next carry reads it whole at the same index. Any other line that does not
+ * parse becomes a record kept as data with its raw text.
+ */
+function parseLines(text: string): ClaudeRecord[] {
+	const lines = text.split("\n").filter((line) => line.trim().length > 0);
+	const records: ClaudeRecord[] = [];
+	for (const [index, line] of lines.entries()) {
+		try {
+			records.push(JSON.parse(line) as ClaudeRecord);
+		} catch {
+			if (index === lines.length - 1 && !text.endsWith("\n")) break;
+			records.push({ type: "unparseable", unparseable: line });
+		}
+	}
+	return records;
 }
 
 /** The JEV classifier over the tower broker: one request per batch of texts, one noul question per text. */
@@ -309,6 +324,7 @@ export function toDrafts(
 
 /** A user record or queued message as a `pi.user` entry and/or data-only records; anything else as one data-only record. */
 function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: ReadonlyMap<string, PersonDecision>): EntryDraft[] {
+	if (typeof record.unparseable === "string") return [runtimeDraft(record, "unparseable", record.unparseable)];
 	if (record.isSidechain) return [runtimeDraft(record, "sidechain")];
 	if (record.type === "user" && record.isCompactSummary) return [runtimeDraft(record, "compact-summary")];
 	if (record.type === "user" && record.isMeta) return [runtimeDraft(record, "meta")];
