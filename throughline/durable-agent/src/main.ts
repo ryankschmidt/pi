@@ -24,6 +24,13 @@ import {
 	SettingsManager,
 } from "./setup.ts";
 import {
+	createStockToolsExtension,
+	describeStockLoad,
+	IMAGES_EXTENSION_NAME,
+	imagesExtensionPath,
+	loadStockTools,
+} from "./stock-tool-extensions.ts";
+import {
 	Approvals,
 	createApprovalsExtension,
 	createOrchestrationExtension,
@@ -62,14 +69,19 @@ if (values["runtime-mode"]) approvals.mode = values["runtime-mode"] as RuntimeMo
 const toolLink = new ToolLink();
 const descriptors: ToolDescriptor[] = values.tools ? JSON.parse(readFileSync(resolve(values.tools), "utf8")) : [];
 const tools = createThroughLineToolsExtension(descriptors, toolLink);
+// The image extension stock Pi discovers in pi's agent folder, so Durable agents have the same image tools.
+const imagesLoad = await loadStockTools(imagesExtensionPath(process.env));
+log(describeStockLoad(IMAGES_EXTENSION_NAME, imagesLoad));
+const images = createStockToolsExtension(IMAGES_EXTENSION_NAME, imagesLoad, cwd);
 const registry = createAgentRegistry(settings, cwd, {
 	// Claude Code's standard prompt renders before every other section.
 	first: [createClaudeStandardPromptExtension((provider, modelId) => models.getModel(provider, modelId)?.api)],
 	after: [
 		createToolSearchExtension(),
 		tools.extension,
+		images.extension,
 		createOrchestrationExtension(process.env),
-		createApprovalsExtension(approvals, tools.readOnly),
+		createApprovalsExtension(approvals, new Set([...tools.readOnly, ...images.readOnly])),
 	],
 });
 const code = await runProgram({
