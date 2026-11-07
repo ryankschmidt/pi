@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { Context } from "@earendil-works/chord";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
 	type AgentChange,
@@ -17,12 +18,14 @@ import {
 	type EntryId,
 	Harness,
 	type HarnessOptions,
+	type ModelRef,
 	type SubmissionDraft,
 	type SubmissionId,
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { carrySession } from "./carry.ts";
+import { forkConversation, listConversations } from "./conversations.ts";
 import { lockStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import {
@@ -95,6 +98,13 @@ export type ProgramOptions = {
 };
 
 export const EXIT = { ok: 0, failed: 1, alreadyOwned: 3, protocol: 4 } as const;
+
+/** Reads a wire model name, `provider/modelId`, into Durable's model reference. */
+function parseModel(value: string): ModelRef {
+	const slash = value.indexOf("/");
+	if (slash <= 0) throw new Error(`MODEL_NOT_PROVIDER_SLASH_MODEL: ${value}`);
+	return { provider: value.slice(0, slash), modelId: value.slice(slash + 1) };
+}
 
 export async function runProgram(options: ProgramOptions): Promise<number> {
 	const context: Context = BACKGROUND_CONTEXT;
@@ -203,7 +213,16 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			for (const watch of watches.values()) await watch.stop().catch(() => undefined);
 			watches.clear();
 		}
-		let greeted = false;
+		// Wire input: a call may name any conversation of this store (a fork, a subagent); without one it means the
+			// conversation the thread shows now.
+			async function addressed(params: Record<string, unknown>): Promise<Conversation> {
+				if (params.conversationId === undefined) return conversation;
+				if (!Number.isSafeInteger(params.conversationId)) throw new Error("CONVERSATION_ID_NOT_INTEGER");
+				const found = await opened.conversation(params.conversationId as ConversationId, context);
+				if (found === undefined) throw new Error(`CONVERSATION_NOT_FOUND: ${String(params.conversationId)}`);
+				return found;
+			}
+			let greeted = false;
 		let watchSerial = 0;
 		const handle = async (call: Call): Promise<unknown> => {
 			const params = call.params ?? {};
@@ -220,7 +239,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 									...(params.whenIdle === undefined ? {} : { whenIdle: params.whenIdle }),
 								}
 					) as SubmissionDraft;
-					const submission = await conversation.submit(draft, context);
+					const submission = await (await addressed(params)).submit(draft, context);
 					return { submissionId: submission.id };
 				}
 				case "wait": {
@@ -229,10 +248,10 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return await submission.wait(context);
 				}
 				case "abort":
-					await conversation.abort(context);
+					await (await addressed(params)).abort(context);
 					return { aborted: true };
 				case "compact": {
-					const taskId = await conversation.compact(params.instructions as string | undefined, context);
+					const taskId = await (await addressed(params)).compact(params.instructions as string | undefined, context);
 					// With `wait`, answer once the compaction task is no longer live, so the client can end its turn.
 					if (params.wait === true) {
 						for (;;) {
@@ -244,19 +263,37 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return { taskId };
 				}
 				case "fork": {
-					const fork = await conversation.fork(
-						params.entryId as EntryId,
-						{ ownership: { kind: "ownerless" } },
+					// A new conversation at the entry, in this store; the thread keeps showing what it showed.
+					if (!Number.isSafeInteger(params.atEntryId)) throw new Error("AT_ENTRY_ID_NOT_INTEGER");
+					if (params.model !== undefined && typeof params.model !== "string") throw new Error("MODEL_NOT_STRING");
+					if (params.thinking !== undefined && typeof params.thinking !== "string") {
+						throw new Error("THINKING_NOT_STRING");
+					}
+					const source = await addressed(params);
+					const fork = await forkConversation(
+						source,
+						{
+							atEntryId: params.atEntryId as EntryId,
+							...(params.model === undefined ? {} : { model: parseModel(params.model) }),
+							// Durable's configure() checks the level name; the wire only guarantees a string.
+							...(params.thinking === undefined ? {} : { thinking: params.thinking as ModelThinkingLevel }),
+						},
 						context,
 					);
-					await stopWatches();
-					conversation = fork;
-					await bind(fork.id);
-					return { conversationId: fork.id };
+					const agent = await fork.agent(context);
+					return {
+						conversationId: Number(fork.id),
+						parentId: Number(source.id),
+						forkedAt: params.atEntryId,
+						model: agent.model ?? null,
+						thinkingLevel: agent.thinkingLevel ?? null,
+					};
 				}
+				case "conversations":
+					return { conversations: await listConversations(opened, conversation.id, context) };
 				case "watch": {
 					const id = `w${++watchSerial}`;
-					const watch = await conversation.watch(context);
+					const watch = await (await addressed(params)).watch(context);
 					watches.set(id, watch);
 					send({ kind: "view", watch: id, value: watch.value });
 					watch.start(async (update) => {
@@ -271,7 +308,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return { stopped: watch !== undefined };
 				}
 				case "entries":
-					return await conversation.entries(
+					return await (await addressed(params)).entries(
 						{
 							order: params.order === "descending" ? "descending" : "ascending",
 							...(typeof params.minEntryId === "number" ? { minEntryId: params.minEntryId as EntryId } : {}),
@@ -309,16 +346,13 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				}
 				case "configure": {
 					if (approvals && typeof params.runtimeMode === "string") approvals.mode = params.runtimeMode as RuntimeMode;
-					const change: { model?: { provider: string; modelId: string }; thinkingLevel?: string; instructions?: string } = {};
-					if (typeof params.model === "string") {
-						const slash = params.model.indexOf("/");
-						if (slash <= 0) throw new Error(`MODEL_NOT_PROVIDER_SLASH_MODEL: ${params.model}`);
-						change.model = { provider: params.model.slice(0, slash), modelId: params.model.slice(slash + 1) };
-					}
+					const target = await addressed(params);
+					const change: { model?: ModelRef; thinkingLevel?: string; instructions?: string } = {};
+					if (typeof params.model === "string") change.model = parseModel(params.model);
 					if (typeof params.thinkingLevel === "string") change.thinkingLevel = params.thinkingLevel;
 					if (typeof params.instructions === "string") change.instructions = params.instructions;
-					if (Object.keys(change).length > 0) await conversation.configure(change as AgentChange, context);
-					const agent = await conversation.agent(context);
+					if (Object.keys(change).length > 0) await target.configure(change as AgentChange, context);
+					const agent = await target.agent(context);
 					return { model: agent.model ?? null, thinkingLevel: agent.thinkingLevel };
 				}
 				case "forkBefore": {
