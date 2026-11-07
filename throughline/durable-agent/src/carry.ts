@@ -195,7 +195,9 @@ export function readDurableHistory(source: string, upto: number): { conversation
 		const entries: EntryRecord[] = [];
 		const byConversation = db.prepare("SELECT record FROM entries WHERE conversation_id = ? AND id <= ? ORDER BY id");
 		const conversationRecord = db.prepare("SELECT record FROM conversations WHERE id = ?");
-		// A fork inherits its parent's history through `parent.at`; walk up until the root.
+		// A fork inherits its parent's history through `parent.at`; walk up until the root. The bound only ever shrinks, as
+		// in Durable's own readEntry: a fork taken at an entry that lives in a grandparent must not see the parent's later
+		// entries (the turns a second rewind took away).
 		let conversationId: number | undefined = row.conversation_id;
 		let bound = upto;
 		while (conversationId !== undefined) {
@@ -205,7 +207,7 @@ export function readDurableHistory(source: string, upto: number): { conversation
 			const found = conversationRecord.get(conversationId) as { record: string } | undefined;
 			const parent = found === undefined ? undefined : (JSON.parse(found.record) as ConversationRecord).parent;
 			conversationId = parent === undefined ? undefined : Number(parent.conversationId);
-			bound = parent === undefined ? bound : Number(parent.at);
+			bound = parent === undefined ? bound : Math.min(bound, Number(parent.at));
 		}
 		entries.sort((a, b) => Number(a.id) - Number(b.id));
 		return { conversationId: row.conversation_id, entries };
