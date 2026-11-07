@@ -433,8 +433,15 @@
       "reason": "b75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "schema_assumptions": [
+        "Durable read tool arguments are named path, offset and limit (packages/durable/src/tools/read.ts readSchema).",
+        "Durable read reports its own truncation as diagnostics with code 'truncated' and messages containing 'Use offset=', and as details.truncation {totalLines, totalBytes} (read.ts readText).",
+        "Assistant message tool calls are content parts {type: 'toolCall', id}; the stated reason is the text parts of the assistant entry holding the call.",
+        "HookApi.entries pages committed entries newest first with a cursor (packages/durable/src/harness/types.ts).",
+        "ToolTask afterTool runs before appendToolResult commits the pi.tool-result entry, so a replaced result is the only text the model's next context is built from (packages/durable/src/harness/tool.ts finalResult, settle).",
+        "Durable read's structuredOutputSchema accepts a string, so the guard text can replace structuredOutput for nested callers."
+      ],
+      "contract_inspection": "Reviewed Nov 6, 2026 against packages/durable read.ts, path-utils.ts, harness/tool.ts and harness/types.ts by an independent review (receipts/Review-Read-Guard.json in the ultra-hour folder); a change to any assumption above needs a re-check of the guard.",
       "conflict_rule": "review",
       "conflict_rule_source": "review",
       "conflict_rule_inferred": false,
