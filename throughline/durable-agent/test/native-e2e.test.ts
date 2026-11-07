@@ -29,6 +29,9 @@ test("native image and boundary extensions run in Durable and the hold survives 
 		program = startProgram(process.execPath, [fileURLToPath(file), store, dir], { env: { ...env, NATIVE_REOPEN: "1" } }); await program.hello;
 		await submit(program, "continue", "3"); await program.call("drain"); await program.exited;
 		assert.equal(await readFile(join(dir, "effect.txt"), "utf8"), "before\n");
+		program = startProgram(process.execPath, [fileURLToPath(file), store, dir], { env: { ...env, NATIVE_REOPEN: "release" } }); await program.hello;
+		await submit(program, "read and re-enter", "4"); await program.call("drain"); await program.exited;
+		assert.equal(await readFile(join(dir, "effect.txt"), "utf8"), "before\nafter-release\n", "the actual read and re-entry open writes after restart");
 		const projection = await readFile(join(store, "transcript.jsonl"), "utf8");
 		assert.match(projection, /Read-only preview/);
 		assert.match(projection, /boundary-gate hold/);

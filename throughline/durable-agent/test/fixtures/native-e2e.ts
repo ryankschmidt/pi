@@ -14,7 +14,11 @@ const [boundary, images] = await Promise.all([import(boundaryPath), import(image
 const faux = fauxProvider({ provider: "faux-test", api: "faux-test" });
 const models = createModels(); models.setProvider(faux.provider); const model = faux.getModel();
 const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
-faux.setResponses(process.env.NATIVE_REOPEN === "1" ? [call("bash", { command: "echo after >> effect.txt" }), fauxAssistantMessage("held")] : [
+faux.setResponses(process.env.NATIVE_REOPEN === "release" ? [
+	call("read", { path: join(store, "transcript.jsonl") }),
+	fauxAssistantMessage("RE-ENTRY test no record\nINTENT ONBOARDED: transcript"),
+	call("bash", { command: "echo after-release >> effect.txt" }), fauxAssistantMessage("resumed"),
+] : process.env.NATIVE_REOPEN === "1" ? [call("bash", { command: "echo after >> effect.txt" }), fauxAssistantMessage("held")] : [
 	call("inspect_image", { image_path: "dot.png" }), fauxAssistantMessage("seen"),
 	call("bash", { command: "echo before >> effect.txt" }), fauxAssistantMessage("written"),
 ]);
