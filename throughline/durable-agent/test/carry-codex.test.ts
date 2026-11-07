@@ -77,7 +77,8 @@ test("a Codex rollout is carried: typed user text, reasoning, tool calls and out
 	assert.deepEqual([call?.name, call?.arguments], ["shell", { command: ["ls"] }]);
 	const toolImage = (view.messages[4]!.content as { type: string; mimeType?: string }[]).find((part) => part.type === "image");
 	assert.equal(toolImage?.mimeType, "image/jpeg");
-	assert.equal(JSON.parse(readFileSync(join(root, "carried-from.json"), "utf8")).path, session);
+	const carriedFrom = JSON.parse(readFileSync(join(root, "carried-from.json"), "utf8"));
+	assert.deepEqual([carriedFrom.kind, carriedFrom.path], ["codex", session]);
 	await first.harness.close(BACKGROUND_CONTEXT);
 
 	appendFileSync(

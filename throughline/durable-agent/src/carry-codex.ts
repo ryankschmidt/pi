@@ -29,6 +29,8 @@ export type UserDecision = {
 export type TypedClassifier = (texts: readonly string[]) => Promise<{ probabilities: (number | null)[]; requestIds: string[] }>;
 
 export type CodexCarrySummary = CarrySummary & {
+	/** Which converter carried the file, as the carry contract asks of carried-from.json. */
+	kind: "codex";
 	/** Source lines each Durable kind accounts for; their total equals the lines carried this time. */
 	sourceLines: Record<string, number>;
 	decisions: UserDecision[];
@@ -76,6 +78,7 @@ export async function carryCodexSession(
 		state.path = path;
 	}, context);
 	const summary: CodexCarrySummary = {
+		kind: "codex",
 		path,
 		sha256: createHash("sha256").update(bytes).digest("hex"),
 		size: bytes.length,
