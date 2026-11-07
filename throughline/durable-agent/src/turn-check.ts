@@ -1,17 +1,14 @@
-// Checks that a forked store's last carried turn is the source turn it was forked at. Code compares the stored
-// records byte for byte first; then one JEV question asks whether the rendered turns are the same turn, because a
-// carried turn can be byte-equal and still render wrong (or render the same and differ in bookkeeping). Code decides:
-// the fork is reported as a success only when both say yes. A JEV refusal or an unreachable broker is never a yes.
+// Checks that a forked store holds exactly the source's entries at the fork point. Code decides: every carried record
+// must equal the source record at the same position (kind, messages, data), entry for entry. JEV is asked one question
+// about the last turn only after code found a match, and its answer is recorded, never part of the verdict: both sides
+// are rendered from records code already found equal, so a JEV answer could only fail a correct fork.
 
 import type { EntryRecord } from "@earendil-works/pi-durable";
 
 /** The credential-free capability broker on the tower that answers JEV questions. */
 export const JEV_BROKER_URL = "http://100.96.34.116:19445/v1/jev-capability";
 
-/** Lowest `noul` that counts as "the forked turn is the source turn". */
-export const TURN_MATCH_THRESHOLD = 0.8;
-
-/** The one question asked; its state fields are `forked.last_turn` and `source.turn_at_upto`. */
+/** The one advisory question asked; its state fields are `forked.last_turn` and `source.turn_at_upto`. */
 export const TURN_QUESTIONS = {
 	same_turn: {
 		type: "noul",
@@ -28,41 +25,67 @@ export type TurnJudge = (state: TurnState, requestId: string) => Promise<JudgeAn
 export type TurnState = { forked: { last_turn: string }; source: { turn_at_upto: string } };
 
 export type TurnCheck = {
-	/** `match` only when the records are equal and JEV answered at or above the threshold. */
+	/** Decided by code: `match` only when every carried record equals its source record; `unchecked` when it could not run. */
 	verdict: "match" | "mismatch" | "unchecked";
-	recordsEqual: boolean;
+	reason: string | null;
+	/** Source entries the carried entries were compared with. */
+	compared: number;
+	requestId: string;
+	/** The advisory JEV question and its answer, recorded only. */
 	question: string;
-	threshold: number;
 	noul: number | null;
 	model: string | null;
-	requestId: string;
-	reason: string | null;
+	/** Why JEV gave no answer, when it gave none. */
+	advisoryReason: string | null;
 };
 
-/** Compares the forked store's last carried entry with the source entry at `upto`, by code and then by JEV. */
+/** Compares the carried entries with the source's visible entries at `upto` by code; asks JEV, for the record, on a match. */
 export async function checkForkedTurn(
-	forked: EntryRecord,
-	source: EntryRecord,
+	carried: readonly EntryRecord[],
+	source: readonly EntryRecord[],
 	judge: TurnJudge,
 	requestId: string,
 ): Promise<TurnCheck> {
-	const recordsEqual = JSON.stringify(carriedPart(forked)) === JSON.stringify(carriedPart(source));
-	const base = {
-		recordsEqual,
-		question: TURN_QUESTIONS.same_turn.instructions,
-		threshold: TURN_MATCH_THRESHOLD,
-		requestId,
+	const difference = firstDifference(carried, source);
+	if (difference !== null) return notAsked("mismatch", difference, source.length, requestId);
+	const forkedTurn = carried.at(-1);
+	const sourceTurn = source.at(-1);
+	if (forkedTurn === undefined || sourceTurn === undefined) return notAsked("unchecked", "no entries were carried", 0, requestId);
+	const answer = await judge({ forked: { last_turn: renderTurn(forkedTurn) }, source: { turn_at_upto: renderTurn(sourceTurn) } }, requestId);
+	return {
+		...notAsked("match", null, source.length, requestId),
+		noul: answer.ok ? answer.noul : null,
+		model: answer.ok ? answer.model : null,
+		advisoryReason: answer.ok ? null : answer.reason,
 	};
-	const answer = await judge({ forked: { last_turn: renderTurn(forked) }, source: { turn_at_upto: renderTurn(source) } }, requestId);
-	if (!answer.ok) return { ...base, verdict: "unchecked", noul: null, model: null, reason: answer.reason };
-	const verdict = recordsEqual && answer.noul >= TURN_MATCH_THRESHOLD ? "match" : "mismatch";
-	const reason =
-		verdict === "match"
-			? null
-			: !recordsEqual
-				? "the carried record differs from the source record"
-				: `JEV answered ${answer.noul} below ${TURN_MATCH_THRESHOLD}`;
-	return { ...base, verdict, noul: answer.noul, model: answer.model, reason };
+}
+
+/** A verdict code reached without a JEV answer: records that differ, a stored match, or a check that could not run. */
+export function notAsked(verdict: TurnCheck["verdict"], reason: string | null, compared: number, requestId: string): TurnCheck {
+	return {
+		verdict,
+		reason,
+		compared,
+		requestId,
+		question: TURN_QUESTIONS.same_turn.instructions,
+		noul: null,
+		model: null,
+		advisoryReason: "not asked",
+	};
+}
+
+/** Why `carried` is not `source` entry for entry, or null when every carried record equals its source record. */
+function firstDifference(carried: readonly EntryRecord[], source: readonly EntryRecord[]): string | null {
+	if (carried.length !== source.length) {
+		return `the fork holds ${carried.length} carried entries; the source shows ${source.length} at the fork point`;
+	}
+	for (const [index, entry] of carried.entries()) {
+		const from = source[index] as EntryRecord;
+		if (JSON.stringify(carriedPart(entry)) !== JSON.stringify(carriedPart(from))) {
+			return `carried entry ${Number(entry.id)} differs from source entry ${Number(from.id)}`;
+		}
+	}
+	return null;
 }
 
 /** The parts of an entry a carry keeps; ids, conversation and task attribution belong to the store. */

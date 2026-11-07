@@ -186,9 +186,9 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		if (options.carryFromDurable !== undefined) {
 			const from = options.carryFromDurable;
 			const summary = await carryDurable(opened, conversation, from.storeDir, from.upto, options.storeDir, from.judge ?? brokerJudge, context);
-			log(`forked ${JSON.stringify(summary.carried)} from ${summary.source} at ${summary.upto} (turn check: ${summary.turnCheck?.verdict ?? "already carried"})`);
-			// Success is reported only when code and JEV both found the forked turn equal to the source turn.
-			if (summary.turnCheck !== null && summary.turnCheck.verdict !== "match") {
+			log(`forked ${JSON.stringify(summary.carried)} from ${summary.source} at ${summary.upto} (turn check: ${summary.turnCheck.verdict})`);
+			// Only a stored match serves the fork; a check that failed or could not run is run again on the next start.
+			if (summary.turnCheck.verdict !== "match") {
 				throw new Error(`FORK_TURN_CHECK_FAILED: ${summary.turnCheck.verdict}: ${summary.turnCheck.reason ?? ""}`);
 			}
 		}

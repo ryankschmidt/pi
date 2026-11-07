@@ -19,8 +19,8 @@ import {
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { carryDurable, carrySession } from "../src/carry.ts";
-import { carriedPart, type TurnJudge, type TurnState } from "../src/turn-check.ts";
+import { CarriedDurableDoc, carryDurable, carrySession, checkCarriedFork } from "../src/carry.ts";
+import { carriedPart, checkForkedTurn, type TurnJudge, type TurnState } from "../src/turn-check.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/stock-session.jsonl", import.meta.url));
 const roots: string[] = [];
@@ -128,7 +128,7 @@ test("forking a Durable store at entry N carries exactly the entries through N, 
 	assert.equal(file.upto, Number(n.id));
 	assert.equal(file.sourceEntries, expected.length);
 	assert.equal(file.turnCheck.verdict, "match");
-	assert.equal(file.turnCheck.recordsEqual, true);
+	assert.equal(file.turnCheck.compared, expected.length);
 	assert.equal(summary.alreadyCarried, false);
 	await dest.harness.close(BACKGROUND_CONTEXT);
 	await source.harness.close(BACKGROUND_CONTEXT);
@@ -310,11 +310,13 @@ test("a carried fork restarts with the same flags after its source store is gone
 	const again = await carryDurable(restarted.harness, restarted.conversation, root, Number(n.id), fork.root, yes, BACKGROUND_CONTEXT);
 	assert.equal(again.alreadyCarried, true);
 	assert.deepEqual(again.carried, {});
+	// The first start stored a match, so the restart is served without the source.
+	assert.equal(again.turnCheck.verdict, "match");
 	assert.equal((await allEntries(restarted.conversation)).length, count);
 	await restarted.harness.close(BACKGROUND_CONTEXT);
 });
 
-test("a low or missing JEV answer is never reported as a matching fork", async () => {
+test("code alone decides the turn check: a low or missing JEV answer is recorded and never fails a matching fork", async () => {
 	const { root, source, rootEntries } = await sourceStore();
 	const n = rootEntries[2]!;
 	let seen: TurnState | undefined;
@@ -323,12 +325,78 @@ test("a low or missing JEV answer is never reported as a matching fork", async (
 		return { ok: true, noul: 0.2, model: "test", requestId };
 	};
 	const lowFork = await forkInto(root, n.id, low);
-	assert.equal(lowFork.summary.turnCheck?.verdict, "mismatch");
+	assert.equal(lowFork.summary.turnCheck.verdict, "match");
 	assert.equal(JSON.parse(readFileSync(join(lowFork.root, "carried-from.json"), "utf8")).turnCheck.noul, 0.2);
 	assert.equal(seen?.forked.last_turn, seen?.source.turn_at_upto);
 	const down = await forkInto(root, n.id, async (_state, requestId) => ({ ok: false, reason: "broker unreachable", requestId }));
-	assert.equal(down.summary.turnCheck?.verdict, "unchecked");
+	assert.equal(down.summary.turnCheck.verdict, "match");
+	assert.equal(down.summary.turnCheck.advisoryReason, "broker unreachable");
+	// Records that differ fail without asking JEV.
+	let asked = 0;
+	const counting: TurnJudge = async (state, requestId) => {
+		asked++;
+		return yes(state, requestId);
+	};
+	const expected = rootEntries.filter((entry) => Number(entry.id) <= Number(n.id));
+	assert.equal((await checkForkedTurn(lowFork.carried.slice(0, -1), expected, counting, "r")).verdict, "mismatch");
+	const swapped = [...lowFork.carried.slice(0, -1), rootEntries[3]!];
+	assert.equal((await checkForkedTurn(swapped, expected, counting, "r")).verdict, "mismatch");
+	assert.equal(asked, 0);
 	await assert.rejects(forkInto(root, 999_999 as EntryId), /CARRY_ENTRY_NOT_FOUND/);
 	for (const store of [lowFork, down]) await store.dest.harness.close(BACKGROUND_CONTEXT);
 	await source.harness.close(BACKGROUND_CONTEXT);
+});
+
+const killed: TurnJudge = async () => {
+	throw new Error("the program was killed during the check");
+};
+
+/** A fork whose carry committed and whose check never finished, as a program killed mid-check leaves it. */
+async function unfinishedFork() {
+	const { root, source, rootEntries } = await sourceStore();
+	const n = rootEntries[5]!;
+	const destRoot = mkdtempSync(join(tmpdir(), "fork-dest-"));
+	roots.push(destRoot);
+	const dest = await open(destRoot);
+	await assert.rejects(
+		carryDurable(dest.harness, dest.conversation, root, Number(n.id), destRoot, killed, BACKGROUND_CONTEXT),
+		/killed during the check/,
+	);
+	assert.equal((await dest.harness.snapshot(CarriedDurableDoc, BACKGROUND_CONTEXT))?.verdict, null);
+	return { root, source, n, destRoot, dest };
+}
+
+test("a fork whose check never finished is checked on the next start; a stored match is not checked again", async () => {
+	const { root, source, n, destRoot, dest } = await unfinishedFork();
+	const restart = await carryDurable(dest.harness, dest.conversation, root, Number(n.id), destRoot, yes, BACKGROUND_CONTEXT);
+	assert.equal(restart.alreadyCarried, true);
+	assert.equal(restart.turnCheck.verdict, "match");
+	assert.equal((await dest.harness.snapshot(CarriedDurableDoc, BACKGROUND_CONTEXT))?.verdict, "match");
+	let asked = 0;
+	const counting: TurnJudge = async (state, requestId) => {
+		asked++;
+		return yes(state, requestId);
+	};
+	const third = await carryDurable(dest.harness, dest.conversation, root, Number(n.id), destRoot, counting, BACKGROUND_CONTEXT);
+	assert.equal(third.turnCheck.verdict, "match");
+	assert.equal(asked, 0);
+	await dest.harness.close(BACKGROUND_CONTEXT);
+	await source.harness.close(BACKGROUND_CONTEXT);
+});
+
+test("a fork whose check cannot run refuses on every start with a named reason", async () => {
+	const { root, source, n, destRoot, dest } = await unfinishedFork();
+	await source.harness.close(BACKGROUND_CONTEXT);
+	rmSync(root, { recursive: true, force: true });
+	const restart = await carryDurable(dest.harness, dest.conversation, root, Number(n.id), destRoot, yes, BACKGROUND_CONTEXT);
+	assert.equal(restart.alreadyCarried, true);
+	assert.equal(restart.turnCheck.verdict, "unchecked");
+	assert.match(restart.turnCheck.reason ?? "", /the source store .* cannot be read/);
+	for (let start = 0; start < 2; start++) {
+		const check = await checkCarriedFork(dest.harness, dest.conversation, yes, BACKGROUND_CONTEXT);
+		assert.equal(check.verdict, "unchecked");
+		assert.match(check.reason ?? "", /the source store .* cannot be read/);
+		assert.equal((await dest.harness.snapshot(CarriedDurableDoc, BACKGROUND_CONTEXT))?.verdict, "unchecked");
+	}
+	await dest.harness.close(BACKGROUND_CONTEXT);
 });
