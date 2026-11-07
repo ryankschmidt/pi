@@ -251,10 +251,10 @@ export function toDrafts(
 ): EntryDraft[] {
 	const drafts: EntryDraft[] = [];
 	const toolNames = new Map<string, string>();
-	let assistant: { id: string | undefined; record: ClaudeRecord; blocks: Block[] } | null = null;
+	let assistant: { id: string | undefined; record: ClaudeRecord; last: ClaudeRecord; blocks: Block[] } | null = null;
 	let heldResults: EntryDraft[] = [];
 	const flush = () => {
-		if (assistant !== null) drafts.push(assistantDraft(assistant.record, assistant.blocks));
+		if (assistant !== null) drafts.push(assistantDraft(assistant.record, assistant.last, assistant.blocks));
 		drafts.push(...heldResults);
 		assistant = null;
 		heldResults = [];
@@ -267,10 +267,11 @@ export function toDrafts(
 			for (const block of blocks) if (block.type === "tool_use") toolNames.set(String(block.id), String(block.name));
 			if (assistant !== null && assistant.id !== undefined && assistant.id === record.message?.id) {
 				assistant.blocks.push(...blocks);
+				assistant.last = record;
 				return;
 			}
 			flush();
-			assistant = { id: record.message?.id, record, blocks: [...blocks] };
+			assistant = { id: record.message?.id, record, last: record, blocks: [...blocks] };
 			return;
 		}
 		const results = record.type === "user" && !record.isSidechain && Array.isArray(content) ? (content as Block[]).filter((b) => b.type === "tool_result") : [];
@@ -340,7 +341,7 @@ function runtimeDraft(record: ClaudeRecord, reason: string, text?: string): Entr
 }
 
 /** One Claude API message, merged from its per-block records, as a `pi.assistant` entry. */
-function assistantDraft(record: ClaudeRecord, blocks: readonly Block[]): EntryDraft {
+function assistantDraft(record: ClaudeRecord, last: ClaudeRecord, blocks: readonly Block[]): EntryDraft {
 	const content = blocks.flatMap((block): unknown[] => {
 		if (block.type === "text") return [{ type: "text", text: String(block.text ?? "") }];
 		if (block.type === "thinking") return [{ type: "thinking", thinking: String(block.thinking ?? ""), thinkingSignature: block.signature as string | undefined }];
@@ -349,7 +350,8 @@ function assistantDraft(record: ClaudeRecord, blocks: readonly Block[]): EntryDr
 		if (block.type === "image") return [toImage(block)];
 		return [];
 	});
-	const usage = record.message?.usage ?? {};
+	// Earlier block records of a message may carry partial streaming usage and a null stop_reason; the last one is final.
+	const usage = last.message?.usage ?? {};
 	const input = usage.input_tokens ?? 0;
 	const output = usage.output_tokens ?? 0;
 	const cacheRead = usage.cache_read_input_tokens ?? 0;
@@ -372,7 +374,7 @@ function assistantDraft(record: ClaudeRecord, blocks: readonly Block[]): EntryDr
 					totalTokens: input + output + cacheRead + cacheWrite,
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 				},
-				stopReason: STOP_REASONS[String(record.message?.stop_reason)] ?? (hasCall ? "toolUse" : "stop"),
+				stopReason: STOP_REASONS[String(last.message?.stop_reason)] ?? (hasCall ? "toolUse" : "stop"),
 				timestamp: Date.parse(String(record.timestamp)) || 0,
 			} as never,
 		],
