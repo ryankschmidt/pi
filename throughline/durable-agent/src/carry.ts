@@ -117,8 +117,8 @@ export type DurableCarrySummary = {
 	source: string;
 	/** Inclusive source entry id the fork was taken at. */
 	upto: number;
-	/** Source conversation that holds `upto`; its fork ancestry is included. */
-	sourceConversationId: number;
+	/** Source conversation that holds `upto`; its fork ancestry is included. Null when already carried (source not read). */
+	sourceConversationId: number | null;
 	at: string;
 	/** Entries carried this time, by kind. */
 	carried: Record<string, number>;
@@ -144,6 +144,15 @@ export async function carryDurable(
 	judge: TurnJudge,
 	context: Context,
 ): Promise<DurableCarrySummary> {
+	// A restart must not need the source: once forked, the source store may be deleted, moved or archived.
+	const done = await harness.snapshot(CarriedDurableDoc, context);
+	if (done !== undefined && done.source !== null) {
+		if (done.source !== source || done.upto !== upto) {
+			throw new Error(`CARRY_SOURCE_CHANGED: this store was forked from ${done.source} at ${done.upto}`);
+		}
+		const at = new Date().toISOString();
+		return { source, upto, sourceConversationId: null, at, carried: {}, sourceEntries: done.count, alreadyCarried: true, turnCheck: null };
+	}
 	const history = readDurableHistory(source, upto);
 	const carried: Record<string, number> = {};
 	let alreadyCarried = false;
