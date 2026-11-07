@@ -118,7 +118,8 @@ describe("JEV questions", () => {
 			assert.ok("agent_final_words" in state.turns[key]!);
 		}
 		const withTask = buildQuestions(turns, "fix the composer");
-		assert.equal(Object.keys(withTask).length, turns.length * 3);
+		assert.equal(Object.keys(withTask).length, turns.length * 4);
+		assert.equal(withTask[`t${turns[0]!.entryId}_ontask`]!.type, "noul");
 		assert.equal((buildState(turns, "fix the composer") as { fork_task: string }).fork_task, "fix the composer");
 	});
 
@@ -158,6 +159,7 @@ describe("JEV questions", () => {
 			[6, 2],
 		);
 		assert.equal(map.forkFor!.recommended, 9);
+		assert.equal(map.forkFor!.basis, "fork-fit");
 		assert.match(renderHtml(map), /fork at entry <b>9<\/b>/);
 
 		const weak: TurnMap = { ...map, turns: [turn(2, 5)], forkFor: undefined };
@@ -167,10 +169,37 @@ describe("JEV questions", () => {
 				t2_role: { type: "choice", choice: "none", confidence: 0.4 },
 				t2_unfinished: { type: "noul", noul: 0.5 },
 				t2_forkfit: { type: "noul", noul: FORK_FIT_THRESHOLD - 0.01 },
+				t2_ontask: { type: "noul", noul: 0.2 },
 			},
 			"task",
 		);
 		assert.equal(weak.forkFor!.recommended, null);
-		assert.match(renderHtml(weak), /no turn reached the fork-fit threshold/);
+		assert.equal(weak.forkFor!.basis, "none");
+		assert.match(renderHtml(weak), /no turn reached the fork-fit or on-task threshold/);
+
+		// Weak fork fit everywhere, but two turns work on the task: fork after the later of them.
+		const onTask: TurnMap = { ...map, turns: [turn(2, 5), turn(6, 9), turn(10, 12)], forkFor: undefined };
+		const low = { type: "noul" as const, noul: 0.3 };
+		applyAnswers(
+			onTask,
+			{
+				t2_role: { type: "choice", choice: "new_task", confidence: 0.9 },
+				t2_unfinished: low,
+				t2_forkfit: low,
+				t2_ontask: { type: "noul", noul: 0.9 },
+				t6_role: { type: "choice", choice: "redirect", confidence: 0.9 },
+				t6_unfinished: low,
+				t6_forkfit: low,
+				t6_ontask: { type: "noul", noul: 0.8 },
+				t10_role: { type: "choice", choice: "question", confidence: 0.9 },
+				t10_unfinished: low,
+				t10_forkfit: { type: "noul", noul: 0.4 },
+				t10_ontask: { type: "noul", noul: 0.1 },
+			},
+			"task",
+		);
+		assert.equal(onTask.forkFor!.ranked[0]!.entryId, 10);
+		assert.equal(onTask.forkFor!.recommended, 9);
+		assert.equal(onTask.forkFor!.basis, "last-on-task-turn");
 	});
 });

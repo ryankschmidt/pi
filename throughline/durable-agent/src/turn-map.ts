@@ -41,7 +41,13 @@ export type TurnJudgment = {
 	leavesWorkUnfinished: boolean;
 	/** Set only with --fork-for: JEV noul probability that this turn is a good fork point for the task. */
 	forkFit?: number;
+	/** Set only with --fork-for: JEV noul probability that the user message works on the task. */
+	onTask?: number;
 };
+
+export type RankedTurn = { entryId: number; endEntryId: number; forkFit: number; onTask: number };
+
+export type ForkBasis = "fork-fit" | "last-on-task-turn" | "none";
 
 export type TurnMap = {
 	schema: "throughline.durable-turn-map.v1";
@@ -49,7 +55,7 @@ export type TurnMap = {
 	generatedAt: string;
 	conversations: { id: number; record: unknown; entryCount: number }[];
 	turns: (Turn & { judgment?: TurnJudgment })[];
-	forkFor?: { task: string; ranked: { entryId: number; endEntryId: number; forkFit: number }[]; recommended: number | null };
+	forkFor?: { task: string; ranked: RankedTurn[]; recommended: number | null; basis: ForkBasis };
 	jev?: JevReceipt;
 };
 
@@ -58,7 +64,7 @@ export type JevReceipt = {
 	model: string | null;
 	questionCount: number;
 	usage: { inputTokens: number; outputTokens: number };
-	thresholds: { unfinished: number; forkFit: number };
+	thresholds: { unfinished: number; forkFit: number; onTask: number };
 };
 
 type JsonQuestion =
@@ -82,6 +88,8 @@ export const TURN_ROLES: Record<string, string> = {
 export const UNFINISHED_THRESHOLD = 0.5;
 /** Above this noul the best-ranked turn is recommended as the fork point; below it no turn is recommended. */
 export const FORK_FIT_THRESHOLD = 0.5;
+/** Above this noul a turn counts as working on the --fork-for task. */
+export const ON_TASK_THRESHOLD = 0.5;
 const BROKER_URL = process.env.JEV_BROKER_URL ?? "http://100.96.34.116:19445/v1/jev-capability";
 const TURNS_PER_CALL = 50;
 
@@ -175,11 +183,15 @@ export function buildQuestions(turns: readonly Turn[], forkFor: string | undefin
 			type: "noul",
 			instructions: `Does the turn \`turns.${key}\` leave work the user assigned in \`turns.${key}.user_text\` unfinished, judging by the agent's final words in \`turns.${key}.agent_final_words\`?`,
 		};
-		if (forkFor !== undefined)
-			questions[`${key}_forkfit`] = {
-				type: "noul",
-				instructions: `Is the end of turn \`turns.${key}\` a good point to fork the conversation from for the task in \`fork_task\`: the conversation up to and including this turn holds the context that task needs, and little after it does?`,
-			};
+		if (forkFor === undefined) continue;
+		questions[`${key}_forkfit`] = {
+			type: "noul",
+			instructions: `Is the end of turn \`turns.${key}\` a good point to fork the conversation from for the task in \`fork_task\`: the conversation up to and including this turn holds the context that task needs, and little after it does?`,
+		};
+		questions[`${key}_ontask`] = {
+			type: "noul",
+			instructions: `Does the user message \`turns.${key}.user_text\` ask for or discuss the work named in \`fork_task\`?`,
+		};
 	}
 	return questions;
 }
@@ -210,6 +222,7 @@ export function applyAnswers(map: TurnMap, answers: Record<string, JevAnswer>, f
 		const role = answers[`${key}_role`];
 		const unfinished = answers[`${key}_unfinished`];
 		const fit = answers[`${key}_forkfit`];
+		const onTask = answers[`${key}_ontask`];
 		if (role?.type !== "choice" || unfinished?.type !== "noul") continue;
 		turn.judgment = {
 			role: role.choice,
@@ -217,16 +230,28 @@ export function applyAnswers(map: TurnMap, answers: Record<string, JevAnswer>, f
 			unfinished: unfinished.noul,
 			leavesWorkUnfinished: unfinished.noul >= UNFINISHED_THRESHOLD,
 			...(fit?.type === "noul" ? { forkFit: fit.noul } : {}),
+			...(onTask?.type === "noul" ? { onTask: onTask.noul } : {}),
 		};
 	}
 	if (forkFor === undefined) return;
 	const ranked = map.turns
 		.filter((turn) => turn.judgment?.forkFit !== undefined)
-		.map((turn) => ({ entryId: turn.entryId, endEntryId: turn.endEntryId, forkFit: turn.judgment!.forkFit! }))
+		.map((turn) => ({ entryId: turn.entryId, endEntryId: turn.endEntryId, forkFit: turn.judgment!.forkFit!, onTask: turn.judgment!.onTask ?? 0 }))
 		// Ties go to the later turn: it carries more of the conversation for the same fit.
 		.sort((a, b) => b.forkFit - a.forkFit || b.entryId - a.entryId);
+	map.forkFor = { task: forkFor, ranked, ...recommend(ranked) };
+}
+
+/**
+ * The fork point code picks from JEV's answers: the best fork fit when it clears the threshold; otherwise the end of the
+ * last turn that works on the task, which is the latest point still holding every on-task turn; otherwise none.
+ */
+function recommend(ranked: readonly RankedTurn[]): { recommended: number | null; basis: ForkBasis } {
 	const best = ranked[0];
-	map.forkFor = { task: forkFor, ranked, recommended: best !== undefined && best.forkFit >= FORK_FIT_THRESHOLD ? best.endEntryId : null };
+	if (best !== undefined && best.forkFit >= FORK_FIT_THRESHOLD) return { recommended: best.endEntryId, basis: "fork-fit" };
+	const onTask = ranked.filter((row) => row.onTask >= ON_TASK_THRESHOLD).sort((a, b) => b.entryId - a.entryId)[0];
+	if (onTask !== undefined) return { recommended: onTask.endEntryId, basis: "last-on-task-turn" };
+	return { recommended: null, basis: "none" };
 }
 
 /** Ask the tower JEV broker one batch; a refusal or malformed answer throws, never becomes a default answer. */
@@ -272,7 +297,7 @@ export async function buildTurnMap(storeDir: string, options: { forkFor?: string
 		model: null,
 		questionCount: 0,
 		usage: { inputTokens: 0, outputTokens: 0 },
-		thresholds: { unfinished: UNFINISHED_THRESHOLD, forkFit: FORK_FIT_THRESHOLD },
+		thresholds: { unfinished: UNFINISHED_THRESHOLD, forkFit: FORK_FIT_THRESHOLD, onTask: ON_TASK_THRESHOLD },
 	};
 	const answers: Record<string, JevAnswer> = {};
 	for (let start = 0; start < turns.length; start += TURNS_PER_CALL) {
@@ -300,14 +325,14 @@ export function renderHtml(map: TurnMap): string {
 			const j = turn.judgment;
 			const fit = j?.forkFit;
 			const classes = [j?.leavesWorkUnfinished ? "open" : "", turn.endEntryId === recommended ? "pick" : ""].join(" ").trim();
-			return `<tr class="${classes}"><td class="n">${turn.index + 1}</td><td class="id">${turn.entryId}<br><span>end ${turn.endEntryId}</span></td><td>${esc(turn.timestamp?.replace("T", " ").slice(0, 16) ?? "")}</td><td><span class="role">${esc(j?.role ?? "")}</span></td><td class="txt">${esc(turn.userText)}${turn.userTextLength > 400 ? " …" : ""}</td><td class="n">${turn.replyLength}</td><td class="n">${turn.toolCallCount}</td><td class="n">${j === undefined ? "" : j.unfinished.toFixed(2)}</td>${map.forkFor === undefined ? "" : `<td class="n">${fit === undefined ? "" : fit.toFixed(2)}</td>`}</tr>`;
+			return `<tr class="${classes}"><td class="n">${turn.index + 1}</td><td class="id">${turn.entryId}<br><span>end ${turn.endEntryId}</span></td><td>${esc(turn.timestamp?.replace("T", " ").slice(0, 16) ?? "")}</td><td><span class="role">${esc(j?.role ?? "")}</span></td><td class="txt">${esc(turn.userText)}${turn.userTextLength > 400 ? " …" : ""}</td><td class="n">${turn.replyLength}</td><td class="n">${turn.toolCallCount}</td><td class="n">${j === undefined ? "" : j.unfinished.toFixed(2)}</td>${map.forkFor === undefined ? "" : `<td class="n">${fit === undefined ? "" : fit.toFixed(2)}</td><td class="n">${j?.onTask === undefined ? "" : j.onTask.toFixed(2)}</td>`}</tr>`;
 		})
 		.join("\n");
-	const forkHead = map.forkFor === undefined ? "" : "<th>fork fit</th>";
+	const forkHead = map.forkFor === undefined ? "" : "<th>fork fit</th><th>on task</th>";
 	const forkLine =
 		map.forkFor === undefined
 			? ""
-			: `<p class="fork">Fork for: <b>${esc(map.forkFor.task)}</b> — ${recommended === null ? "no turn reached the fork-fit threshold" : `fork at entry <b>${recommended}</b> (end of the green row)`}.</p>`;
+			: `<p class="fork">Fork for: <b>${esc(map.forkFor.task)}</b> — ${recommended === null ? "no turn reached the fork-fit or on-task threshold" : `fork at entry <b>${recommended}</b> (end of the green row; basis: ${map.forkFor.basis})`}.</p>`;
 	return `<!doctype html><html><head><meta charset="utf-8"><title>Turn map</title><style>
 body{font:14px/1.4 -apple-system,system-ui,sans-serif;margin:24px;color:#1d1d1f;background:#fafafa}
 h1{font-size:20px;margin:0 0 4px}p{margin:4px 0 12px;color:#555}table{border-collapse:collapse;width:100%;background:#fff}

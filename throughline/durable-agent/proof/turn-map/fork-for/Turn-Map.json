@@ -1,7 +1,7 @@
 {
   "schema": "throughline.durable-turn-map.v1",
   "store": "/Users/Admin/.t3/userdata/pi-durable/pi-18e86883-b5fc-4a70-9151-ac93273ad222",
-  "generatedAt": "2026-11-07T04:21:45.950Z",
+  "generatedAt": "2026-11-07T04:25:07.387Z",
   "conversations": [
     {
       "id": 1,
@@ -30,7 +30,8 @@
         "roleConfidence": 0.99,
         "unfinished": 0.96,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.17
+        "forkFit": 0.15,
+        "onTask": 0.8
       }
     },
     {
@@ -48,10 +49,11 @@
       "replyTail": "",
       "judgment": {
         "role": "bug_report",
-        "roleConfidence": 0.74,
+        "roleConfidence": 0.82,
         "unfinished": 0.95,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.18
+        "forkFit": 0.17,
+        "onTask": 0.35
       }
     },
     {
@@ -69,10 +71,11 @@
       "replyTail": "",
       "judgment": {
         "role": "redirect",
-        "roleConfidence": 0.57,
-        "unfinished": 0.93,
+        "roleConfidence": 0.5,
+        "unfinished": 0.94,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.2
+        "forkFit": 0.2,
+        "onTask": 0.31
       }
     },
     {
@@ -90,10 +93,11 @@
       "replyTail": " a different provider selected for the next turn.** It does not prove the currently running turn switched. ThroughLine computes that warning by comparing the running conversation with the composer selection.\n\nNo provider switch or restart was performed here. The unresolved problem is why the composer selected Codex when you intended Pi; that needs tracing, not explaining away. The fix must keep **Pi Provider selected and expose thinking controls there**, without falling back to Codex.\n\nPi is still **1.3.0 installed**; **1.4.0 is the latest published version**. The upgrade has not yet happened.",
       "judgment": {
         "role": "redirect",
-        "roleConfidence": 0.95,
-        "unfinished": 0.52,
-        "leavesWorkUnfinished": true,
-        "forkFit": 0.22
+        "roleConfidence": 0.92,
+        "unfinished": 0.46,
+        "leavesWorkUnfinished": false,
+        "forkFit": 0.2,
+        "onTask": 0.32
       }
     },
     {
@@ -111,10 +115,11 @@
       "replyTail": "",
       "judgment": {
         "role": "continue",
-        "roleConfidence": 0.32,
-        "unfinished": 0.9,
+        "roleConfidence": 0.36,
+        "unfinished": 0.87,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.23
+        "forkFit": 0.21,
+        "onTask": 0.32
       }
     },
     {
@@ -131,11 +136,12 @@
       "entryCount": 12,
       "replyTail": "",
       "judgment": {
-        "role": "bug_report",
-        "roleConfidence": 0.43,
-        "unfinished": 0.92,
+        "role": "question",
+        "roleConfidence": 0.38,
+        "unfinished": 0.88,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.25
+        "forkFit": 0.25,
+        "onTask": 0.83
       }
     },
     {
@@ -154,9 +160,10 @@
       "judgment": {
         "role": "redirect",
         "roleConfidence": 0.14,
-        "unfinished": 0.51,
+        "unfinished": 0.55,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.3
+        "forkFit": 0.28,
+        "onTask": 0.24
       }
     },
     {
@@ -174,10 +181,11 @@
       "replyTail": "s.net:8129/v/vault/r/__/codex/skills/ryan-command-layer/SKILL.md)\n- **`provider-version-pin`** — changes which **Claude, Codex or Pi executable version** ThroughLine launches. It does not repair the picker. Source: `/Users/Admin/.codex/skills/provider-version-pin/SKILL.md`. [[3]](http://mbp21.tailec334b.ts.net:8129/v/vault/r/__/codex/skills/provider-version-pin/SKILL.md)\n\nNo dedicated **model-picker repair skill** appeared in that search. Comparison evidence: `/Users/Admin/core-root/vault/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Provider-Provenance-And-Skills.json`.",
       "judgment": {
         "role": "question",
-        "roleConfidence": 0.8,
-        "unfinished": 0.88,
+        "roleConfidence": 0.81,
+        "unfinished": 0.85,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.32
+        "forkFit": 0.3,
+        "onTask": 0.6
       }
     },
     {
@@ -195,10 +203,11 @@
       "replyTail": "d’s current source refreshes **Claude and Codex catalogs but leaves Pi’s catalog unchanged**. So running it successfully would not, by itself, resolve Pi’s picker problem. [[1]](http://mbp21.tailec334b.ts.net:8129/v/vault/r/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Model-Command-Result.json)\n\n**This seat owns repairing those Pi integration gaps before applying the refresh—without switching to stock Codex or bypassing the refusal.**\n\nEvidence: `/Users/Admin/core-root/vault/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Model-Command-Result.json`.",
       "judgment": {
         "role": "new_task",
-        "roleConfidence": 0.42,
-        "unfinished": 0.86,
+        "roleConfidence": 0.38,
+        "unfinished": 0.87,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.3
+        "forkFit": 0.29,
+        "onTask": 0.69
       }
     },
     {
@@ -216,10 +225,11 @@
       "replyTail": "cks catch divergence whenever catalogs or capabilities change.\n\nPi’s current vocabulary stops at `max`; additional direct-provider choices may require extending the owned Pi transport or Meridian integration, not merely adding labels. That remains implementation work owned by this seat, not a completed fix. [[1]](http://mbp21.tailec334b.ts.net:8129/v/vault/r/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Parity-Change-Locations.json)\n\nEvidence: `/Users/Admin/core-root/vault/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Parity-Change-Locations.json`.",
       "judgment": {
         "role": "question",
-        "roleConfidence": 0.73,
-        "unfinished": 0.8,
+        "roleConfidence": 0.72,
+        "unfinished": 0.83,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.38
+        "forkFit": 0.36,
+        "onTask": 0.92
       }
     },
     {
@@ -237,10 +247,11 @@
       "replyTail": "tream’s separate Pi thinking controls**. They describe Pi’s reported capabilities rather than mirror Claude/Codex’s choices. That explains incomplete thinking-level parity; it does **not** explain away the desktop click problem, which remains unresolved.\n\n- **0.4.6 grammar instructions are installed and readable by Pi.**\n- **Pi currently shares configured Codex skill files—not model-dependent mirrors.**\n- **The older provider was replaced; Meridian was deliberately preserved around its replacement.**\n- **Permanent model/thinking parity and the desktop picker repair remain owned by this seat.**",
       "judgment": {
         "role": "new_task",
-        "roleConfidence": 0.74,
-        "unfinished": 0.75,
+        "roleConfidence": 0.77,
+        "unfinished": 0.79,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.33
+        "forkFit": 0.35,
+        "onTask": 0.54
       }
     },
     {
@@ -258,10 +269,11 @@
       "replyTail": "ish that every old behavior survived or that today’s picker regression was covered.** This seat retains those remaining checks. [[1]](http://mbp21.tailec334b.ts.net:8129/v/vault/r/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Mechanism-Migration-And-Tax.json)\n\n- **Codex skill paths are our bootstrap configuration; `$skill` expansion uses a ThroughLine extension.**\n- **Provider replacement was deliberate, with preserved safeguards—not a blind overwrite.**\n- **Maintenance moved substantially upstream; thinking migration and slow-launch protection still need verification.**",
       "judgment": {
         "role": "question",
-        "roleConfidence": 0.96,
-        "unfinished": 0.8,
+        "roleConfidence": 0.98,
+        "unfinished": 0.81,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.35
+        "forkFit": 0.35,
+        "onTask": 0.54
       }
     },
     {
@@ -279,10 +291,11 @@
       "replyTail": "tor ensures that route is present and healthy. Our intended path is:\n\n**ThroughLine → Pi → local Meridian → official Claude Agent SDK/Claude Code → Anthropic.** [[1]](http://mbp21.tailec334b.ts.net:8129/v/vault/r/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Upstream-Claude-And-Meridian-Mechanism.json)\n\n- **Upstream Claude-in-Pi is direct Anthropic API integration—not Claude Code underneath.**\n- **Our Meridian configuration changes the transport destination; our decorator enforces that choice.**\n- **No authentication or routing changes were made during this inspection.**",
       "judgment": {
         "role": "question",
-        "roleConfidence": 0.88,
+        "roleConfidence": 0.87,
         "unfinished": 0.83,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.34
+        "forkFit": 0.38,
+        "onTask": 0.54
       }
     },
     {
@@ -300,10 +313,11 @@
       "replyTail": "/Users/Admin/core-root/vault/01_Projects/workbench/infra/throughline/_meta/pi-provider-2026-10-29/Handoff-Account-Pi-Claude-Research-01a1884e.md",
       "judgment": {
         "role": "new_task",
-        "roleConfidence": 0.99,
+        "roleConfidence": 0.96,
         "unfinished": 0.89,
         "leavesWorkUnfinished": true,
-        "forkFit": 0.41
+        "forkFit": 0.41,
+        "onTask": 0.31
       }
     },
     {
@@ -320,11 +334,12 @@
       "entryCount": 3,
       "replyTail": "I can see 15 earlier user messages in this conversation.",
       "judgment": {
-        "role": "continue",
-        "roleConfidence": 0.3,
+        "role": "question",
+        "roleConfidence": 0.29,
         "unfinished": 0.29,
         "leavesWorkUnfinished": false,
-        "forkFit": 0.53
+        "forkFit": 0.48,
+        "onTask": 0.06
       }
     }
   ],
@@ -334,94 +349,111 @@
       {
         "entryId": 395,
         "endEntryId": 399,
-        "forkFit": 0.53
+        "forkFit": 0.48,
+        "onTask": 0.06
       },
       {
         "entryId": 357,
         "endEntryId": 394,
-        "forkFit": 0.41
-      },
-      {
-        "entryId": 183,
-        "endEntryId": 206,
-        "forkFit": 0.38
-      },
-      {
-        "entryId": 281,
-        "endEntryId": 326,
-        "forkFit": 0.35
+        "forkFit": 0.41,
+        "onTask": 0.31
       },
       {
         "entryId": 327,
         "endEntryId": 356,
-        "forkFit": 0.34
+        "forkFit": 0.38,
+        "onTask": 0.54
+      },
+      {
+        "entryId": 183,
+        "endEntryId": 206,
+        "forkFit": 0.36,
+        "onTask": 0.92
+      },
+      {
+        "entryId": 281,
+        "endEntryId": 326,
+        "forkFit": 0.35,
+        "onTask": 0.54
       },
       {
         "entryId": 207,
         "endEntryId": 280,
-        "forkFit": 0.33
+        "forkFit": 0.35,
+        "onTask": 0.54
       },
       {
         "entryId": 139,
         "endEntryId": 153,
-        "forkFit": 0.32
+        "forkFit": 0.3,
+        "onTask": 0.6
       },
       {
         "entryId": 154,
         "endEntryId": 182,
-        "forkFit": 0.3
+        "forkFit": 0.29,
+        "onTask": 0.69
       },
       {
         "entryId": 117,
         "endEntryId": 138,
-        "forkFit": 0.3
+        "forkFit": 0.28,
+        "onTask": 0.24
       },
       {
         "entryId": 105,
         "endEntryId": 116,
-        "forkFit": 0.25
+        "forkFit": 0.25,
+        "onTask": 0.83
       },
       {
         "entryId": 62,
         "endEntryId": 104,
-        "forkFit": 0.23
+        "forkFit": 0.21,
+        "onTask": 0.32
       },
       {
         "entryId": 60,
         "endEntryId": 61,
-        "forkFit": 0.22
+        "forkFit": 0.2,
+        "onTask": 0.32
       },
       {
         "entryId": 57,
         "endEntryId": 59,
-        "forkFit": 0.2
+        "forkFit": 0.2,
+        "onTask": 0.31
       },
       {
         "entryId": 39,
         "endEntryId": 56,
-        "forkFit": 0.18
+        "forkFit": 0.17,
+        "onTask": 0.35
       },
       {
         "entryId": 15,
         "endEntryId": 38,
-        "forkFit": 0.17
+        "forkFit": 0.15,
+        "onTask": 0.8
       }
     ],
-    "recommended": 399
+    "recommended": 356,
+    "basis": "last-on-task-turn"
   },
   "jev": {
     "requestIds": [
-      "turn-map-d786f4af-d5aa-4f74-bada-28082dda939a"
+      "turn-map-fdc2b6e0-a7eb-42d0-9221-2678f1b6a390"
     ],
     "model": "jev-1.14.0",
-    "questionCount": 45,
+    "questionCount": 60,
     "usage": {
-      "inputTokens": 8466,
-      "outputTokens": 1705
+      "inputTokens": 8971,
+      "outputTokens": 2029
     },
     "thresholds": {
       "unfinished": 0.5,
-      "forkFit": 0.5
+      "forkFit": 0.5,
+      "onTask": 0.5
     }
   }
 }
