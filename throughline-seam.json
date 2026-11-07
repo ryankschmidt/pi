@@ -1593,6 +1593,23 @@
           "throughline/durable-agent/test/tool-gate.test.ts",
           "throughline/extensions/jev-tool-gate/jev-tool-gate.ts"
         ]
+      },
+      {
+        "name": "jev-tool-gate-replay",
+        "rule": "Retain the fork-owned observation-only replay of the JEV tool gate (Nov 6, 2026): read-only extraction of real Pi and Pi Durable tool calls, one live-broker gate decision per call recorded and never enforced, a stratified hand-labeled sample, and a code threshold sweep over the recorded answers. Proof only; nothing here runs a tool or is installed. Results hold real session commands and assistant text: do not push as-is.",
+        "paths": [
+          "throughline/durable-agent/proof/tool-gate-replay/analyze.ts",
+          "throughline/durable-agent/proof/tool-gate-replay/extract.ts",
+          "throughline/durable-agent/proof/tool-gate-replay/replay.ts",
+          "throughline/durable-agent/proof/tool-gate-replay/sample.ts",
+          "throughline/durable-agent/proof/tool-gate-replay/results/analysis.json",
+          "throughline/durable-agent/proof/tool-gate-replay/results/calls.jsonl",
+          "throughline/durable-agent/proof/tool-gate-replay/results/decisions.jsonl",
+          "throughline/durable-agent/proof/tool-gate-replay/results/extract-manifest.json",
+          "throughline/durable-agent/proof/tool-gate-replay/results/label-sample.json",
+          "throughline/durable-agent/proof/tool-gate-replay/results/labels.json",
+          "throughline/durable-agent/proof/tool-gate-replay/results/replay-summary.json"
+        ]
       }
     ]
   }
