@@ -214,15 +214,15 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			watches.clear();
 		}
 		// Wire input: a call may name any conversation of this store (a fork, a subagent); without one it means the
-			// conversation the thread shows now.
-			async function addressed(params: Record<string, unknown>): Promise<Conversation> {
-				if (params.conversationId === undefined) return conversation;
-				if (!Number.isSafeInteger(params.conversationId)) throw new Error("CONVERSATION_ID_NOT_INTEGER");
-				const found = await opened.conversation(params.conversationId as ConversationId, context);
-				if (found === undefined) throw new Error(`CONVERSATION_NOT_FOUND: ${String(params.conversationId)}`);
-				return found;
-			}
-			let greeted = false;
+		// conversation the thread shows now.
+		async function addressed(params: Record<string, unknown>): Promise<Conversation> {
+			if (params.conversationId === undefined) return conversation;
+			if (!Number.isSafeInteger(params.conversationId)) throw new Error("CONVERSATION_ID_NOT_INTEGER");
+			const found = await opened.conversation(params.conversationId as ConversationId, context);
+			if (found === undefined) throw new Error(`CONVERSATION_NOT_FOUND: ${String(params.conversationId)}`);
+			return found;
+		}
+		let greeted = false;
 		let watchSerial = 0;
 		const handle = async (call: Call): Promise<unknown> => {
 			const params = call.params ?? {};
