@@ -1309,6 +1309,57 @@
         "7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook"
       ],
       "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/src/tool-gate.ts",
+      "class": "fork-namespace",
+      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/test/tool-gate.test.ts",
+      "class": "fork-namespace",
+      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/extensions/jev-tool-gate/jev-tool-gate.ts",
+      "class": "fork-namespace",
+      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
+      ],
+      "legacy_rules": []
     }
   ],
   "upstream_changes": [],
@@ -1532,6 +1583,15 @@
         "paths": [
           "throughline/durable-agent/src/read-guard.ts",
           "throughline/durable-agent/test/read-guard.test.ts"
+        ]
+      },
+      {
+        "name": "jev-tool-gate",
+        "rule": "Retain the fork-owned JEV tool gate (Nov 6, 2026), adapted from IndyDevDan's level-6 jev-guard: before bash, read, grep, find, ls, write and edit run, JEV answers typed questions and code allows, narrows (limit) or blocks with a reason; a JEV outage allows with a warning and a record; later calls are asked whether they retry a refused call. Shares the read guard's broker client. Stock Pi extension entry plus a Pi Durable beforeTool adapter; source and tests only, not registered or installed.",
+        "paths": [
+          "throughline/durable-agent/src/tool-gate.ts",
+          "throughline/durable-agent/test/tool-gate.test.ts",
+          "throughline/extensions/jev-tool-gate/jev-tool-gate.ts"
         ]
       }
     ]
