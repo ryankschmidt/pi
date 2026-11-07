@@ -4,19 +4,25 @@
 // changes, session records and custom records stay as data-only entries, so the model context matches what the stock
 // agent sent while Durable still renders its own system prompt. Re-carrying the same file appends only the entries
 // after the last one carried, so a thread can move back and forth without losing or repeating anything.
+// A second source is another Durable store: a thread forked at any prior turn gets its own store holding exactly the
+// source's entries through that turn (carryDurable), read from the source store without stopping its program.
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Context } from "@earendil-works/chord";
 import {
 	type ContextEdit,
 	type Conversation,
+	type ConversationRecord,
 	defineDoc,
 	type EntryDraft,
 	type EntryId,
+	type EntryRecord,
 	type Harness,
 } from "@earendil-works/pi-durable";
+import { checkForkedTurn, type TurnCheck, type TurnJudge } from "./turn-check.ts";
 
 /** What has been carried into this store, kept in the store itself. */
 export const CarriedDoc = defineDoc<CarriedState>({
@@ -93,6 +99,136 @@ export async function carrySession(
 	};
 	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify(summary, null, 2)}\n`);
 	return summary;
+}
+
+/** What a fork from another Durable store took, kept in the new store so a restart never carries it twice. */
+export const CarriedDurableDoc = defineDoc<CarriedDurableState>({
+	kind: "throughline.carried-from-durable",
+	version: 1,
+	scope: "session",
+	checkpointWhen: () => true,
+	initial: () => ({ source: null, upto: null, count: 0 }),
+});
+
+export type CarriedDurableState = { source: string | null; upto: number | null; count: number };
+
+export type DurableCarrySummary = {
+	/** Source store folder (holding store.sqlite). */
+	source: string;
+	/** Inclusive source entry id the fork was taken at. */
+	upto: number;
+	/** Source conversation that holds `upto`; its fork ancestry is included. */
+	sourceConversationId: number;
+	at: string;
+	/** Entries carried this time, by kind. */
+	carried: Record<string, number>;
+	/** Source entries visible at `upto`; equals the number carried on the first run. */
+	sourceEntries: number;
+	/** True when an earlier run of this store already carried this fork. */
+	alreadyCarried: boolean;
+	/** Code and JEV check of the last carried turn against the source turn at `upto`. */
+	turnCheck: TurnCheck | null;
+};
+
+/**
+ * Fork another Durable store at entry `upto` into `conversation`: every entry visible at `upto` (fork ancestry included)
+ * is appended in order with its messages, images, data, context edits and head, ids remapped to the new store. The
+ * source store is opened read-only, so its own program may keep running. Writes `carried-from.json` beside the store.
+ */
+export async function carryDurable(
+	harness: Harness,
+	conversation: Conversation,
+	source: string,
+	upto: number,
+	storeDir: string,
+	judge: TurnJudge,
+	context: Context,
+): Promise<DurableCarrySummary> {
+	const history = readDurableHistory(source, upto);
+	const carried: Record<string, number> = {};
+	let alreadyCarried = false;
+	let last: EntryRecord | undefined;
+	await harness.commit(async (tx) => {
+		const state = await tx.doc(CarriedDurableDoc);
+		if (state.source !== null) {
+			if (state.source !== source || state.upto !== upto) {
+				throw new Error(`CARRY_SOURCE_CHANGED: this store was forked from ${state.source} at ${state.upto}`);
+			}
+			alreadyCarried = true;
+			return;
+		}
+		const ids = new Map<number, EntryId>();
+		for (const entry of history.entries) {
+			last = await tx.appendEntry(conversation.id, remap(entry, ids));
+			ids.set(Number(entry.id), last.id);
+			carried[entry.kind] = (carried[entry.kind] ?? 0) + 1;
+		}
+		state.source = source;
+		state.upto = upto;
+		state.count = history.entries.length;
+	}, context);
+	const sourceTurn = history.entries.at(-1);
+	const turnCheck =
+		last === undefined || sourceTurn === undefined
+			? null
+			: await checkForkedTurn(last, sourceTurn, judge, `fork-${Number(conversation.id)}-${upto}-${Date.now()}`);
+	const summary: DurableCarrySummary = {
+		source,
+		upto,
+		sourceConversationId: history.conversationId,
+		at: new Date().toISOString(),
+		carried,
+		sourceEntries: history.entries.length,
+		alreadyCarried,
+		turnCheck,
+	};
+	if (!alreadyCarried) writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify(summary, null, 2)}\n`);
+	return summary;
+}
+
+/** Every entry visible at `upto` in the store at `source`, oldest first, read through a read-only connection. */
+export function readDurableHistory(source: string, upto: number): { conversationId: number; entries: EntryRecord[] } {
+	const db = new DatabaseSync(join(source, "store.sqlite"), { readOnly: true });
+	try {
+		const row = db.prepare("SELECT conversation_id FROM entries WHERE id = ?").get(upto) as { conversation_id: number } | undefined;
+		if (row === undefined) throw new Error(`CARRY_ENTRY_NOT_FOUND: no entry ${upto} in ${source}`);
+		const entries: EntryRecord[] = [];
+		const byConversation = db.prepare("SELECT record FROM entries WHERE conversation_id = ? AND id <= ? ORDER BY id");
+		const conversationRecord = db.prepare("SELECT record FROM conversations WHERE id = ?");
+		// A fork inherits its parent's history through `parent.at`; walk up until the root.
+		let conversationId: number | undefined = row.conversation_id;
+		let bound = upto;
+		while (conversationId !== undefined) {
+			for (const item of byConversation.all(conversationId, bound) as { record: string }[]) {
+				entries.push(JSON.parse(item.record) as EntryRecord);
+			}
+			const found = conversationRecord.get(conversationId) as { record: string } | undefined;
+			const parent = found === undefined ? undefined : (JSON.parse(found.record) as ConversationRecord).parent;
+			conversationId = parent === undefined ? undefined : Number(parent.conversationId);
+			bound = parent === undefined ? bound : Number(parent.at);
+		}
+		entries.sort((a, b) => Number(a.id) - Number(b.id));
+		return { conversationId: row.conversation_id, entries };
+	} finally {
+		db.close();
+	}
+}
+
+/** A source entry as a draft for the new store, its edit targets and head moved to the new ids. */
+function remap(entry: EntryRecord, ids: ReadonlyMap<number, EntryId>): EntryDraft {
+	const target = (id: EntryId): EntryId => {
+		const mapped = ids.get(Number(id));
+		// Durable only lets an edit or head name an earlier visible entry, and every one of those was carried first.
+		if (mapped === undefined) throw new Error(`CARRY_TARGET_MISSING: entry ${entry.id} names ${id}, which was not carried`);
+		return mapped;
+	};
+	return {
+		kind: entry.kind,
+		...(entry.model === undefined ? {} : { model: entry.model }),
+		...(entry.data === undefined ? {} : { data: entry.data }),
+		...(entry.edits === undefined ? {} : { edits: entry.edits.map((edit) => ({ ...edit, target: target(edit.target) })) }),
+		...(entry.head === undefined ? {} : { head: entry.head === entry.id ? "self" : target(entry.head) }),
+	};
 }
 
 const MESSAGE_KINDS: Record<string, string> = { user: "pi.user", assistant: "pi.assistant", toolResult: "pi.tool-result" };
