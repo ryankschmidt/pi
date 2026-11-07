@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
+import { carryClaudeSubagents, SUBAGENT_RECORD_KIND } from "./carry-claude-subagents.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -129,6 +130,8 @@ export async function carryClaudeSession(
 			if (reason !== undefined) summary.runtimeReasons[reason] = (summary.runtimeReasons[reason] ?? 0) + 1;
 			summary.images += countImages(draft);
 		}
+		const subagentRecords = await carryClaudeSubagents(tx, conversation, path, records);
+		if (subagentRecords > 0) summary.carried[SUBAGENT_RECORD_KIND] = subagentRecords;
 		if (keys.length > 0) state.lastSourceId = keys[keys.length - 1]!;
 		state.path = path;
 	}, context);
