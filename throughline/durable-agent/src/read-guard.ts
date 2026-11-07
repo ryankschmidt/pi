@@ -23,7 +23,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineExtension, type Extension, hook, ToolTask } from "@earendil-works/pi-durable";
+import { type Cursor, defineExtension, type Extension, type HookApi, hook, ToolTask } from "@earendil-works/pi-durable";
 
 /** The tower broker's JEV route, the same one the ask-jev mod's search_jev_file uses. */
 export const JEV_BROKER_URL = "http://100.96.34.116:19445/v1/jev-capability";
@@ -392,17 +392,25 @@ export function statedReason(model: readonly unknown[] | undefined, callId: stri
 }
 
 /** The entries page reader the reason lookup needs (a subset of the hook's `api`). */
-export type EntryPages = {
-	entries(query: { readonly order: "descending" }, limit: number, cursor: string | undefined, context: never): Promise<{ readonly items: ReadonlyArray<{ readonly model?: readonly unknown[] }>; readonly cursor?: string }>;
-};
+export type EntryPages = Pick<HookApi, "entries">;
 
-/** Finds the agent's stated reason for call `callId` in the newest entries. */
-export async function findReason(api: unknown, callId: string, context: unknown): Promise<string | undefined> {
+/** Most entries scanned for the calling assistant entry. */
+const REASON_SCAN_LIMIT = 64;
+
+/** Finds the agent's stated reason for call `callId`, paging back to the newest assistant entry. */
+export async function findReason(api: EntryPages, callId: string, context: Parameters<EntryPages["entries"]>[3]): Promise<string | undefined> {
 	try {
-		const page = await (api as EntryPages).entries({ order: "descending" }, 8, undefined, context as never);
-		for (const entry of page.items) {
-			const reason = statedReason(entry.model, callId);
-			if (reason !== undefined) return reason;
+		let cursor: Cursor | undefined;
+		let scanned = 0;
+		while (scanned < REASON_SCAN_LIMIT) {
+			const page = await api.entries({ order: "descending" }, Math.min(8, REASON_SCAN_LIMIT - scanned), cursor, context);
+			for (const entry of page.items.slice(0, REASON_SCAN_LIMIT - scanned)) {
+				scanned++;
+				if (!(entry.model ?? []).some((m) => m.role === "assistant")) continue;
+				return statedReason(entry.model, callId);
+			}
+			if (page.next === undefined || page.items.length === 0) return undefined;
+			cursor = page.next;
 		}
 	} catch {
 		return undefined;
