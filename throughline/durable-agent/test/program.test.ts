@@ -85,6 +85,67 @@ test("after a kill the next program takes the store; transcript.jsonl holds each
 	assert.equal(ids.length >= 8, true);
 });
 
+test("fork opens a conversation in the same store at an entry; the thread's conversation is unchanged and both run", async () => {
+	const { store, cwd } = await fresh();
+	const program = start(store, cwd);
+	const hello = await program.hello;
+	const turn = async (content: string, conversationId?: number) => {
+		const { submissionId } = (await program.call("submit", {
+			content,
+			requestId: content,
+			...(conversationId === undefined ? {} : { conversationId }),
+		})) as { submissionId: number };
+		assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done");
+	};
+	type Page = { items: { id: number }[] };
+	const ids = async (conversationId?: number) =>
+		(
+			(await program.call("entries", {
+				limit: 1000,
+				...(conversationId === undefined ? {} : { conversationId }),
+			})) as Page
+		).items.map((entry) => entry.id);
+	await turn("one");
+	const atN = (await ids()).at(-1)!;
+	await turn("two");
+	const sourceIds = await ids();
+
+	const fork = (await program.call("fork", { atEntryId: atN, thinking: "low" })) as {
+		conversationId: number;
+		parentId: number;
+		forkedAt: number;
+		thinkingLevel: string;
+	};
+	assert.equal(fork.parentId, hello.conversationId);
+	assert.equal(fork.forkedAt, atN);
+	assert.equal(fork.thinkingLevel, "low");
+	const again = (await program.call("fork", { atEntryId: atN })) as { conversationId: number };
+	assert.notEqual(again.conversationId, fork.conversationId, "one entry forked twice gives two conversations");
+	assert.deepEqual(await ids(fork.conversationId), sourceIds.filter((id) => id <= atN));
+
+	await turn("in the fork", fork.conversationId);
+	assert.deepEqual(await ids(), sourceIds, "the thread's conversation is unchanged by the fork and its turn");
+	assert.equal((await ids(fork.conversationId)).length > (await ids(again.conversationId)).length, true);
+	const status = (await program.call("status")) as { conversationId: number };
+	assert.equal(status.conversationId, hello.conversationId);
+
+	const { conversations } = (await program.call("conversations")) as {
+		conversations: { id: number; kind: string; parentId?: number; forkedAt?: number; bound: boolean }[];
+	};
+	assert.deepEqual(
+		conversations.map((c) => [c.id, c.kind, c.parentId ?? null, c.forkedAt ?? null, c.bound]),
+		[
+			[hello.conversationId, "root", null, null, true],
+			[fork.conversationId, "fork", hello.conversationId, atN, false],
+			[again.conversationId, "fork", hello.conversationId, atN, false],
+		],
+	);
+	await assert.rejects(program.call("fork", { atEntryId: "x" }), /AT_ENTRY_ID_NOT_INTEGER/);
+	await assert.rejects(program.call("entries", { conversationId: 99999 }), /CONVERSATION_NOT_FOUND/);
+	await program.call("drain");
+	assert.equal(await program.exited, 0);
+});
+
 test("a ThroughLine tool call leaves on the link with the stock tool name and its answer reaches the model", async () => {
 	const { store, cwd } = await fresh();
 	const program = startProgram(process.execPath, [toolsFixture, store, cwd]);
