@@ -5,14 +5,14 @@
     "sha": "f9a26365568127461c47a07a37dcb42c140a3ac5"
   },
   "fork": {
-    "sha": "908cbaf75d6438995cdbb5ae0ff3755e8677b25a"
+    "sha": "bfa3424e2a3f7c861e9054a66934e00752565691"
   },
   "merge_base": "f9a26365568127461c47a07a37dcb42c140a3ac5",
   "counts": {
     "upstream_edit": 0,
     "upstream_removed": 0,
     "fork_added": 0,
-    "fork_namespace": 69
+    "fork_namespace": 83
   },
   "admitted": {
     "upstream_edit_count": 0,
@@ -79,7 +79,7 @@
     {
       "path": "throughline-seam.json",
       "class": "fork-namespace",
-      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\n792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard\nd941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard\n3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard\n021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard\n2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard\n0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard\n26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard\nda8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard\n27e17b4604867807bff919c046cce19dd2fcafee seam: read guard names the six upstream contracts it depends on (review L7)\n42e62de1b314a81dcc5003d63daa714d645b6e9d seam: cover the read guard files in the Durable agent program\n2555b4574d9dd55f0acc5d10ee37f5df44857691 seam: cover the carry files in the Durable agent program\n8c1cbfb0913da3e52e99ad8531d405a828fdd6f2 seam: cover the tool-link change in the Durable agent program\nddbe159d22b677c8520c80c2fb7c1590e0a0146b seam: cover the build 2 agent program files\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\nd82a2db77979543cfdf64c2affa4287dbf920821 seam: ledger and exact-path coverage for the Pi Durable agent program\n0ebc9dce366f08bdbf4f16ead5589a07eb4c34e2 seam: regenerate the ledger at upstream v1.5.0 and cover the Oct 29 paths\n34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)\nffa290abeff17e5aab57cee86cc85db899cd0ea9 seam: record the relocated lab and exact coverage\na7ab9d72e6a1c5a7aa9d633d25de2544e72eff0e fix: isolate durable lab from stock workspaces\n8360421492bba5ca62c3edd7ed5c148b1095e4bd seam: declare exact product coverage and regenerate twelve-path ledger\n37bc9cada820db6a4fe0c093f473e5530dc801da namespace: durable lab and customization record\n9487816f33050b3b6aba108dce5d87a291055c19 seam: bind stable bootstrap and zero-tax admission\n7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook",
+      "reason": "bfa3424e2a3f7c861e9054a66934e00752565691 seam: regenerate the ledger for the tool gate replay files\n147c55ceca0ac962061be8eaa7df5561f356034c seam: cover the JEV tool gate replay files\n68bf446147ab9fb53f2f7ff53dfaf3ba67cd83b4 seam: cover the JEV tool gate files\n9f2287f0f7e34ad9bd0f77da7c68297b1e2944f4 seam: cover the merged read guard fixes, its hook tests and the stock-Pi read guard extension\n07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\n792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard\nd941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard\n3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard\n021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard\n2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard\n0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard\n26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard\nda8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard\n27e17b4604867807bff919c046cce19dd2fcafee seam: read guard names the six upstream contracts it depends on (review L7)\n42e62de1b314a81dcc5003d63daa714d645b6e9d seam: cover the read guard files in the Durable agent program\n2555b4574d9dd55f0acc5d10ee37f5df44857691 seam: cover the carry files in the Durable agent program\n8c1cbfb0913da3e52e99ad8531d405a828fdd6f2 seam: cover the tool-link change in the Durable agent program\nddbe159d22b677c8520c80c2fb7c1590e0a0146b seam: cover the build 2 agent program files\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\nd82a2db77979543cfdf64c2affa4287dbf920821 seam: ledger and exact-path coverage for the Pi Durable agent program\n0ebc9dce366f08bdbf4f16ead5589a07eb4c34e2 seam: regenerate the ledger at upstream v1.5.0 and cover the Oct 29 paths\n34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)\nffa290abeff17e5aab57cee86cc85db899cd0ea9 seam: record the relocated lab and exact coverage\na7ab9d72e6a1c5a7aa9d633d25de2544e72eff0e fix: isolate durable lab from stock workspaces\n8360421492bba5ca62c3edd7ed5c148b1095e4bd seam: declare exact product coverage and regenerate twelve-path ledger\n37bc9cada820db6a4fe0c093f473e5530dc801da namespace: durable lab and customization record\n9487816f33050b3b6aba108dce5d87a291055c19 seam: bind stable bootstrap and zero-tax admission\n7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
       "schema_assumptions": [],
@@ -89,6 +89,10 @@
       "conflict_rule_inferred": false,
       "marker": false,
       "commits": [
+        "bfa3424e2a3f7c861e9054a66934e00752565691 seam: regenerate the ledger for the tool gate replay files",
+        "147c55ceca0ac962061be8eaa7df5561f356034c seam: cover the JEV tool gate replay files",
+        "68bf446147ab9fb53f2f7ff53dfaf3ba67cd83b4 seam: cover the JEV tool gate files",
+        "9f2287f0f7e34ad9bd0f77da7c68297b1e2944f4 seam: cover the merged read guard fixes, its hook tests and the stock-Pi read guard extension",
         "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
         "2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard",
         "792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard",
@@ -285,6 +289,193 @@
       "marker": false,
       "commits": [
         "822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/analyze.ts",
+      "class": "fork-namespace",
+      "reason": "3e921120dbc69a31c844f4e80c087dc2e2ca5e7a namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "3e921120dbc69a31c844f4e80c087dc2e2ca5e7a namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/extract.ts",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/replay.ts",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/analysis.json",
+      "class": "fork-namespace",
+      "reason": "3e921120dbc69a31c844f4e80c087dc2e2ca5e7a namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "3e921120dbc69a31c844f4e80c087dc2e2ca5e7a namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/calls.jsonl",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": true,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/decisions.jsonl",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": true,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/extract-manifest.json",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/label-sample.json",
+      "class": "fork-namespace",
+      "reason": "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/labels.json",
+      "class": "fork-namespace",
+      "reason": "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/results/replay-summary.json",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/proof/tool-gate-replay/sample.ts",
+      "class": "fork-namespace",
+      "reason": "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bfcf36909bf722779a04570ea4fb8d032390d2fe namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
       ],
       "legacy_rules": []
     },
@@ -539,6 +730,25 @@
       "legacy_rules": []
     },
     {
+      "path": "throughline/durable-agent/src/tool-gate.ts",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker\n9a317906d5ad533fb824c9ed00b6b94f877a2ecb namespace: tool gate keeps Dan's confidence threshold and block notice on risk blocks\n82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+        "9a317906d5ad533fb824c9ed00b6b94f877a2ecb namespace: tool gate keeps Dan's confidence threshold and block notice on risk blocks",
+        "82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
+      ],
+      "legacy_rules": []
+    },
+    {
       "path": "throughline/durable-agent/src/transcript.ts",
       "class": "fork-namespace",
       "reason": "468f73ece2a3d3b90c56177958de9491507aed08 namespace: Pi Durable agent program (build 1)",
@@ -746,6 +956,25 @@
       "marker": false,
       "commits": [
         "822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/test/tool-gate.test.ts",
+      "class": "fork-namespace",
+      "reason": "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker\n9a317906d5ad533fb824c9ed00b6b94f877a2ecb namespace: tool gate keeps Dan's confidence threshold and block notice on risk blocks\n82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "bad53336339b407b4eeb7b90a90ba5d30d014e4b namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
+        "9a317906d5ad533fb824c9ed00b6b94f877a2ecb namespace: tool gate keeps Dan's confidence threshold and block notice on risk blocks",
+        "82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
       ],
       "legacy_rules": []
     },
@@ -1275,6 +1504,23 @@
       "legacy_rules": []
     },
     {
+      "path": "throughline/extensions/jev-tool-gate/jev-tool-gate.ts",
+      "class": "fork-namespace",
+      "reason": "82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "82c54208f64330bd0fcc251e54ec5b897d2744a7 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
+      ],
+      "legacy_rules": []
+    },
+    {
       "path": "throughline/extensions/rtk/rtk.ts",
       "class": "fork-namespace",
       "reason": "34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)\na7ab9d72e6a1c5a7aa9d633d25de2544e72eff0e fix: isolate durable lab from stock workspaces",
@@ -1307,244 +1553,6 @@
       "commits": [
         "34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)",
         "7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/src/tool-gate.ts",
-      "class": "fork-namespace",
-      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/test/tool-gate.test.ts",
-      "class": "fork-namespace",
-      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/extensions/jev-tool-gate/jev-tool-gate.ts",
-      "class": "fork-namespace",
-      "reason": "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "4e961add286e6d466a68905a52f81c6d0668aee9 namespace: JEV tool gate for Pi and Pi Durable: typed questions before costly or risky tool calls; code allows, narrows or blocks"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/analyze.ts",
-      "class": "fork-namespace",
-      "reason": "c965e6e6c21c16347f24477bd53ad6328f66a0c4 namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "c965e6e6c21c16347f24477bd53ad6328f66a0c4 namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/extract.ts",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/replay.ts",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/analysis.json",
-      "class": "fork-namespace",
-      "reason": "c965e6e6c21c16347f24477bd53ad6328f66a0c4 namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "c965e6e6c21c16347f24477bd53ad6328f66a0c4 namespace: tool gate replay scored against 65 hand labels: false blocks and misses per question and per threshold set"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/calls.jsonl",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": true,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/decisions.jsonl",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": true,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/extract-manifest.json",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/label-sample.json",
-      "class": "fork-namespace",
-      "reason": "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/labels.json",
-      "class": "fork-namespace",
-      "reason": "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/results/replay-summary.json",
-      "class": "fork-namespace",
-      "reason": "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e561f5faffc46813c82ea3ba9b36f8dad20712b9 namespace: tool gate observation-only replay over 1,660 real Pi and Pi Durable calls with the live JEV broker"
-      ],
-      "legacy_rules": []
-    },
-    {
-      "path": "throughline/durable-agent/proof/tool-gate-replay/sample.ts",
-      "class": "fork-namespace",
-      "reason": "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons",
-      "reason_source": "commit-subjects",
-      "imported_private_symbols": [],
-      "schema_assumptions": [],
-      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
-      "conflict_rule": "review",
-      "conflict_rule_source": "review",
-      "conflict_rule_inferred": false,
-      "marker": false,
-      "commits": [
-        "e62a1583b9a50e9b631abcafea0b5c12b90801be namespace: tool gate replay stratified 60-row sample and hand labels with reasons"
       ],
       "legacy_rules": []
     }
