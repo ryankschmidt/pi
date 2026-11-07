@@ -126,8 +126,8 @@ export type DurableCarrySummary = {
 	source: string;
 	/** Inclusive source entry id the fork was taken at. */
 	upto: number;
-	/** Source conversation that holds `upto`; its fork ancestry is included. */
-	sourceConversationId: number;
+	/** Source conversation that holds `upto`; its fork ancestry is included. Null when already carried (source not read). */
+	sourceConversationId: number | null;
 	at: string;
 	/** Entries carried this time, by kind. */
 	carried: Record<string, number>;
@@ -153,6 +153,17 @@ export async function carryDurable(
 	judge: TurnJudge,
 	context: Context,
 ): Promise<DurableCarrySummary> {
+	// A restart must not need the source: once forked, the source store may be deleted, moved or archived.
+	const done = await harness.snapshot(CarriedDurableDoc, context);
+	if (done !== undefined && done.source !== null) {
+		if (done.source !== source || done.upto !== upto) {
+			throw new Error(`CARRY_SOURCE_CHANGED: this store was forked from ${done.source} at ${done.upto}`);
+		}
+		const at = new Date().toISOString();
+		// A stored match needs no source; anything else is checked again, and refuses by name if the source is gone.
+		const turnCheck = await checkCarriedFork(harness, conversation, judge, context);
+		return { source, upto, sourceConversationId: null, at, carried: {}, sourceEntries: done.count, alreadyCarried: true, turnCheck };
+	}
 	const history = readDurableHistory(source, upto);
 	const carried: Record<string, number> = {};
 	let alreadyCarried = false;
@@ -250,7 +261,9 @@ export function readDurableHistory(source: string, upto: number): { conversation
 		const entries: EntryRecord[] = [];
 		const byConversation = db.prepare("SELECT record FROM entries WHERE conversation_id = ? AND id <= ? ORDER BY id");
 		const conversationRecord = db.prepare("SELECT record FROM conversations WHERE id = ?");
-		// A fork inherits its parent's history through `parent.at`; walk up until the root.
+		// A fork inherits its parent's history through `parent.at`; walk up until the root. The bound only ever shrinks, as
+		// in Durable's own readEntry: a fork taken at an entry that lives in a grandparent must not see the parent's later
+		// entries (the turns a second rewind took away).
 		let conversationId: number | undefined = row.conversation_id;
 		let bound = upto;
 		while (conversationId !== undefined) {
@@ -260,7 +273,7 @@ export function readDurableHistory(source: string, upto: number): { conversation
 			const found = conversationRecord.get(conversationId) as { record: string } | undefined;
 			const parent = found === undefined ? undefined : (JSON.parse(found.record) as ConversationRecord).parent;
 			conversationId = parent === undefined ? undefined : Number(parent.conversationId);
-			bound = parent === undefined ? bound : Number(parent.at);
+			bound = parent === undefined ? bound : Math.min(bound, Number(parent.at));
 		}
 		entries.sort((a, b) => Number(a.id) - Number(b.id));
 		return { conversationId: row.conversation_id, entries };
