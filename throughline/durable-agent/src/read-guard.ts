@@ -1,0 +1,294 @@
+// Read guard: a Pi Durable extension that stops a whole large file from landing in the agent's context.
+//
+// Ryan, Nov 3, 2026: "the MASSIVE token wasting reads ... is my most pressing problem to solve first (even before i
+// establish durable state)". This sits at the tool boundary (JEV level 6): after the `read` tool runs and before its
+// result is committed, code measures the file. A small file, or any read that names `offset` or `limit`, passes
+// untouched. A large unranged read is replaced by the file's outline (code: lines, bytes, sha256, headings and
+// symbols with their line numbers) plus the passages JEV picks for the agent's stated reason, each with its exact line
+// range, so the next read is precise. `offset=1 limit=<line count>` is the explicit full read and always passes.
+// If JEV refuses or cannot be reached, the agent gets the outline only, never the whole file.
+//
+// JEV in this module (one place, one decision):
+//   where:     the afterTool hook, once per guarded read.
+//   questions: `where` (choice over the file's line windows plus `none`): which window best answers `query` using
+//              `document`; `exists` (noul): does `document` contain information that addresses `query`.
+//   threshold: passages are returned only when `where` is not `none` and `exists.noul >= EXISTS_THRESHOLD`; windows
+//              are ranked by their `where` probability and kept while >= PASSAGE_PROBABILITY_FLOOR, up to `topK`.
+//   receiver:  the replaced tool result the model reads, and `details.readGuard` on the committed result entry,
+//              which records the request id, answers and verdict for anyone auditing what the agent was shown.
+
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { defineExtension, type Extension, hook, ToolTask } from "@earendil-works/pi-durable";
+
+/** The tower broker's JEV route, the same one the ask-jev mod's search_jev_file uses. */
+export const JEV_BROKER_URL = "http://100.96.34.116:19445/v1/jev-capability";
+export const EXISTS_THRESHOLD = 0.3;
+export const PASSAGE_PROBABILITY_FLOOR = 0.05;
+
+export type ReadGuardSettings = {
+	/** Above either limit an unranged read is guarded. */
+	readonly maxBytes: number;
+	readonly maxLines: number;
+	/** Most passages returned. */
+	readonly topK: number;
+	/** Most passage lines quoted in full; further picked windows are named by range only. */
+	readonly quoteLines: number;
+	/** Files above this are not sent to JEV (the broker refuses large states); outline only. */
+	readonly jevMaxBytes: number;
+	/** Most outline entries listed. */
+	readonly outlineEntries: number;
+};
+
+export const DEFAULT_SETTINGS: ReadGuardSettings = {
+	maxBytes: 24_000,
+	maxLines: 400,
+	topK: 4,
+	quoteLines: 160,
+	jevMaxBytes: 1_500_000,
+	outlineEntries: 80,
+};
+
+export type OutlineEntry = { readonly line: number; readonly kind: "heading" | "symbol"; readonly text: string };
+export type Window = { readonly id: string; readonly start: number; readonly end: number; readonly label: string };
+
+export type JevAnswers = {
+	readonly requestId: string;
+	readonly where: { readonly choice: string; readonly probabilities: Readonly<Record<string, number>> };
+	readonly exists: number;
+};
+
+/** Asks JEV the two questions; rejects with a reason when the broker refuses or answers badly. */
+export type JevSelect = (state: Record<string, unknown>, criteria: Record<string, string>) => Promise<JevAnswers>;
+
+export type GuardDecision =
+	| { readonly action: "pass"; readonly why: string }
+	| { readonly action: "replace"; readonly text: string; readonly record: Record<string, unknown> };
+
+const HEADING = /^(#{1,6})\s+(.+)$/;
+const SYMBOL =
+	/^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var|namespace|def|fn|func|struct|impl|trait|module)\s+[A-Za-z_$][\w$]*/;
+
+/** Code's half: headings and top-level symbols with their 1-based line numbers. */
+export function outline(lines: readonly string[]): OutlineEntry[] {
+	const entries: OutlineEntry[] = [];
+	let fenced = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		if (line.startsWith("```")) fenced = !fenced;
+		if (fenced) continue;
+		const heading = HEADING.exec(line);
+		if (heading) entries.push({ line: i + 1, kind: "heading", text: line.trim().slice(0, 160) });
+		else if (SYMBOL.test(line)) entries.push({ line: i + 1, kind: "symbol", text: line.trim().slice(0, 160) });
+	}
+	return entries;
+}
+
+/** Line windows JEV chooses among: outline sections split to at most `span` lines, or fixed chunks. At most 254. */
+export function windows(lines: readonly string[], entries: readonly OutlineEntry[], span = 80): Window[] {
+	const starts = [1, ...entries.map((e) => e.line).filter((l) => l > 1)];
+	const ranges: Array<[number, number]> = [];
+	for (let i = 0; i < starts.length; i++) {
+		const start = starts[i]!;
+		const end = i + 1 < starts.length ? starts[i + 1]! - 1 : lines.length;
+		for (let s = start; s <= end; s += span) ranges.push([s, Math.min(end, s + span - 1)]);
+	}
+	let picked = ranges;
+	if (picked.length > 254) {
+		const size = Math.ceil(lines.length / 250);
+		picked = [];
+		for (let s = 1; s <= lines.length; s += size) picked.push([s, Math.min(lines.length, s + size - 1)]);
+	}
+	return picked.map(([start, end], i) => {
+		const first = lines.slice(start - 1, end).find((l) => l.trim().length > 0) ?? "";
+		return { id: `W${i + 1}`, start, end, label: `Lines ${start}-${end}: ${first.trim().slice(0, 100)}` };
+	});
+}
+
+function sha256(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function outlineText(path: string, lines: readonly string[], bytes: number, hash: string, entries: readonly OutlineEntry[], settings: ReadGuardSettings): string {
+	const shown = entries.slice(0, settings.outlineEntries);
+	const rows = shown.map((e) => `  L${e.line}  ${e.text}`);
+	if (entries.length > shown.length) rows.push(`  … ${entries.length - shown.length} more headings or symbols`);
+	return [
+		`Read guard: ${path} is ${lines.length} lines, ${bytes} bytes (sha256 ${hash.slice(0, 16)}). It is above the`,
+		`${settings.maxLines}-line / ${settings.maxBytes}-byte limit, so its whole text was not returned.`,
+		`Read exactly what you need with read offset=<line> limit=<count>. To read the whole file anyway, call read with`,
+		`offset=1 limit=${lines.length}.`,
+		"",
+		`Outline (${entries.length} headings and symbols):`,
+		...(rows.length > 0 ? rows : ["  (no headings or top-level symbols found)"]),
+	].join("\n");
+}
+
+/**
+ * The guard's decision for one read. `reason` is what the agent said it is reading the file for; without one, or
+ * when JEV does not answer, the result is the outline alone.
+ */
+export async function guardRead(
+	input: { readonly path: string; readonly absolute: string; readonly offset?: unknown; readonly limit?: unknown; readonly reason?: string },
+	jev: JevSelect | undefined,
+	settings: ReadGuardSettings = DEFAULT_SETTINGS,
+): Promise<GuardDecision> {
+	if (input.offset !== undefined || input.limit !== undefined) return { action: "pass", why: "ranged read" };
+	let size: number;
+	try {
+		const stat = statSync(input.absolute);
+		if (!stat.isFile()) return { action: "pass", why: "not a file" };
+		size = stat.size;
+	} catch {
+		return { action: "pass", why: "not measurable" };
+	}
+	if (size <= settings.maxBytes) {
+		// Count lines only for files small in bytes; a big file is guarded on bytes alone.
+		const text = readFileSync(input.absolute, "utf8");
+		if (text.split(/\r?\n/).length <= settings.maxLines) return { action: "pass", why: "small file" };
+	}
+	const text = readFileSync(input.absolute, "utf8");
+	if (text.includes("\u0000")) return { action: "pass", why: "binary file" };
+	const lines = text.split(/\r?\n/);
+	const hash = sha256(text);
+	const entries = outline(lines);
+	const head = outlineText(input.path, lines, size, hash, entries, settings);
+	const record: Record<string, unknown> = { path: input.path, lines: lines.length, bytes: size, sha256: hash, outline_entries: entries.length };
+	const reason = input.reason?.trim();
+	if (reason === undefined || reason.length === 0) {
+		return { action: "replace", text: `${head}\n\nNo stated reason was found for this read, so no passages were selected.`, record: { ...record, verdict: "outline-only", why: "no stated reason" } };
+	}
+	if (jev === undefined || size > settings.jevMaxBytes) {
+		const why = jev === undefined ? "no JEV client" : `file above ${settings.jevMaxBytes} bytes, not sent to JEV`;
+		return { action: "replace", text: `${head}\n\nPassages not selected: ${why}.`, record: { ...record, verdict: "outline-only", why } };
+	}
+	const wins = windows(lines, entries);
+	const document = wins.map((w) => `[${w.id} lines ${w.start}-${w.end}]\n${lines.slice(w.start - 1, w.end).join("\n")}`).join("\n");
+	const criteria = Object.fromEntries([...wins.map((w) => [w.id, w.label] as const), ["none", "None of these windows addresses the query."]]);
+	let answers: JevAnswers;
+	try {
+		answers = await jev({ source: { path: input.path, document }, query: reason }, criteria);
+	} catch (error) {
+		const why = error instanceof Error ? error.message : String(error);
+		return { action: "replace", text: `${head}\n\nPassages not selected: JEV did not answer (${why}).`, record: { ...record, verdict: "outline-only", why: `jev: ${why}` } };
+	}
+	const jevRecord = { request_id: answers.requestId, where: answers.where.choice, exists: answers.exists, query: reason };
+	if (answers.where.choice === "none" || answers.exists < EXISTS_THRESHOLD) {
+		return {
+			action: "replace",
+			text: `${head}\n\nJEV found no passage that addresses: "${reason}" (answer-exists ${answers.exists.toFixed(2)}).`,
+			record: { ...record, verdict: "outline-only", why: "jev found none", jev: jevRecord },
+		};
+	}
+	const ranked = wins
+		.map((w) => ({ w, p: answers.where.probabilities[w.id] ?? (w.id === answers.where.choice ? 1 : 0) }))
+		.filter(({ w, p }) => w.id === answers.where.choice || p >= PASSAGE_PROBABILITY_FLOOR)
+		.sort((a, b) => b.p - a.p || a.w.start - b.w.start)
+		.slice(0, settings.topK);
+	const parts: string[] = [];
+	let quoted = 0;
+	for (const { w, p } of ranked) {
+		const span = w.end - w.start + 1;
+		if (quoted + span <= settings.quoteLines) {
+			quoted += span;
+			const body = lines.slice(w.start - 1, w.end).map((l, i) => `${String(w.start + i).padStart(6)}  ${l}`).join("\n");
+			parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}):\n${body}`);
+		} else parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}): read offset=${w.start} limit=${span}`);
+	}
+	return {
+		action: "replace",
+		text: `${head}\n\nPassages JEV picked for: "${reason}" (answer-exists ${answers.exists.toFixed(2)}; advisory, not exhaustive):\n\n${parts.join("\n\n")}`,
+		record: { ...record, verdict: "outline-and-passages", passages: ranked.map(({ w, p }) => ({ start: w.start, end: w.end, probability: p })), jev: jevRecord },
+	};
+}
+
+type Post = (url: string, body: string) => Promise<{ status: number; text: string }>;
+
+const defaultPost: Post = async (url, body) => {
+	const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(60_000) });
+	return { status: response.status, text: await response.text() };
+};
+
+/** The broker envelope the ask-jev mod sends (`admin-capability-broker.request.v1`, `jev.evaluate`). */
+export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSelect {
+	let serial = 0;
+	return async (state, criteria) => {
+		const requestId = `read-guard-${Date.now()}-${++serial}`;
+		const questions = {
+			where: { type: "choice", instructions: "Which window in source.document best answers query? Choose none if no window addresses it.", criteria },
+			exists: {
+				type: "noul",
+				instructions: "Does source.document contain information that addresses query?",
+				criteria: { true: "At least one window states or directly implies relevant information.", false: "No window addresses the query." },
+			},
+		};
+		const response = await post(url, JSON.stringify({ schema: "admin-capability-broker.request.v1", request_id: requestId, operation: "jev.evaluate", state, questions }));
+		let parsed: { status?: unknown; state?: unknown; reason?: unknown; result?: { answers?: Record<string, Record<string, unknown>> } };
+		try {
+			parsed = JSON.parse(response.text);
+		} catch {
+			throw new Error(`broker answered status ${response.status} with a body that is not JSON`);
+		}
+		if (parsed.status !== "OK") throw new Error(`broker refused (${String(parsed.state ?? "no state")}): ${String(parsed.reason ?? "no reason given")}`);
+		const where = parsed.result?.answers?.where;
+		const exists = parsed.result?.answers?.exists;
+		if (where?.type !== "choice" || typeof where.choice !== "string" || exists?.type !== "noul" || typeof exists.noul !== "number") {
+			throw new Error("broker answered OK without a valid where/exists answer");
+		}
+		return { requestId, where: { choice: where.choice, probabilities: (where.probabilities ?? {}) as Record<string, number> }, exists: exists.noul };
+	};
+}
+
+/** The text of the assistant message that made this call: the agent's stated reason for the read. */
+function statedReason(model: readonly unknown[] | undefined, callId: string): string | undefined {
+	for (const message of model ?? []) {
+		const m = message as { role?: unknown; content?: unknown };
+		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+		const parts = m.content as Array<{ type?: unknown; text?: unknown; id?: unknown }>;
+		if (!parts.some((p) => p.type === "toolCall" && p.id === callId)) continue;
+		const text = parts
+			.filter((p) => p.type === "text" && typeof p.text === "string")
+			.map((p) => String(p.text))
+			.join("\n")
+			.trim();
+		return text.length > 0 ? text.slice(0, 2000) : undefined;
+	}
+	return undefined;
+}
+
+export type ReadGuardOptions = { readonly cwd: string; readonly jev?: JevSelect; readonly settings?: ReadGuardSettings };
+
+/** The Durable extension: an afterTool hook on `read`. */
+export function createReadGuardExtension(options: ReadGuardOptions): Extension {
+	const settings = options.settings ?? DEFAULT_SETTINGS;
+	return defineExtension({
+		name: "throughline-read-guard",
+		hooks: [
+			hook(ToolTask, {
+				afterTool: async (call, result, api, context) => {
+					if (call.name !== "read" || result.isError === true) return undefined;
+					const output = result.output ?? [];
+					if (output.some((part) => part.type !== "text")) return undefined;
+					const args = (call.arguments ?? {}) as { path?: unknown; offset?: unknown; limit?: unknown };
+					if (typeof args.path !== "string") return undefined;
+					if (args.offset !== undefined || args.limit !== undefined) return undefined;
+					let reason: string | undefined;
+					try {
+						const page = await api.entries({ order: "descending" }, 8, undefined, context);
+						for (const entry of page.items) {
+							reason = statedReason(entry.model, call.id);
+							if (reason !== undefined) break;
+						}
+					} catch {
+						reason = undefined;
+					}
+					const absolute = isAbsolute(args.path) ? args.path : resolve(options.cwd, args.path);
+					const decision = await guardRead({ path: args.path, absolute, reason }, options.jev, settings);
+					if (decision.action === "pass") return undefined;
+					return { ...result, output: [{ type: "text", text: decision.text }], details: { readGuard: decision.record } as never };
+				},
+			}),
+		],
+	});
+}
