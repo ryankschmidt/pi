@@ -18,8 +18,10 @@
 //              which records the request id, answers and verdict for anyone auditing what the agent was shown.
 
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineExtension, type Extension, hook, ToolTask } from "@earendil-works/pi-durable";
 
 /** The tower broker's JEV route, the same one the ask-jev mod's search_jev_file uses. */
@@ -158,7 +160,7 @@ export async function guardRead(input: GuardInput, jev: JevSelect | undefined, s
 	const ranged = rangeRule(input, settings);
 	if (ranged !== undefined) return ranged;
 	const measured = measureFile(input.absolute, settings);
-	if (measured.kind === "pass") return { action: "pass", why: measured.why };
+	if (measured.kind === "pass") return measured.why === "not measurable" && input.observed !== undefined && (splitLines(input.observed.text).length > settings.maxLines || Buffer.byteLength(input.observed.text) > settings.maxBytes) ? observedOutline(input, "path not resolvable on this host", settings) : { action: "pass", why: measured.why };
 	const binary = binaryRule(input.path, measured.text, measured.size);
 	if (binary !== undefined) return binary;
 	return selectPassages(input, measured.text, measured.size, jev, settings);
@@ -366,7 +368,31 @@ export async function findReason(api: unknown, callId: string, context: unknown)
 
 /** The path the guard measures on this host for a read argument. */
 export function localPath(path: string, cwd: string): string {
-	return isAbsolute(path) ? path : resolve(cwd, path);
+	const spaced = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+	let normalized = spaced.startsWith("@") ? spaced.slice(1) : spaced;
+	if (normalized === "~") normalized = homedir();
+	else if (normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))) normalized = join(homedir(), normalized.slice(2));
+	else if (normalized.startsWith("file://")) {
+		try {
+			normalized = fileURLToPath(normalized);
+		} catch {
+			// Kept as an ordinary path, as the read tool does.
+		}
+	}
+	return existingVariant(isAbsolute(normalized) ? resolve(normalized) : resolve(cwd, normalized));
+}
+
+/** The first spelling of `resolved` that exists, tried in the read tool's order; else `resolved`. */
+function existingVariant(resolved: string): string {
+	const variants = [
+		resolved,
+		resolved.replace(/ (AM|PM)\./gi, "\u202F$1."),
+		resolved.normalize("NFD"),
+		resolved.replace(/'/g, "\u2019"),
+		resolved.normalize("NFD").replace(/'/g, "\u2019"),
+	];
+	for (const variant of new Set(variants)) if (existsSync(variant)) return variant;
+	return resolved;
 }
 
 /** A tool call as the guard reads it. */

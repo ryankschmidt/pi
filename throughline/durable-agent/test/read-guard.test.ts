@@ -85,6 +85,44 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 
 // ==== C: path resolution (H3 '~', '@', unicode paths; unmeasurable paths fall back to the observed output) ====
 // Agent C adds its tests directly below this line.
+import { homedir } from "node:os";
+import { localPath } from "../src/read-guard.ts";
+
+test("localPath expands '~/' to the home directory like the read tool", () => {
+	assert.equal(localPath("~/x", dir), join(homedir(), "x"));
+	assert.equal(localPath("~", dir), homedir());
+});
+
+test("localPath strips a leading '@' like the read tool", () => {
+	assert.equal(localPath("@big.md", dir), big);
+});
+
+test("localPath finds a screenshot saved with a narrow no-break space before PM when given a plain space", () => {
+	const saved = join(dir, "Screenshot 2026-11-06 at 3.04.05 PM.png");
+	writeFileSync(saved, "x");
+	assert.equal(localPath("Screenshot 2026-11-06 at 3.04.05 PM.png", dir), saved);
+});
+
+test("localPath finds a file saved with a plain space when given a narrow no-break space", () => {
+	const saved = join(dir, "Shot at 4.05.06 AM.png");
+	writeFileSync(saved, "x");
+	assert.equal(localPath("Shot at 4.05.06 AM.png", dir), saved);
+});
+
+test("an unmeasurable path with a large observed read is outlined, never passed", async () => {
+	const text = Array.from({ length: 3000 }, (_, i) => `observed line ${i}`).join("\n");
+	const decision = await guardRead({ path: "/nowhere/big.txt", absolute: "/nowhere/big.txt", observed: { text } }, undefined);
+	assert.equal(decision.action, "replace");
+	if (decision.action !== "replace") return;
+	assert.equal(decision.record.verdict, "outline-only");
+	assert.equal(decision.record.source, "observed-output");
+	assert.doesNotMatch(decision.text, /observed line 2999/);
+});
+
+test("an unmeasurable path with a small observed read passes", async () => {
+	const decision = await guardRead({ path: "/nowhere/small.txt", absolute: "/nowhere/small.txt", observed: { text: "a\nb\n" } }, undefined);
+	assert.equal(decision.action, "pass");
+});
 
 // ==== D: throw safety (M1 any hook error gives an outline, async capped read) ====
 // Agent D adds its tests directly below this line.
