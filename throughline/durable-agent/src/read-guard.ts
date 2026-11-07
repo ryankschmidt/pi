@@ -2,10 +2,10 @@
 //
 // Ryan, Nov 3, 2026: "the MASSIVE token wasting reads ... is my most pressing problem to solve first (even before i
 // establish durable state)". This sits at the tool boundary (JEV level 6): after the `read` tool runs and before its
-// result is committed, code measures the file. A small file, or any read that names `offset` or `limit`, passes
-// untouched. A large unranged read is replaced by the file's outline (code: lines, bytes, sha256, headings and
-// symbols with their line numbers) plus the passages JEV picks for the agent's stated reason, each with its exact line
-// range, so the next read is precise. `offset=1 limit=<line count>` is the explicit full read and always passes.
+// result is committed, code measures the file. A small file, a small returned output, or a read whose `limit` is at
+// most maxLines passes untouched; `offset` alone or a larger `limit` is measured like an unranged read. A large read is
+// replaced by the file's outline plus the passages JEV picks for the agent's stated reason, each with its exact line
+// range. `offset=1 limit>=<line count>` is the explicit full read: it passes and is recorded in details.readGuard.
 // If JEV refuses or cannot be reached, the agent gets the outline only, never the whole file.
 //
 // JEV in this module (one place, one decision):
@@ -126,9 +126,12 @@ export function windows(lines: readonly string[], entries: readonly OutlineEntry
 	});
 }
 
-/** The file's lines as the read tool numbers them. */
+/** The file's lines as the read tool numbers them: a trailing newline adds no line, and empty text has none. */
 export function splitLines(text: string): string[] {
-	return text.split(/\r?\n/);
+	if (text.length === 0) return [];
+	const lines = text.split(/\r?\n/);
+	if (text.endsWith("\n")) lines.pop();
+	return lines;
 }
 
 function sha256(text: string): string {
@@ -164,9 +167,29 @@ export async function guardRead(input: GuardInput, jev: JevSelect | undefined, s
 	return selectPassages(input, measured.text, measured.size, jev, settings);
 }
 
-/** Range rule: which `offset`/`limit` reads skip the guard. */
-export function rangeRule(input: GuardInput, _settings: ReadGuardSettings): GuardDecision | undefined {
-	if (input.offset !== undefined || input.limit !== undefined) return { action: "pass", why: "ranged read" };
+/** Range rule: a small observed output, the exact explicit full read, or a bounded `limit` skips the guard. */
+export function rangeRule(input: GuardInput, settings: ReadGuardSettings): GuardDecision | undefined {
+	const observed = input.observed;
+	if (observed !== undefined && splitLines(observed.text).length <= settings.maxLines && Buffer.byteLength(observed.text) <= settings.maxBytes) {
+		return { action: "pass", why: "small output" };
+	}
+	const { offset, limit } = input;
+	if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) return undefined;
+	if (offset === 1) {
+		let lineCount: number | undefined;
+		if (observed !== undefined) lineCount = observed.totalLines ?? splitLines(observed.text).length;
+		else {
+			try {
+				lineCount = splitLines(readFileSync(input.absolute, "utf8")).length;
+			} catch {
+				lineCount = undefined;
+			}
+		}
+		if (lineCount !== undefined && limit >= lineCount) {
+			return { action: "pass", why: "explicit full read", record: { path: input.path, verdict: "explicit-full-read", offset, limit } };
+		}
+	}
+	if (limit <= settings.maxLines) return { action: "pass", why: "bounded range" };
 	return undefined;
 }
 
