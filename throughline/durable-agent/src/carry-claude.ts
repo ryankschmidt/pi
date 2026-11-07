@@ -8,8 +8,10 @@
 //
 // Most records are classified by structure. User-role text with no structural marker is the one condition code cannot
 // compute: whether a person typed it. That is a JEV noul question (`record.text`), asked through the credential-free
-// tower broker; code keeps the text as a user message when the answer is at or above PERSON_THRESHOLD, and every
-// decision (with its probability and request id) is written into the entry's data and returned in the summary.
+// tower broker. The answer never removes text from the model's context: below PERSON_THRESHOLD the text stays a user
+// message, prefixed with runtimeMark() and listed in the entry's data.jevMarked, so nothing the seat worked from (a
+// compiled rewind kickoff, for one) is dropped. Every decision, with its probability and request id, is written into the
+// entry's data and returned in the summary. JEV runs before the Durable write commit, so no model call holds the store.
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +20,7 @@ import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
 
-/** One JEV decision on one user-role text: kept as a user message, or held as a runtime record. */
+/** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
 	key: string;
 	textPreview: string;
@@ -53,6 +55,11 @@ export type ClaudeCarrySummary = {
  * instruction a person typed loses work, while keeping an injection only repeats what the original context already held.
  */
 export const PERSON_THRESHOLD = 0.35;
+
+/** The visible mark on a user text JEV judged likely software-made; the text itself follows unchanged. */
+export function runtimeMark(noul: number): string {
+	return `[carried: JEV p(typed by a person)=${noul.toFixed(2)}; may be software-generated]\n`;
+}
 
 /** The JEV question, one condition naming its state field. */
 export const PERSON_QUESTION =
@@ -100,16 +107,21 @@ export async function carryClaudeSession(
 		decisions: [],
 		threshold: PERSON_THRESHOLD,
 	};
+	const startOf = (state: { path: string | null; lastSourceId: string | null }) =>
+		state.path === path && state.lastSourceId !== null ? keys.indexOf(state.lastSourceId) + 1 : 0;
+	// Read where the last carry stopped, then ask JEV outside any transaction: a slow broker must not hold the store.
+	let start = 0;
+	await harness.commit(async (tx) => {
+		start = startOf(await tx.doc(CarriedDoc));
+	}, context);
+	summary.alreadyCarried = start;
+	const slice = records.slice(start);
+	const decisions = await decidePersons(slice, keys.slice(start), classify);
+	summary.decisions = [...decisions.values()];
 	await harness.commit(async (tx) => {
 		const state = await tx.doc(CarriedDoc);
-		let start = 0;
-		if (state.path === path && state.lastSourceId !== null) {
-			start = keys.indexOf(state.lastSourceId) + 1;
-			summary.alreadyCarried = start;
-		}
-		const slice = records.slice(start);
-		const decisions = await decidePersons(slice, keys.slice(start), classify);
-		summary.decisions = [...decisions.values()];
+		// Another carry of the same session moved the cursor while JEV was answering; appending now would duplicate entries.
+		if (startOf(state) !== start) throw new Error(`carry-claude: ${path} was carried concurrently; rerun the carry`);
 		for (const draft of toDrafts(slice, keys.slice(start), decisions)) {
 			await tx.appendEntry(conversation.id, draft);
 			summary.carried[draft.kind] = (summary.carried[draft.kind] ?? 0) + 1;
@@ -283,8 +295,9 @@ function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: Readon
 	const blocks = personBlocks(record);
 	if (blocks === null) return [runtimeDraft(record, `record:${record.type ?? "unknown"}`)];
 	const kept: unknown[] = [];
-	const held: { reason: string; text: string; decision?: PersonDecision }[] = [];
+	const held: { reason: string; text: string }[] = [];
 	const personDecisions: PersonDecision[] = [];
+	const marked: PersonDecision[] = [];
 	let textIndex = 0;
 	for (const block of blocks) {
 		if (block.type === "image") {
@@ -295,31 +308,34 @@ function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: Readon
 		const text = String(block.text ?? "");
 		const reason = runtimeReason(text);
 		const decision = decisions.get(`${key}#${textIndex++}`);
-		if (reason !== null) held.push({ reason, text });
-		else if (decision?.verdict === "runtime") held.push({ reason: "jev-runtime", text, decision });
-		else {
-			kept.push({ type: "text", text });
-			if (decision !== undefined) personDecisions.push(decision);
+		if (reason !== null) {
+			held.push({ reason, text });
+			continue;
 		}
+		if (decision?.verdict === "runtime" && decision.noul !== null) {
+			kept.push({ type: "text", text: runtimeMark(decision.noul) + text });
+			marked.push(decision);
+		} else kept.push({ type: "text", text });
+		if (decision !== undefined) personDecisions.push(decision);
 	}
 	const drafts: EntryDraft[] = [];
 	const timestamp = Date.parse(String(record.timestamp)) || 0;
 	if (kept.some((part) => (part as Block).type === "text")) {
-		drafts.push({ kind: "pi.user", model: [{ role: "user", content: kept, timestamp } as never], data: { claudeUuid: key, jev: personDecisions } as never });
+		drafts.push({ kind: "pi.user", model: [{ role: "user", content: kept, timestamp } as never], data: { claudeUuid: key, jev: personDecisions, ...(marked.length > 0 ? { jevMarked: marked } : {}) } as never });
 	} else if (kept.length > 0) {
 		// Images with no typed text still reached the model as the person's message.
 		drafts.push({ kind: "pi.user", model: [{ role: "user", content: kept, timestamp } as never], data: { claudeUuid: key } as never });
 	}
-	for (const item of held) drafts.push(runtimeDraft(record, item.reason, item.text, item.decision));
+	for (const item of held) drafts.push(runtimeDraft(record, item.reason, item.text));
 	// A record with no text or image (an empty prompt, a document block) is still kept, so no source record is lost.
 	return drafts.length > 0 ? drafts : [runtimeDraft(record, "no-model-content")];
 }
 
 /** A data-only entry that keeps the record but never reaches the model. */
-function runtimeDraft(record: ClaudeRecord, reason: string, text?: string, decision?: PersonDecision): EntryDraft {
+function runtimeDraft(record: ClaudeRecord, reason: string, text?: string): EntryDraft {
 	return {
 		kind: "throughline.carried-claude-record",
-		data: { reason, ...(text !== undefined ? { text } : {}), ...(decision !== undefined ? { jev: decision } : {}), record } as never,
+		data: { reason, ...(text !== undefined ? { text } : {}), record } as never,
 	};
 }
 

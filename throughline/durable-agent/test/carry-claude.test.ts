@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { carryClaudeSession, type PersonClassifier, runtimeReason } from "../src/carry-claude.ts";
+import { carryClaudeSession, type PersonClassifier, runtimeMark, runtimeReason } from "../src/carry-claude.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/claude-session.jsonl", import.meta.url));
 const roots: string[] = [];
@@ -54,8 +54,8 @@ test("a Claude Code session is carried: typed text, merged assistant messages, t
 		"also update the readme while you are there",
 	]);
 	assert.deepEqual(summary.carried, {
-		"throughline.carried-claude-record": 9,
-		"pi.user": 2,
+		"throughline.carried-claude-record": 8,
+		"pi.user": 3,
 		"pi.assistant": 2,
 		"pi.tool-result": 1,
 	});
@@ -64,7 +64,6 @@ test("a Claude Code session is carried: typed text, merged assistant messages, t
 		"system-reminder": 1,
 		meta: 1,
 		"task-notification": 2,
-		"jev-runtime": 1,
 		sidechain: 1,
 		"record:system": 1,
 		"record:attachment": 1,
@@ -81,7 +80,7 @@ test("a Claude Code session is carried: typed text, merged assistant messages, t
 	const view = await first.conversation.context(BACKGROUND_CONTEXT);
 	assert.deepEqual(
 		view.messages.map((m) => m.role),
-		["user", "assistant", "toolResult", "assistant", "user"],
+		["user", "assistant", "toolResult", "user", "assistant", "user"],
 	);
 	const assistant = view.messages[1]!.content as { type: string }[];
 	assert.deepEqual(
@@ -93,8 +92,10 @@ test("a Claude Code session is carried: typed text, merged assistant messages, t
 	assert.match(userText, /iVBORw0KGgo=/);
 	assert.match(JSON.stringify(view.messages[2]), /"toolName":"Bash"/);
 	// A message typed while the agent was busy (a queued_command attachment) reaches the model as the person's message.
-	assert.match(JSON.stringify(view.messages[4]), /update the readme/);
-	assert.doesNotMatch(JSON.stringify(view.messages), /relay from worker-7|subagent turn|task-notification/);
+	assert.match(JSON.stringify(view.messages[5]), /update the readme/);
+	assert.doesNotMatch(JSON.stringify(view.messages), /subagent turn|task-notification/);
+	// A JEV "runtime" verdict never drops text: the relay stays in context, marked with its probability.
+	assert.match(JSON.stringify(view.messages), /\[carried: JEV p\(typed by a person\)=0\.10; may be software-generated\]\\n\[relay from worker-7\]/);
 	await first.harness.close(BACKGROUND_CONTEXT);
 
 	appendFileSync(
@@ -106,6 +107,39 @@ test("a Claude Code session is carried: typed text, merged assistant messages, t
 	assert.deepEqual(again.carried, { "pi.user": 1 });
 	assert.equal(again.alreadyCarried, 14);
 	await second.harness.close(BACKGROUND_CONTEXT);
+});
+
+test("a compiled kickoff JEV scores as software-made stays in model context with a visible mark and its probability", async () => {
+	const root = mkdtempSync(join(tmpdir(), "carry-claude-kickoff-"));
+	roots.push(root);
+	const session = join(root, "session.jsonl");
+	const kickoff = "Continue as the rewound seat. Read the handoff at /x/Handoff.md, then resume at step 4 of the plan.";
+	writeFileSync(
+		session,
+		`${JSON.stringify({ type: "user", uuid: "k1", isSidechain: false, timestamp: "2026-11-06T20:00:00.000Z", message: { role: "user", content: kickoff } })}\n`,
+	);
+	const opened = await open(root);
+	const scored: PersonClassifier = async (texts) => ({ requestId: "kickoff", noul: texts.map(() => 0.2) });
+	const summary = await carryClaudeSession(opened.harness, opened.conversation, session, root, scored, BACKGROUND_CONTEXT);
+	assert.deepEqual(summary.carried, { "pi.user": 1 });
+	assert.deepEqual(summary.runtimeReasons, {});
+	assert.deepEqual(
+		summary.decisions.map((d) => [d.verdict, d.noul]),
+		[["runtime", 0.2]],
+	);
+	const view = await opened.conversation.context(BACKGROUND_CONTEXT);
+	assert.equal(view.messages.length, 1);
+	assert.equal(view.messages[0]!.role, "user");
+	const parts = view.messages[0]!.content as { type: string; text?: string }[];
+	assert.equal(parts[0]!.text, `${runtimeMark(0.2)}${kickoff}`);
+	assert.ok(parts[0]!.text!.startsWith("[carried: JEV p(typed by a person)=0.20; may be software-generated]\n"));
+	const page = await opened.conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT);
+	const user = page.items.find((e) => e.kind === "pi.user")!.data as { jevMarked?: { noul: number; requestId: string }[] };
+	assert.deepEqual(
+		user.jevMarked?.map((d) => [d.noul, d.requestId]),
+		[[0.2, "kickoff"]],
+	);
+	await opened.harness.close(BACKGROUND_CONTEXT);
 });
 
 test("when JEV cannot answer, unmarked text is kept as the person's message and marked jev-unavailable", async () => {
