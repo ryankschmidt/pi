@@ -32,6 +32,7 @@ import {
 	type ToolDescriptor,
 	ToolLink,
 } from "./throughline-extensions.ts";
+import { createJevToolsExtension, JEV_TOOL_NAMES } from "../../jev-tools/src/durable.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -69,7 +70,9 @@ const registry = createAgentRegistry(settings, cwd, {
 		createToolSearchExtension(),
 		tools.extension,
 		createOrchestrationExtension(process.env),
-		createApprovalsExtension(approvals, tools.readOnly),
+		createJevToolsExtension(cwd),
+		// JEV tools read files and ask the broker; like read and grep they change nothing, so they pass approvals.
+		createApprovalsExtension(approvals, new Set([...tools.readOnly, ...JEV_TOOL_NAMES])),
 	],
 });
 const code = await runProgram({

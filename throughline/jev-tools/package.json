@@ -1,0 +1,12 @@
+{
+  "name": "@throughline/pi-jev-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JEV levels 8-10 as Pi agent tools (ask_jev_file, ask_jev_files, ask_jev) for the stock Pi agent and the Pi Durable agent program, through the credential-free tower broker.",
+  "pi": { "extensions": ["src/pi-extension.ts"] },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "../../node_modules/.bin/tsc --noEmit -p tsconfig.json"
+  }
+}
