@@ -271,11 +271,18 @@ export function quotePassages(lines: readonly string[], ranked: ReadonlyArray<{ 
 	let quoted = 0;
 	for (const { w, p } of ranked) {
 		const span = w.end - w.start + 1;
-		if (quoted + span <= settings.quoteLines) {
-			quoted += span;
-			const body = lines.slice(w.start - 1, w.end).map((l, i) => `${String(w.start + i).padStart(6)}  ${l}`).join("\n");
-			parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}):\n${body}`);
-		} else parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}): read offset=${w.start} limit=${span}`);
+		const room = settings.quoteLines - quoted;
+		const head = `Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)})`;
+		if (room <= 0) {
+			parts.push(`${head}: read offset=${w.start} limit=${span}`);
+			continue;
+		}
+		const shown = Math.min(span, room);
+		quoted += shown;
+		const last = w.start + shown - 1;
+		const body = lines.slice(w.start - 1, last).map((l, i) => `${String(w.start + i).padStart(6)}  ${l}`).join("\n");
+		if (shown === span) parts.push(`${head}:\n${body}`);
+		else parts.push(`${head}: quoted ${w.start}-${last} below; read offset=${last + 1} limit=${w.end - last} for the rest\n${body}`);
 	}
 	return parts;
 }
