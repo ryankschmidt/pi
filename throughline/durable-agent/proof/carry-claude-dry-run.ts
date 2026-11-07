@@ -13,6 +13,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { brokerClassifier, carryClaudeSession, PERSON_QUESTION, PERSON_THRESHOLD } from "../src/carry-claude.ts";
+import { type CheckedSourceRecord, checkContext } from "../src/carry-claude-check.ts";
 
 const [out, ...files] = process.argv.slice(2) as [string, ...string[]];
 const MAX_BYTES = 30 * 1024 * 1024;
@@ -62,6 +63,8 @@ for (const file of files) {
 			// User texts JEV scored as likely software-made that stayed in the model context with their visible mark.
 			markedInContext: view.messages.filter((m) => m.role === "user" && JSON.stringify(m.content).includes("[carried: JEV p(typed by a person)=")).length,
 			contextRoles: roles,
+			// Whether the context is a valid model request: tool-call pairing, tool names, image data, compaction.
+			contextCheck: checkContext(view.messages, parseable(lines)),
 			jevDecisions: summary.decisions,
 			jevDecisionCounts: {
 				person: summary.decisions.filter((d) => d.verdict === "person" && d.source === "jev").length,
@@ -87,5 +90,16 @@ const report = {
 	results,
 };
 writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
-const ok = results.filter((r) => "sourceUnchanged" in r && r.sourceUnchanged).length;
+const ok = results.filter((r) => "sourceUnchanged" in r && r.sourceUnchanged && r.contextCheck.valid).length;
 console.log(JSON.stringify({ files: files.length, ok, failed: results.length - ok }));
+
+/** The source lines that parse; the check reads records, and an unparseable line has none to compare. */
+function parseable(lines: readonly string[]): CheckedSourceRecord[] {
+	return lines.flatMap((line) => {
+		try {
+			return [JSON.parse(line) as CheckedSourceRecord];
+		} catch {
+			return [];
+		}
+	});
+}
