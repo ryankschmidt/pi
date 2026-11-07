@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { test } from "node:test";
+import { CompactionTask, ToolTask } from "@earendil-works/pi-durable";
+
+test("the native boundary remembers the read-first hold after restart and releases it only after a real read", async () => {
+	const file = new URL("../src/native/boundary.ts", import.meta.url);
+	assert.ok(existsSync(file), "the native boundary adapter must exist");
+	const { boundaryGate } = await import(file.href);
+	const path: string = "/Users/Admin/core-root/vault/01_Projects/workbench/tools/boundary-gate/dist/shared.mjs";
+	const source = await import(path);
+	let calls = 0;
+	const policy = { ...source, askJev: async () => { calls++; return { edit_half_done: 0.1, at_boundary: 0.9, model: "test", request_id: "q1" }; } };
+	const options = { cwd: "/tmp", transcript: "/tmp/history.txt" };
+	const records: unknown[] = [];
+	const memo = new Map<string, unknown>();
+	const api = { conversationId: 1, entries: async () => ({ items: [...records].reverse() }), memo: async (key: string, ...args: unknown[]) => { if (args.length === 1) return memo.get(key); if (!memo.has(key)) memo.set(key, args[0]); return memo.get(key); } };
+	const context = { abortSignal: new AbortController().signal };
+	const compact = boundaryGate(policy, options).hooks.find((h: {task: string}) => h.task === CompactionTask.definition.name).handlers;
+	const request = { reason: "manual", messages: [{ role: "user", content: "finish" }] };
+	const decision = await compact.beforeCompact(request, api, context);
+	assert.match(decision.summary, /CONTEXT BOUNDARY/);
+	assert.deepEqual(await compact.beforeCompact(request, api, context), decision);
+	assert.equal(calls, 1, "a replay consumes the recorded JEV answer and decision");
+	records.push({ kind: "pi.compaction", model: [{ role: "user", content: decision.summary }] });
+	const reopened = boundaryGate(policy, options).hooks.find((h: {task: string}) => h.task === ToolTask.definition.name).handlers;
+	const bash = { id: "b", name: "bash", arguments: { command: "touch unsafe" } };
+	assert.match((await reopened.beforeTool(bash, api, context)).block, /boundary-gate hold/);
+	assert.equal(await reopened.beforeTool({ id: "r", name: "read", arguments: { path: "history.txt" } }, api, context), undefined);
+	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "RE-ENTRY seat\nINTENT ONBOARDED: history.txt" }] }] });
+	assert.match((await reopened.beforeTool(bash, api, context)).block, /boundary-gate hold/, "a claimed read is not a real read");
+	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "r", name: "read", arguments: { path: "history.txt" } }] }] });
+	records.push({ kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "r", isError: false, content: [] }] });
+	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "RE-ENTRY seat\nINTENT ONBOARDED: history.txt" }] }] });
+	assert.equal(await reopened.beforeTool(bash, api, context), undefined);
+});

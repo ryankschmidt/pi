@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { startProgram } from "../src/client.ts";
 import { ENGINE, PROTOCOL_VERSION } from "../src/protocol.ts";
 
+test("protected install checks that all native shared capabilities can load before changing the active runtime", async () => {
+	const { nativeExtensions } = await import("../src/native/startup.ts");
+	const result = await nativeExtensions({ cwd: "/Users/Admin", agentId: "installer-preflight", transcript: "/Users/Admin/.local/state/pi-durable-agent-preflight/transcript.jsonl", windowSize: () => 200000 });
+	assert.equal(result.extensions.length, 4);
+});
+
 const fixture = fileURLToPath(new URL("./fixtures/faux-program.ts", import.meta.url));
 const toolsFixture = fileURLToPath(new URL("./fixtures/faux-tools-program.ts", import.meta.url));
 const roots: string[] = [];

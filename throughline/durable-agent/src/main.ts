@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { createClaudeStandardPromptExtension } from "./claude-standard-prompt.ts";
+import { nativeExtensions } from "./native/startup.ts";
 import { runProgram } from "./program.ts";
 import {
 	configureHttp,
@@ -62,6 +63,12 @@ if (values["runtime-mode"]) approvals.mode = values["runtime-mode"] as RuntimeMo
 const toolLink = new ToolLink();
 const descriptors: ToolDescriptor[] = values.tools ? JSON.parse(readFileSync(resolve(values.tools), "utf8")) : [];
 const tools = createThroughLineToolsExtension(descriptors, toolLink);
+const extensions = await nativeExtensions({
+	cwd,
+	agentId: values.agent,
+	transcript: resolve(values.store, "transcript.jsonl"),
+	windowSize: (provider, modelId) => models.getModel(provider, modelId)?.contextWindow,
+});
 const registry = createAgentRegistry(settings, cwd, {
 	// Claude Code's standard prompt renders before every other section.
 	first: [createClaudeStandardPromptExtension((provider, modelId) => models.getModel(provider, modelId)?.api)],
@@ -69,7 +76,8 @@ const registry = createAgentRegistry(settings, cwd, {
 		createToolSearchExtension(),
 		tools.extension,
 		createOrchestrationExtension(process.env),
-		createApprovalsExtension(approvals, tools.readOnly),
+		...extensions.extensions,
+		createApprovalsExtension(approvals, new Set([...tools.readOnly, ...extensions.readOnly])),
 	],
 });
 const code = await runProgram({
