@@ -100,5 +100,23 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 
 // ==== H: passage quoting for very large files (L3) ====
 // Agent H adds its tests directly below this line.
+import { DEFAULT_SETTINGS, quotePassages } from "../src/read-guard.ts";
+
+test("a picked window larger than the quote budget has its first lines quoted and the rest named by range", () => {
+	const lines = Array.from({ length: 100_000 }, (_, i) => `line ${i + 1}`);
+	const ranked = [
+		{ w: { id: "W2", start: 401, end: 800, label: "" }, p: 0.9 },
+		{ w: { id: "W6", start: 2001, end: 2400, label: "" }, p: 0.5 },
+	];
+	const parts = quotePassages(lines, ranked, DEFAULT_SETTINGS);
+	assert.equal(parts.length, 2);
+	const [first, second] = parts as [string, string];
+	const firstLines = first.split("\n");
+	assert.equal(firstLines[0], "Lines 401-800 (JEV 0.90): quoted 401-560 below; read offset=561 limit=240 for the rest");
+	assert.equal(firstLines.length, 1 + DEFAULT_SETTINGS.quoteLines);
+	assert.equal(firstLines[1], `${String(401).padStart(6)}  line 401`);
+	assert.equal(firstLines[160], `${String(560).padStart(6)}  line 560`);
+	assert.equal(second, "Lines 2001-2400 (JEV 0.50): read offset=2001 limit=400");
+});
 
 // ==== end of sections ====
