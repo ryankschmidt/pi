@@ -22,7 +22,7 @@ import {
 	type EntryRecord,
 	type Harness,
 } from "@earendil-works/pi-durable";
-import { checkForkedTurn, type TurnCheck, type TurnJudge } from "./turn-check.ts";
+import { checkForkedTurn, notAsked, type TurnCheck, type TurnJudge } from "./turn-check.ts";
 
 /** What has been carried into this store, kept in the store itself. */
 export const CarriedDoc = defineDoc<CarriedState>({
@@ -107,10 +107,19 @@ export const CarriedDurableDoc = defineDoc<CarriedDurableState>({
 	version: 1,
 	scope: "session",
 	checkpointWhen: () => true,
-	initial: () => ({ source: null, upto: null, count: 0 }),
+	initial: () => ({ source: null, upto: null, count: 0, last: null, verdict: null, reason: null }),
 });
 
-export type CarriedDurableState = { source: string | null; upto: number | null; count: number };
+export type CarriedDurableState = {
+	source: string | null;
+	upto: number | null;
+	count: number;
+	/** This store's id for the last carried entry: the carried entries are the `count` entries ending here. */
+	last: number | null;
+	/** The latest turn check's verdict; null until one finishes. Only `match` lets the fork be served. */
+	verdict: TurnCheck["verdict"] | null;
+	reason: string | null;
+};
 
 export type DurableCarrySummary = {
 	/** Source store folder (holding store.sqlite). */
@@ -126,8 +135,8 @@ export type DurableCarrySummary = {
 	sourceEntries: number;
 	/** True when an earlier run of this store already carried this fork. */
 	alreadyCarried: boolean;
-	/** Code and JEV check of the last carried turn against the source turn at `upto`. */
-	turnCheck: TurnCheck | null;
+	/** Code check of every carried entry against the source's at `upto`: stored, or run again until it is a match. */
+	turnCheck: TurnCheck;
 };
 
 /**
@@ -166,12 +175,9 @@ export async function carryDurable(
 		state.source = source;
 		state.upto = upto;
 		state.count = history.entries.length;
+		state.last = last === undefined ? null : Number(last.id);
 	}, context);
-	const sourceTurn = history.entries.at(-1);
-	const turnCheck =
-		last === undefined || sourceTurn === undefined
-			? null
-			: await checkForkedTurn(last, sourceTurn, judge, `fork-${Number(conversation.id)}-${upto}-${Date.now()}`);
+	const turnCheck = await checkCarriedFork(harness, conversation, judge, context, alreadyCarried ? undefined : history.entries);
 	const summary: DurableCarrySummary = {
 		source,
 		upto,
@@ -184,6 +190,55 @@ export async function carryDurable(
 	};
 	if (!alreadyCarried) writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify(summary, null, 2)}\n`);
 	return summary;
+}
+
+/**
+ * The fork's turn check: the stored verdict when it is `match`, otherwise the check run again and its verdict stored.
+ * A store whose check failed, never finished or could not run is checked on every start until it passes.
+ * `sourceEntries` saves a second read of the source right after a carry.
+ */
+export async function checkCarriedFork(
+	harness: Harness,
+	conversation: Conversation,
+	judge: TurnJudge,
+	context: Context,
+	sourceEntries?: readonly EntryRecord[],
+): Promise<TurnCheck> {
+	const state = await harness.snapshot(CarriedDurableDoc, context);
+	const requestId = `fork-${Number(conversation.id)}-${state?.upto ?? "none"}-${Date.now()}`;
+	// Stores carried before verdicts were stored have no `verdict` field; they are checked like any unfinished check.
+	if (state?.verdict === "match") return notAsked("match", null, state.count, requestId);
+	const check = await runForkCheck(state, conversation, judge, requestId, context, sourceEntries);
+	await harness.commit(async (tx) => {
+		const stored = await tx.doc(CarriedDurableDoc);
+		stored.verdict = check.verdict;
+		stored.reason = check.reason;
+	}, context);
+	return check;
+}
+
+/** Reads the carried entries and the source's entries at `upto` and compares them; `unchecked` when either cannot be read. */
+async function runForkCheck(
+	state: Readonly<CarriedDurableState> | undefined,
+	conversation: Conversation,
+	judge: TurnJudge,
+	requestId: string,
+	context: Context,
+	sourceEntries?: readonly EntryRecord[],
+): Promise<TurnCheck> {
+	if (state?.source == null || state.upto == null) return notAsked("unchecked", "this store holds no fork", 0, requestId);
+	if (state.last == null) {
+		return notAsked("unchecked", "this store does not record which of its entries were carried; fork again", 0, requestId);
+	}
+	let source: readonly EntryRecord[];
+	try {
+		source = sourceEntries ?? readDurableHistory(state.source, state.upto).entries;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return notAsked("unchecked", `the source store ${state.source} cannot be read: ${message}`, 0, requestId);
+	}
+	const page = await conversation.entries({ order: "descending", maxEntryId: state.last as EntryId }, state.count, undefined, context);
+	return checkForkedTurn([...(page.items as EntryRecord[])].reverse(), source, judge, requestId);
 }
 
 /** Every entry visible at `upto` in the store at `source`, oldest first, read through a read-only connection. */
