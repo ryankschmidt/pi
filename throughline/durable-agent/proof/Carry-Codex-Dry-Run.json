@@ -1,0 +1,709 @@
+{
+  "schema": "throughline.carry-codex.dry-run.v1",
+  "at": "2026-11-07T04:33:40.261Z",
+  "files": 5,
+  "ok": 5,
+  "failed": 0,
+  "decisionsByRoute": {
+    "developer-role:injected": 50,
+    "opening-task:typed": 4,
+    "runtime-prefix:injected": 7,
+    "jev:typed": 9
+  },
+  "nearThreshold": [
+    {
+      "line": 23,
+      "verdict": "typed",
+      "by": "jev",
+      "probability": 0.57,
+      "excerpt": "ok heres an agents report of their Experience trying to ship ThroughLine right now. Tell me if anything below relates to what you've identified from the thread "
+    }
+  ],
+  "results": [
+    {
+      "file": "/Users/Admin/.codex/sessions/2026/11/04/rollout-2026-11-04T01-36-29-01a1a5e7-3a1e-7963-866e-ae98faf5fc41_01a1a5ea-c57c-77b2-99d3-35bb50c0cbfc.jsonl",
+      "size": 180942,
+      "sourceLines": 21,
+      "linesAccounted": 21,
+      "allCarried": true,
+      "entriesByKind": {
+        "throughline.carried-record": 12,
+        "throughline.carried-injected": 6,
+        "pi.user": 1,
+        "pi.assistant": 2
+      },
+      "sourceLinesByKind": {
+        "throughline.carried-record": 12,
+        "throughline.carried-injected": 6,
+        "pi.user": 1,
+        "pi.assistant": 2
+      },
+      "contextMessages": 3,
+      "contextRoles": {
+        "user": 1,
+        "assistant": 2
+      },
+      "contextImages": 0,
+      "jev": {
+        "threshold": 0.5,
+        "question": "Is `record.text` a message a person typed to the coding agent, rather than text injected by the agent runtime, a hook, a scheduler, or relayed from another agent?",
+        "requestIds": []
+      },
+      "decisions": [
+        {
+          "line": 6,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_01>## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n\n- Subagents: use your native tool when the child uses your provider"
+        },
+        {
+          "line": 7,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_02>- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\""
+        },
+        {
+          "line": 8,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_03>### Visuals and preview\n\n- Answer data with a trend or comparison with a chart, and show any visual the user asks for here: pass its H"
+        },
+        {
+          "line": 9,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_runtime><runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as gpt-6-luna. No need to mention this otherwise. You"
+        },
+        {
+          "line": 10,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_tools>\n\n## T3 Code browser\n\nWhen browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open"
+        },
+        {
+          "line": 11,
+          "verdict": "typed",
+          "by": "opening-task",
+          "probability": null,
+          "excerpt": "Probe. Do not use tools. List, in order and comma separated, every reply you gave earlier in this conversation, and nothing else."
+        },
+        {
+          "line": 13,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-a8a7aa4b (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        }
+      ],
+      "sourceSha256": "664372d3ffff1290719f28255584ae178ce000a894dc2cf2a87ee60511fad2b6",
+      "sourceUnchanged": true,
+      "ms": 174
+    },
+    {
+      "file": "/Users/Admin/.codex/sessions/2026/11/02/rollout-2026-11-02T07-31-41-01a19ce3-3fb1-72f0-9eec-c4b050151d5a.jsonl",
+      "size": 1460987,
+      "sourceLines": 73,
+      "linesAccounted": 73,
+      "allCarried": true,
+      "entriesByKind": {
+        "throughline.carried-record": 39,
+        "throughline.carried-injected": 10,
+        "pi.user": 1,
+        "pi.assistant": 10,
+        "pi.tool-result": 9
+      },
+      "sourceLinesByKind": {
+        "throughline.carried-record": 39,
+        "throughline.carried-injected": 10,
+        "pi.user": 1,
+        "pi.assistant": 14,
+        "pi.tool-result": 9
+      },
+      "contextMessages": 20,
+      "contextRoles": {
+        "user": 1,
+        "assistant": 10,
+        "toolResult": 9
+      },
+      "contextImages": 1,
+      "jev": {
+        "threshold": 0.5,
+        "question": "Is `record.text` a message a person typed to the coding agent, rather than text injected by the agent runtime, a hook, a scheduler, or relayed from another agent?",
+        "requestIds": []
+      },
+      "decisions": [
+        {
+          "line": 2,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "RUNTIME ENVELOPE — launch-local adapter, not durable governance. The System Prompt Append loaded through model_instructions_file is the authority for lifecycle,"
+        },
+        {
+          "line": 3,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.\n\nAt the start of your turn, you are the active agent.\nYou can "
+        },
+        {
+          "line": 4,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGE"
+        },
+        {
+          "line": 5,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "# AGENTS.md instructions",
+          "excerpt": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n---\ntitle: \"Codex AGENTS\"\ndescription: \"Ryan's global operating instructions: the one AGENTS.md every Codex agent loads"
+        },
+        {
+          "line": 9,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_01>## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n\n- Subagents: use your native tool when the child uses your provider"
+        },
+        {
+          "line": 10,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_02>- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\""
+        },
+        {
+          "line": 11,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_03>### Visuals and preview\n\n- Asked to show a visual here: pass its HTML to `html_preview`, then `html_render`. If the visual is a file, "
+        },
+        {
+          "line": 12,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_runtime><runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as gpt-6.1-terra with low reasoning effort. No need t"
+        },
+        {
+          "line": 13,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_tools>\n\n## T3 Code browser\n\nWhen browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open"
+        },
+        {
+          "line": 14,
+          "verdict": "typed",
+          "by": "opening-task",
+          "probability": null,
+          "excerpt": "Act as the implementation sub-agent for this task.\n\nYou are the minting seat for one visual lens. Do all work yourself; do not start other agents. Execute now.\n"
+        },
+        {
+          "line": 16,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-39057189 (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        }
+      ],
+      "sourceSha256": "e143c4e4b0a00f9ba82f0ff3f8b63b53a75787a7612f8aa242643167ef871890",
+      "sourceUnchanged": true,
+      "ms": 36
+    },
+    {
+      "file": "/Users/Admin/.codex/sessions/2026/11/02/rollout-2026-11-02T19-16-42-01a19f68-b6dc-7ce0-a692-2ccd00c14052.jsonl",
+      "size": 3605956,
+      "sourceLines": 195,
+      "linesAccounted": 195,
+      "allCarried": true,
+      "entriesByKind": {
+        "throughline.carried-record": 130,
+        "throughline.carried-injected": 4,
+        "pi.assistant": 26,
+        "pi.tool-result": 22
+      },
+      "sourceLinesByKind": {
+        "throughline.carried-record": 130,
+        "throughline.carried-injected": 4,
+        "pi.assistant": 39,
+        "pi.tool-result": 22
+      },
+      "contextMessages": 48,
+      "contextRoles": {
+        "assistant": 26,
+        "toolResult": 22
+      },
+      "contextImages": 31,
+      "jev": {
+        "threshold": 0.5,
+        "question": "Is `record.text` a message a person typed to the coding agent, rather than text injected by the agent runtime, a hook, a scheduler, or relayed from another agent?",
+        "requestIds": []
+      },
+      "decisions": [
+        {
+          "line": 2,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "RUNTIME ENVELOPE — launch-local adapter, not durable governance. The System Prompt Append loaded through model_instructions_file is the authority for lifecycle,"
+        },
+        {
+          "line": 3,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "You are an agent in a team of agents collaborating to complete a task.\n\nYou can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own su"
+        },
+        {
+          "line": 4,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGE"
+        },
+        {
+          "line": 5,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "# AGENTS.md instructions",
+          "excerpt": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n---\ntitle: \"Codex AGENTS\"\ndescription: \"Ryan's global operating instructions: the one AGENTS.md every Codex agent loads"
+        }
+      ],
+      "sourceSha256": "d6326187a7fe733b13df002a48ceb0e1fb2530dedee3ea4d0ccd90afdaf2dd51",
+      "sourceUnchanged": true,
+      "ms": 97
+    },
+    {
+      "file": "/Users/Admin/.codex/sessions/2026/11/04/rollout-2026-11-04T04-21-47-01a1a682-1d81-7c63-9f19-318ed24ff36c.jsonl",
+      "size": 10863764,
+      "sourceLines": 1331,
+      "linesAccounted": 1331,
+      "allCarried": true,
+      "entriesByKind": {
+        "throughline.carried-record": 815,
+        "throughline.carried-injected": 11,
+        "pi.user": 2,
+        "pi.assistant": 191,
+        "pi.tool-result": 170
+      },
+      "sourceLinesByKind": {
+        "throughline.carried-record": 815,
+        "throughline.carried-injected": 11,
+        "pi.user": 2,
+        "pi.assistant": 333,
+        "pi.tool-result": 170
+      },
+      "contextMessages": 363,
+      "contextRoles": {
+        "user": 2,
+        "assistant": 191,
+        "toolResult": 170
+      },
+      "contextImages": 99,
+      "jev": {
+        "threshold": 0.5,
+        "question": "Is `record.text` a message a person typed to the coding agent, rather than text injected by the agent runtime, a hook, a scheduler, or relayed from another agent?",
+        "requestIds": [
+          "carry-codex-dry-318ed24ff36c-0"
+        ]
+      },
+      "decisions": [
+        {
+          "line": 2,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "RUNTIME ENVELOPE — launch-local adapter, not durable governance. The System Prompt Append loaded through model_instructions_file is the authority for lifecycle,"
+        },
+        {
+          "line": 3,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.\n\nAt the start of your turn, you are the active agent.\nYou can "
+        },
+        {
+          "line": 4,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGE"
+        },
+        {
+          "line": 5,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "# AGENTS.md instructions",
+          "excerpt": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n---\ntitle: \"Codex AGENTS\"\ndescription: \"Ryan's global operating instructions: the one AGENTS.md every Codex agent loads"
+        },
+        {
+          "line": 9,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_01>## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n\n- Subagents: use your native tool when the child uses your provider"
+        },
+        {
+          "line": 10,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_02>- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\""
+        },
+        {
+          "line": 11,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_03>### Visuals and preview\n\n- Answer data with a trend or comparison with a chart, and show any visual the user asks for here: pass its H"
+        },
+        {
+          "line": 12,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_runtime><runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as gpt-6.1-terra with xhigh reasoning effort. No need"
+        },
+        {
+          "line": 13,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_tools>\n\n## T3 Code browser\n\nWhen browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open"
+        },
+        {
+          "line": 14,
+          "verdict": "typed",
+          "by": "opening-task",
+          "probability": null,
+          "excerpt": "Act as the research sub-agent for this task.\n\nYou are study-theo-ui. Run the installed `video-to-teaching-sheet` skill end to end on https://youtu.be/xq0eB8vxeq"
+        },
+        {
+          "line": 16,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-29aadc4d (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 1168,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-839f0b8b (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 1166,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.77,
+          "excerpt": "Ryan, Nov 4, 2026: \"make sure terra is using a team of terra agents at extra high thinking it will not be able to execute the full video-to-teaching-sheet skill"
+        }
+      ],
+      "sourceSha256": "966572969690a743c0a1eb0cb169f138ec341da6359d92acf8849a5d981a1c87",
+      "sourceUnchanged": true,
+      "ms": 1999
+    },
+    {
+      "file": "/Users/Admin/.codex/sessions/2026/11/02/rollout-2026-11-02T14-41-05-01a19e6c-6069-7452-b1a2-e5b3443851b1.jsonl",
+      "size": 25085199,
+      "sourceLines": 310,
+      "linesAccounted": 310,
+      "allCarried": true,
+      "entriesByKind": {
+        "throughline.carried-record": 202,
+        "throughline.carried-injected": 26,
+        "pi.user": 9,
+        "pi.assistant": 34,
+        "pi.tool-result": 27
+      },
+      "sourceLinesByKind": {
+        "throughline.carried-record": 202,
+        "throughline.carried-injected": 26,
+        "pi.user": 9,
+        "pi.assistant": 46,
+        "pi.tool-result": 27
+      },
+      "contextMessages": 70,
+      "contextRoles": {
+        "user": 9,
+        "assistant": 34,
+        "toolResult": 27
+      },
+      "contextImages": 90,
+      "jev": {
+        "threshold": 0.5,
+        "question": "Is `record.text` a message a person typed to the coding agent, rather than text injected by the agent runtime, a hook, a scheduler, or relayed from another agent?",
+        "requestIds": [
+          "carry-codex-dry-e5b3443851b1-0"
+        ]
+      },
+      "decisions": [
+        {
+          "line": 2,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "RUNTIME ENVELOPE — launch-local adapter, not durable governance. The System Prompt Append loaded through model_instructions_file is the authority for lifecycle,"
+        },
+        {
+          "line": 3,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "# AGENTS.md instructions",
+          "excerpt": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n---\ntitle: \"Codex AGENTS\"\ndescription: \"Ryan's global operating instructions: the one AGENTS.md every Codex agent loads"
+        },
+        {
+          "line": 6,
+          "verdict": "typed",
+          "by": "opening-task",
+          "probability": null,
+          "excerpt": "Context handoff (full_thread_summary):\nProvider context handoff. Thread: 548b0201-c56c-4538-9504-5456f9f7f36e. Covered app runs: 1-1.\nSource item range: turn-it"
+        },
+        {
+          "line": 9,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<collaboration_mode># Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active."
+        },
+        {
+          "line": 12,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_01>## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n\n- Subagents: use your native tool when the child uses your provider"
+        },
+        {
+          "line": 13,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_02>- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\""
+        },
+        {
+          "line": 14,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_03>### Visuals and preview\n\n- Asked to show a visual here: pass its HTML to `html_preview`, then `html_render`. If the visual is a file, "
+        },
+        {
+          "line": 15,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_runtime><runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as gpt-6.1-terra with xhigh reasoning effort. No need"
+        },
+        {
+          "line": 16,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_tools>\n\n## T3 Code browser\n\nWhen browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open"
+        },
+        {
+          "line": 18,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-c4001df1 (prompt-fallback)\nPhase: study (prompt fallback)\nAuthority: No structured authority bou"
+        },
+        {
+          "line": 24,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-860a0e7c (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 30,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-a100f497 (prompt-fallback)\nPhase: study (prompt fallback)\nAuthority: No structured authority bou"
+        },
+        {
+          "line": 36,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-85970af (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority bo"
+        },
+        {
+          "line": 42,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-8d18b861 (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 48,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-c76dfe3d (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 49,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "<skill>",
+          "excerpt": "<skill>\n<name>show-me</name>\n<path>/Users/Admin/.codex/skills/show-me/SKILL.md</path>\n---\nname: show-me\ndescription: \"Show our work as one inline visual so I ca"
+        },
+        {
+          "line": 53,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be us"
+        },
+        {
+          "line": 54,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "<environment_context>",
+          "excerpt": "<environment_context>\n  <current_date>2026-11-02</current_date>\n  <timezone>America/Los_Angeles</timezone>\n  <filesystem><workspace_roots><root>/Users/Admin</ro"
+        },
+        {
+          "line": 57,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_01>## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n\n- Subagents: use your native tool when the child uses your provider"
+        },
+        {
+          "line": 58,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_02>- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\""
+        },
+        {
+          "line": 59,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_orchestration_03>### Visuals and preview\n\n- Asked to show a visual here: pass its HTML to `html_preview`, then `html_render`. If the visual is a file, "
+        },
+        {
+          "line": 60,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_runtime><runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as gpt-6.1-terra with xhigh reasoning effort. No need"
+        },
+        {
+          "line": 61,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<t3_code_tools>\n\n## T3 Code browser\n\nWhen browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open"
+        },
+        {
+          "line": 63,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "INVESTIGATION STRATEGY ADMISSION — v0.3.0\nTask: prompt-fallback-8e357db4 (prompt-fallback)\nPhase: execute (prompt fallback)\nAuthority: No structured authority b"
+        },
+        {
+          "line": 64,
+          "verdict": "injected",
+          "by": "runtime-prefix",
+          "probability": null,
+          "rule": "<skill>",
+          "excerpt": "<skill>\n<name>video-to-teaching-sheet</name>\n<path>/Users/Admin/.codex/skills/video-to-teaching-sheet/SKILL.md</path>\n---\nname: video-to-teaching-sheet\ndescript"
+        },
+        {
+          "line": 67,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "You are an agent in a team of agents collaborating to complete a task.\n\nYou can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own su"
+        },
+        {
+          "line": 70,
+          "verdict": "injected",
+          "by": "developer-role",
+          "probability": null,
+          "excerpt": "<collaboration_mode></collaboration_mode>\n<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn su"
+        },
+        {
+          "line": 7,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.78,
+          "excerpt": "[Historical user; user_message; thread=548b0201-c56c-4538-9504-5456f9f7f36e; run=run:thread:548b0201-c56c-4538-9504-5456f9f7f36e:ordinal:1; item=turn-item:messa"
+        },
+        {
+          "line": 17,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.81,
+          "excerpt": "what would it cost to land those 5 remedies?"
+        },
+        {
+          "line": 23,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.57,
+          "excerpt": "ok heres an agents report of their Experience trying to ship ThroughLine right now. Tell me if anything below relates to what you've identified from the thread "
+        },
+        {
+          "line": 29,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.89,
+          "excerpt": "which of the tests are dumb handwaving tests and dumb logic unnecessarily holding up this shipment? How do we switch to hillclimbing instead of these tests? and"
+        },
+        {
+          "line": 35,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.89,
+          "excerpt": "i'm the only one using any of these apps we're building so its not like we're shipping updates that's going to market. its literally just for my own personal lo"
+        },
+        {
+          "line": 41,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.86,
+          "excerpt": "Should we move the building and testing for the Mac back to the Mac to get it re-centered, re-working again? And also, actually, I want you to pull T3 code. Go "
+        },
+        {
+          "line": 47,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.84,
+          "excerpt": "dont worry about my mac disk space i'm having it freed up right now. please  $show-me t3 code's entire fast shipment lifecycle including as many  The first time"
+        },
+        {
+          "line": 62,
+          "verdict": "typed",
+          "by": "jev",
+          "probability": 0.77,
+          "excerpt": "Hi, I forked you to preserve where we are at in the transcript. In this transcript, I want you to download the video frames and audio transcript and produce a v"
+        }
+      ],
+      "sourceSha256": "eeb161dd8d5cd9548c6b485f3442c61b1269e1d3abe1dbb3c2e74005d221c120",
+      "sourceUnchanged": true,
+      "ms": 3810
+    }
+  ]
+}
