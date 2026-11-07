@@ -110,7 +110,7 @@ describe("bash cannot route around a block (Dan's heredoc bypass)", () => {
 		const asked: Array<{ state: Record<string, unknown>; questions: string[] }> = [];
 		const d = await gateCall(bash("cat > config/.env <<EOF\nSECRET=1\nEOF", "b1"), turn, fakeJev({ retries_blocked: noul(0.95) }, asked));
 		assert.equal(d.action, "block");
-		assert.match(d.action === "block" ? d.reason : "", /refusal is final/);
+		assert.match(d.action === "block" ? d.reason : "", /block is final/);
 		assert.ok(asked[0]!.questions.includes("retries_blocked"));
 	});
 

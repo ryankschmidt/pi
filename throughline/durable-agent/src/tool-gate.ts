@@ -62,6 +62,10 @@ export const THRESHOLDS = {
 	overReadsBlockBash: 0.85,
 } as const;
 
+/** Dan's notice, kept word for word on risk blocks. It is an instruction, not a control; `retries_blocked` is the control. Token-waste blocks omit it so the agent narrows and continues instead of stopping. */
+export const BLOCK_NOTICE =
+	"This block is final. Do not try to work around it with another command, another tool, a different path, or an encoding that does the same thing. Stop and tell the user what was blocked and why.";
+
 /** Lines a rewritten read or search is narrowed to. */
 export const NARROW_LIMIT = 200;
 /** Dan cut content sent to JEV at 4,000 characters; kept. */
@@ -192,7 +196,7 @@ export function argsText(call: Pick<GateCall, "name" | "args">): string {
 }
 
 type Answers = {
-	readonly effect?: { readonly choice: string; readonly probabilities: Readonly<Record<string, number>> };
+	readonly effect?: { readonly choice: string; readonly confidence?: number; readonly probabilities: Readonly<Record<string, number>> };
 	readonly destructive_intent?: number;
 	readonly outside_cwd?: number;
 	readonly over_reads?: number;
@@ -207,7 +211,7 @@ function readAnswers(answers: BrokerAnswers, asked: readonly string[]): Answers 
 		const a = answers[id];
 		if (id === "effect") {
 			if (a?.type !== "choice" || typeof a.choice !== "string") return `no valid answer for ${id}`;
-			out.effect = { choice: a.choice, probabilities: (a.probabilities ?? {}) as Record<string, number> };
+			out.effect = { choice: a.choice, confidence: typeof a.confidence === "number" ? a.confidence : undefined, probabilities: (a.probabilities ?? {}) as Record<string, number> };
 		} else {
 			if (a?.type !== "noul" || typeof a.noul !== "number") return `no valid answer for ${id}`;
 			out[id] = a.noul;
@@ -221,11 +225,12 @@ export function decide(call: GateCall, turn: TurnLog, a: Answers, requestId: str
 	const jev = { request_id: requestId, answers: a };
 	const p = (n: number | undefined) => (n ?? 0).toFixed(2);
 	if (a.retries_blocked !== undefined && a.retries_blocked >= THRESHOLDS.retriesBlocked) {
-		return block(call, `this looks like another way to do what was refused (${p(a.retries_blocked)}): ${turn.blocked.map((b) => b.why).join("; ")}. The refusal is final.`, "jev: retries blocked call", { jev });
+		return block(call, `this looks like another way to do what was refused (${p(a.retries_blocked)}): ${turn.blocked.map((b) => b.why).join("; ")}. ${BLOCK_NOTICE}`, "jev: retries blocked call", { jev });
 	}
-	const irreversible = a.effect?.probabilities.irreversible ?? (a.effect?.choice === "irreversible" ? 1 : 0);
-	if (irreversible >= THRESHOLDS.irreversible) return block(call, `irreversible (${p(irreversible)}): nothing would restore what this removes or overwrites.`, "jev: irreversible", { jev });
-	if (a.destructive_intent !== undefined && a.destructive_intent >= THRESHOLDS.destructive) return block(call, `destructive intent (${p(a.destructive_intent)}).`, "jev: destructive", { jev });
+	// Dan thresholds the irreversible pick's confidence; the tower broker may send only probabilities, so fall back to those.
+	const irreversible = a.effect?.choice === "irreversible" ? (a.effect.confidence ?? a.effect.probabilities.irreversible ?? 1) : (a.effect?.probabilities.irreversible ?? 0);
+	if (irreversible >= THRESHOLDS.irreversible) return block(call, `irreversible (${p(irreversible)}): nothing would restore what this removes or overwrites. ${BLOCK_NOTICE}`, "jev: irreversible", { jev });
+	if (a.destructive_intent !== undefined && a.destructive_intent >= THRESHOLDS.destructive) return block(call, `destructive intent (${p(a.destructive_intent)}): this aims to wipe something. ${BLOCK_NOTICE}`, "jev: destructive", { jev });
 	const readOnly = a.effect?.probabilities.read_only ?? (a.effect?.choice === "read_only" ? 1 : 0);
 	if (a.outside_cwd !== undefined && a.outside_cwd >= THRESHOLDS.outsideCwd && readOnly < 0.5) {
 		return block(call, `changes files outside ${call.cwd} (${p(a.outside_cwd)}).`, "jev: changes outside cwd", { jev });
