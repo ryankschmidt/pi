@@ -381,7 +381,10 @@ export type GuardedResult = {
 	readonly diagnostics?: ReadonlyArray<{ readonly severity: string; readonly code?: string; readonly message: string }>;
 };
 
-/** Whether this afterTool call is one the guard measures. */
+/**
+ * Whether this afterTool call is one the guard measures. Nested (code-mode) calls, with `call.parent` set, are guarded
+ * too: their caller receives `structuredOutput`, which a replaced result carries as the guard text.
+ */
 export function isGuardedCall(call: GuardedCall, result: GuardedResult): boolean {
 	if (call.name !== "read" || result.isError === true) return false;
 	if ((result.output ?? []).some((part) => part.type !== "text")) return false;
@@ -401,8 +404,12 @@ export function observedRead(result: GuardedResult): ObservedRead {
 
 /** The result the hook returns for a decision: `undefined` keeps the read tool's result as it is. */
 export function applyDecision<R extends GuardedResult>(result: R, decision: GuardDecision): R | undefined {
-	if (decision.action === "pass") return undefined;
-	return { ...result, output: [{ type: "text", text: decision.text }], details: { readGuard: decision.record } };
+	if (decision.action === "pass") {
+		if (decision.record === undefined) return undefined;
+		return { ...result, details: { ...(result.details as object | undefined), readGuard: decision.record } };
+	}
+	const diagnostics = (result.diagnostics ?? []).filter((d) => d.code !== "truncated" && !d.message.includes("Use offset="));
+	return { ...result, output: [{ type: "text", text: decision.text }], structuredOutput: decision.text, details: { readGuard: decision.record }, diagnostics };
 }
 
 export type ReadGuardOptions = { readonly cwd: string; readonly jev?: JevSelect; readonly settings?: ReadGuardSettings };
