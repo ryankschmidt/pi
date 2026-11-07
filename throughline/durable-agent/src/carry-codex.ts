@@ -224,7 +224,7 @@ function toDrafts(items: readonly Item[], decisions: ReadonlyMap<number, UserDec
 		deferred = [];
 	};
 	items.forEach((item, index) => {
-		const { record, line } = item;
+		const { record } = item;
 		const payload = record.payload ?? {};
 		const timestamp = Date.parse(String(record.timestamp)) || 0;
 		if (record.type === "turn_context" && typeof payload.model === "string") model = payload.model;
