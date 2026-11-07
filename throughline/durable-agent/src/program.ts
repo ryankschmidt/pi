@@ -22,7 +22,7 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { carrySession } from "./carry.ts";
+import { carryDurable, carrySession } from "./carry.ts";
 import { lockStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import {
@@ -38,6 +38,7 @@ import {
 } from "./protocol.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolLink } from "./throughline-extensions.ts";
 import { attachTranscript, type TranscriptWriter } from "./transcript.ts";
+import { brokerJudge, type TurnJudge } from "./turn-check.ts";
 
 export const DURABLE_VERSION: string = (() => {
 	const entry = createRequire(import.meta.url).resolve("@earendil-works/pi-durable");
@@ -88,6 +89,11 @@ export type ProgramOptions = {
 	tools?: ToolLink;
 	/** A stock Pi session file to carry into the bound conversation before resuming (see carry.ts). */
 	carryFrom?: string;
+	/**
+	 * Another Durable store to fork from at entry `upto` (see carry.ts): the new thread starts with exactly the source's
+	 * history through that entry. `judge` answers the forked-turn check; the tower broker when absent.
+	 */
+	carryFromDurable?: { storeDir: string; upto: number; judge?: TurnJudge };
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
 	/** Called once the program has stopped, with its exit code. */
@@ -176,6 +182,15 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		if (options.carryFrom !== undefined) {
 			const summary = await carrySession(opened, conversation, options.carryFrom, options.storeDir, context);
 			log(`carried ${JSON.stringify(summary.carried)} from ${summary.path} (${summary.alreadyCarried} already carried)`);
+		}
+		if (options.carryFromDurable !== undefined) {
+			const from = options.carryFromDurable;
+			const summary = await carryDurable(opened, conversation, from.storeDir, from.upto, options.storeDir, from.judge ?? brokerJudge, context);
+			log(`forked ${JSON.stringify(summary.carried)} from ${summary.source} at ${summary.upto} (turn check: ${summary.turnCheck?.verdict ?? "already carried"})`);
+			// Success is reported only when code and JEV both found the forked turn equal to the source turn.
+			if (summary.turnCheck !== null && summary.turnCheck.verdict !== "match") {
+				throw new Error(`FORK_TURN_CHECK_FAILED: ${summary.turnCheck.verdict}: ${summary.turnCheck.reason ?? ""}`);
+			}
 		}
 		const approvals = options.approvals;
 		if (approvals) {
