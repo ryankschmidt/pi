@@ -156,6 +156,22 @@ test("one turn forked twice gives two independent stores; a restart carries noth
 	await source.harness.close(BACKGROUND_CONTEXT);
 });
 
+test("a carried fork restarts with the same flags after its source store is gone", async () => {
+	const { root, source, rootEntries } = await sourceStore();
+	const n = rootEntries[3]!;
+	const fork = await forkInto(root, n.id);
+	const count = (await allEntries(fork.dest.conversation)).length;
+	await fork.dest.harness.close(BACKGROUND_CONTEXT);
+	await source.harness.close(BACKGROUND_CONTEXT);
+	rmSync(root, { recursive: true, force: true });
+	const restarted = await open(fork.root);
+	const again = await carryDurable(restarted.harness, restarted.conversation, root, Number(n.id), fork.root, yes, BACKGROUND_CONTEXT);
+	assert.equal(again.alreadyCarried, true);
+	assert.deepEqual(again.carried, {});
+	assert.equal((await allEntries(restarted.conversation)).length, count);
+	await restarted.harness.close(BACKGROUND_CONTEXT);
+});
+
 test("a low or missing JEV answer is never reported as a matching fork", async () => {
 	const { root, source, rootEntries } = await sourceStore();
 	const n = rootEntries[2]!;
