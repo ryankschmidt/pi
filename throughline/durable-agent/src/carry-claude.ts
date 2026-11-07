@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
+import { compactionDraft, isCompactBoundary } from "./carry-claude-compaction.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -253,6 +254,7 @@ export function toDrafts(
 	const toolNames = new Map<string, string>();
 	let assistant: { id: string | undefined; record: ClaudeRecord; blocks: Block[] } | null = null;
 	let heldResults: EntryDraft[] = [];
+	let boundary: ClaudeRecord | null = null;
 	const flush = () => {
 		if (assistant !== null) drafts.push(assistantDraft(assistant.record, assistant.blocks));
 		drafts.push(...heldResults);
@@ -281,6 +283,11 @@ export function toDrafts(
 			return;
 		}
 		flush();
+		if (isCompactBoundary(record)) boundary = record;
+		if (record.type === "user" && record.isCompactSummary && !record.isSidechain) {
+			drafts.push(compactionDraft(record, key, boundary));
+			return;
+		}
 		drafts.push(...userOrRecordDrafts(record, key, decisions));
 	});
 	flush();
@@ -290,7 +297,6 @@ export function toDrafts(
 /** A user record or queued message as a `pi.user` entry and/or data-only records; anything else as one data-only record. */
 function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: ReadonlyMap<string, PersonDecision>): EntryDraft[] {
 	if (record.isSidechain) return [runtimeDraft(record, "sidechain")];
-	if (record.type === "user" && record.isCompactSummary) return [runtimeDraft(record, "compact-summary")];
 	if (record.type === "user" && record.isMeta) return [runtimeDraft(record, "meta")];
 	const blocks = personBlocks(record);
 	if (blocks === null) return [runtimeDraft(record, `record:${record.type ?? "unknown"}`)];
