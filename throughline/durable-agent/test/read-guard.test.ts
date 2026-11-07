@@ -76,3 +76,29 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 	const entries = outline(["# Top", "```", "# not a heading", "```", "export function run() {", "}", "class Store {"]);
 	assert.deepEqual(entries.map((e) => e.line), [1, 5, 7]);
 });
+
+// ==== A: range rule (H1 offset/limit escape, L2 line count, L4 executed arguments) ====
+// Agent A adds its tests directly below this line.
+
+// ==== B: result replacement (H2 truncation diagnostic, M3 structuredOutput and nested calls) ====
+// Agent B adds its tests directly below this line.
+
+// ==== C: path resolution (H3 '~', '@', unicode paths; unmeasurable paths fall back to the observed output) ====
+// Agent C adds its tests directly below this line.
+
+// ==== D: throw safety (M1 any hook error gives an outline, async capped read) ====
+// Agent D adds its tests directly below this line.
+
+// ==== E: binary files (M2) ====
+// Agent E adds its tests directly below this line.
+
+// ==== F: JEV abort and timeout (M4) ====
+// Agent F adds its tests directly below this line.
+
+// ==== G: reason lookup paging (L1) ====
+// Agent G adds its tests directly below this line.
+
+// ==== H: passage quoting for very large files (L3) ====
+// Agent H adds its tests directly below this line.
+
+// ==== end of sections ====

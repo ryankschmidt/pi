@@ -62,8 +62,28 @@ export type JevAnswers = {
 /** Asks JEV the two questions; rejects with a reason when the broker refuses or answers badly. */
 export type JevSelect = (state: Record<string, unknown>, criteria: Record<string, string>) => Promise<JevAnswers>;
 
+/** What the read tool actually returned: the fallback source when the file cannot be measured on this host. */
+export type ObservedRead = {
+	readonly text: string;
+	/** From the read tool's `details.truncation`, present when the read tool truncated its output. */
+	readonly totalLines?: number;
+	readonly totalBytes?: number;
+};
+
+/** One read as the guard decides it. */
+export type GuardInput = {
+	readonly path: string;
+	readonly absolute: string;
+	readonly offset?: unknown;
+	readonly limit?: unknown;
+	readonly reason?: string;
+	readonly observed?: ObservedRead;
+	readonly signal?: AbortSignal;
+};
+
+/** `pass` keeps the read tool's result; a `record` on a pass is still written to `details.readGuard` for audit. */
 export type GuardDecision =
-	| { readonly action: "pass"; readonly why: string }
+	| { readonly action: "pass"; readonly why: string; readonly record?: Record<string, unknown> }
 	| { readonly action: "replace"; readonly text: string; readonly record: Record<string, unknown> };
 
 const HEADING = /^(#{1,6})\s+(.+)$/;
@@ -106,6 +126,11 @@ export function windows(lines: readonly string[], entries: readonly OutlineEntry
 	});
 }
 
+/** The file's lines as the read tool numbers them. */
+export function splitLines(text: string): string[] {
+	return text.split(/\r?\n/);
+}
+
 function sha256(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
 }
@@ -129,28 +154,54 @@ function outlineText(path: string, lines: readonly string[], bytes: number, hash
  * The guard's decision for one read. `reason` is what the agent said it is reading the file for; without one, or
  * when JEV does not answer, the result is the outline alone.
  */
-export async function guardRead(
-	input: { readonly path: string; readonly absolute: string; readonly offset?: unknown; readonly limit?: unknown; readonly reason?: string },
-	jev: JevSelect | undefined,
-	settings: ReadGuardSettings = DEFAULT_SETTINGS,
-): Promise<GuardDecision> {
+export async function guardRead(input: GuardInput, jev: JevSelect | undefined, settings: ReadGuardSettings = DEFAULT_SETTINGS): Promise<GuardDecision> {
+	const ranged = rangeRule(input, settings);
+	if (ranged !== undefined) return ranged;
+	const measured = measureFile(input.absolute, settings);
+	if (measured.kind === "pass") return { action: "pass", why: measured.why };
+	const binary = binaryRule(input.path, measured.text, measured.size);
+	if (binary !== undefined) return binary;
+	return selectPassages(input, measured.text, measured.size, jev, settings);
+}
+
+/** Range rule: which `offset`/`limit` reads skip the guard. */
+export function rangeRule(input: GuardInput, _settings: ReadGuardSettings): GuardDecision | undefined {
 	if (input.offset !== undefined || input.limit !== undefined) return { action: "pass", why: "ranged read" };
+	return undefined;
+}
+
+/** A file measured on this host: small enough to pass, too big (with its text), or not measurable here. */
+export type Measured =
+	| { readonly kind: "pass"; readonly why: string }
+	| { readonly kind: "large"; readonly text: string; readonly size: number };
+
+/** Measures the file on this host. */
+export function measureFile(absolute: string, settings: ReadGuardSettings): Measured {
 	let size: number;
 	try {
-		const stat = statSync(input.absolute);
-		if (!stat.isFile()) return { action: "pass", why: "not a file" };
+		const stat = statSync(absolute);
+		if (!stat.isFile()) return { kind: "pass", why: "not a file" };
 		size = stat.size;
 	} catch {
-		return { action: "pass", why: "not measurable" };
+		return { kind: "pass", why: "not measurable" };
 	}
 	if (size <= settings.maxBytes) {
 		// Count lines only for files small in bytes; a big file is guarded on bytes alone.
-		const text = readFileSync(input.absolute, "utf8");
-		if (text.split(/\r?\n/).length <= settings.maxLines) return { action: "pass", why: "small file" };
+		const text = readFileSync(absolute, "utf8");
+		if (splitLines(text).length <= settings.maxLines) return { kind: "pass", why: "small file" };
 	}
-	const text = readFileSync(input.absolute, "utf8");
+	return { kind: "large", text: readFileSync(absolute, "utf8"), size };
+}
+
+/** Binary rule: what the guard does with a large file that is not text. */
+export function binaryRule(_path: string, text: string, _size: number): GuardDecision | undefined {
 	if (text.includes("\u0000")) return { action: "pass", why: "binary file" };
-	const lines = text.split(/\r?\n/);
+	return undefined;
+}
+
+/** Outline plus the passages JEV picks for the stated reason. */
+async function selectPassages(input: GuardInput, text: string, size: number, jev: JevSelect | undefined, settings: ReadGuardSettings): Promise<GuardDecision> {
+	const lines = splitLines(text);
 	const hash = sha256(text);
 	const entries = outline(lines);
 	const head = outlineText(input.path, lines, size, hash, entries, settings);
@@ -186,6 +237,16 @@ export async function guardRead(
 		.filter(({ w, p }) => w.id === answers.where.choice || p >= PASSAGE_PROBABILITY_FLOOR)
 		.sort((a, b) => b.p - a.p || a.w.start - b.w.start)
 		.slice(0, settings.topK);
+	const parts = quotePassages(lines, ranked, settings);
+	return {
+		action: "replace",
+		text: `${head}\n\nPassages JEV picked for: "${reason}" (answer-exists ${answers.exists.toFixed(2)}; advisory, not exhaustive):\n\n${parts.join("\n\n")}`,
+		record: { ...record, verdict: "outline-and-passages", passages: ranked.map(({ w, p }) => ({ start: w.start, end: w.end, probability: p })), jev: jevRecord },
+	};
+}
+
+/** Quotes picked windows up to `quoteLines` lines in all; the rest are named by range. */
+export function quotePassages(lines: readonly string[], ranked: ReadonlyArray<{ readonly w: Window; readonly p: number }>, settings: ReadGuardSettings): string[] {
 	const parts: string[] = [];
 	let quoted = 0;
 	for (const { w, p } of ranked) {
@@ -196,22 +257,38 @@ export async function guardRead(
 			parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}):\n${body}`);
 		} else parts.push(`Lines ${w.start}-${w.end} (JEV ${p.toFixed(2)}): read offset=${w.start} limit=${span}`);
 	}
-	return {
-		action: "replace",
-		text: `${head}\n\nPassages JEV picked for: "${reason}" (answer-exists ${answers.exists.toFixed(2)}; advisory, not exhaustive):\n\n${parts.join("\n\n")}`,
-		record: { ...record, verdict: "outline-and-passages", passages: ranked.map(({ w, p }) => ({ start: w.start, end: w.end, probability: p })), jev: jevRecord },
-	};
+	return parts;
 }
 
-type Post = (url: string, body: string) => Promise<{ status: number; text: string }>;
+export type Post = (url: string, body: string) => Promise<{ status: number; text: string }>;
 
 const defaultPost: Post = async (url, body) => {
 	const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(60_000) });
 	return { status: response.status, text: await response.text() };
 };
 
+/** Answers keyed by question id, as the broker returns them. */
+export type BrokerAnswers = Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
+
+/** One broker `jev.evaluate` call with any question set; rejects when the broker refuses or returns no answers. Shared by the read guard and the tool gate. */
+export function brokerEvaluate(post: Post = defaultPost, url = JEV_BROKER_URL) {
+	return async (requestId: string, state: Record<string, unknown>, questions: Record<string, unknown>): Promise<BrokerAnswers> => {
+		const response = await post(url, JSON.stringify({ schema: "admin-capability-broker.request.v1", request_id: requestId, operation: "jev.evaluate", state, questions }));
+		let parsed: { status?: unknown; state?: unknown; reason?: unknown; result?: { answers?: BrokerAnswers } };
+		try {
+			parsed = JSON.parse(response.text);
+		} catch {
+			throw new Error(`broker answered status ${response.status} with a body that is not JSON`);
+		}
+		if (parsed.status !== "OK") throw new Error(`broker refused (${String(parsed.state ?? "no state")}): ${String(parsed.reason ?? "no reason given")}`);
+		if (parsed.result?.answers === undefined) throw new Error("broker answered OK with no answers");
+		return parsed.result.answers;
+	};
+}
+
 /** The broker envelope the ask-jev mod sends (`admin-capability-broker.request.v1`, `jev.evaluate`). */
 export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSelect {
+	const evaluate = brokerEvaluate(post, url);
 	let serial = 0;
 	return async (state, criteria) => {
 		const requestId = `read-guard-${Date.now()}-${++serial}`;
@@ -223,16 +300,9 @@ export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSe
 				criteria: { true: "At least one window states or directly implies relevant information.", false: "No window addresses the query." },
 			},
 		};
-		const response = await post(url, JSON.stringify({ schema: "admin-capability-broker.request.v1", request_id: requestId, operation: "jev.evaluate", state, questions }));
-		let parsed: { status?: unknown; state?: unknown; reason?: unknown; result?: { answers?: Record<string, Record<string, unknown>> } };
-		try {
-			parsed = JSON.parse(response.text);
-		} catch {
-			throw new Error(`broker answered status ${response.status} with a body that is not JSON`);
-		}
-		if (parsed.status !== "OK") throw new Error(`broker refused (${String(parsed.state ?? "no state")}): ${String(parsed.reason ?? "no reason given")}`);
-		const where = parsed.result?.answers?.where;
-		const exists = parsed.result?.answers?.exists;
+		const answers = await evaluate(requestId, state, questions);
+		const where = answers.where;
+		const exists = answers.exists;
 		if (where?.type !== "choice" || typeof where.choice !== "string" || exists?.type !== "noul" || typeof exists.noul !== "number") {
 			throw new Error("broker answered OK without a valid where/exists answer");
 		}
@@ -241,7 +311,7 @@ export function brokerJev(post: Post = defaultPost, url = JEV_BROKER_URL): JevSe
 }
 
 /** The text of the assistant message that made this call: the agent's stated reason for the read. */
-function statedReason(model: readonly unknown[] | undefined, callId: string): string | undefined {
+export function statedReason(model: readonly unknown[] | undefined, callId: string): string | undefined {
 	for (const message of model ?? []) {
 		const m = message as { role?: unknown; content?: unknown };
 		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
@@ -257,6 +327,66 @@ function statedReason(model: readonly unknown[] | undefined, callId: string): st
 	return undefined;
 }
 
+/** The entries page reader the reason lookup needs (a subset of the hook's `api`). */
+export type EntryPages = {
+	entries(query: { readonly order: "descending" }, limit: number, cursor: string | undefined, context: never): Promise<{ readonly items: ReadonlyArray<{ readonly model?: readonly unknown[] }>; readonly cursor?: string }>;
+};
+
+/** Finds the agent's stated reason for call `callId` in the newest entries. */
+export async function findReason(api: unknown, callId: string, context: unknown): Promise<string | undefined> {
+	try {
+		const page = await (api as EntryPages).entries({ order: "descending" }, 8, undefined, context as never);
+		for (const entry of page.items) {
+			const reason = statedReason(entry.model, callId);
+			if (reason !== undefined) return reason;
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+/** The path the guard measures on this host for a read argument. */
+export function localPath(path: string, cwd: string): string {
+	return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
+/** A tool call as the guard reads it. */
+export type GuardedCall = { readonly name: string; readonly id: string; readonly arguments?: unknown; readonly parent?: unknown };
+
+/** A tool result as the guard reads and rewrites it. */
+export type GuardedResult = {
+	readonly output?: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
+	readonly structuredOutput?: unknown;
+	readonly isError?: boolean;
+	readonly details?: unknown;
+	readonly diagnostics?: ReadonlyArray<{ readonly severity: string; readonly code?: string; readonly message: string }>;
+};
+
+/** Whether this afterTool call is one the guard measures. */
+export function isGuardedCall(call: GuardedCall, result: GuardedResult): boolean {
+	if (call.name !== "read" || result.isError === true) return false;
+	if ((result.output ?? []).some((part) => part.type !== "text")) return false;
+	return typeof (call.arguments as { path?: unknown } | undefined)?.path === "string";
+}
+
+/** What the read tool returned, for fallbacks. */
+export function observedRead(result: GuardedResult): ObservedRead {
+	const text = (result.output ?? []).map((part) => part.text ?? "").join("");
+	const truncation = (result.details as { truncation?: { totalLines?: unknown; totalBytes?: unknown } } | undefined)?.truncation;
+	return {
+		text,
+		...(typeof truncation?.totalLines === "number" ? { totalLines: truncation.totalLines } : {}),
+		...(typeof truncation?.totalBytes === "number" ? { totalBytes: truncation.totalBytes } : {}),
+	};
+}
+
+/** The result the hook returns for a decision: `undefined` keeps the read tool's result as it is. */
+export function applyDecision<R extends GuardedResult>(result: R, decision: GuardDecision): R | undefined {
+	if (decision.action === "pass") return undefined;
+	return { ...result, output: [{ type: "text", text: decision.text }], details: { readGuard: decision.record } };
+}
+
 export type ReadGuardOptions = { readonly cwd: string; readonly jev?: JevSelect; readonly settings?: ReadGuardSettings };
 
 /** The Durable extension: an afterTool hook on `read`. */
@@ -267,26 +397,12 @@ export function createReadGuardExtension(options: ReadGuardOptions): Extension {
 		hooks: [
 			hook(ToolTask, {
 				afterTool: async (call, result, api, context) => {
-					if (call.name !== "read" || result.isError === true) return undefined;
-					const output = result.output ?? [];
-					if (output.some((part) => part.type !== "text")) return undefined;
-					const args = (call.arguments ?? {}) as { path?: unknown; offset?: unknown; limit?: unknown };
-					if (typeof args.path !== "string") return undefined;
-					if (args.offset !== undefined || args.limit !== undefined) return undefined;
-					let reason: string | undefined;
-					try {
-						const page = await api.entries({ order: "descending" }, 8, undefined, context);
-						for (const entry of page.items) {
-							reason = statedReason(entry.model, call.id);
-							if (reason !== undefined) break;
-						}
-					} catch {
-						reason = undefined;
-					}
-					const absolute = isAbsolute(args.path) ? args.path : resolve(options.cwd, args.path);
-					const decision = await guardRead({ path: args.path, absolute, reason }, options.jev, settings);
-					if (decision.action === "pass") return undefined;
-					return { ...result, output: [{ type: "text", text: decision.text }], details: { readGuard: decision.record } as never };
+					if (!isGuardedCall(call, result)) return undefined;
+					const args = call.arguments as { path: string; offset?: unknown; limit?: unknown };
+					const reason = await findReason(api, call.id, context);
+					const input: GuardInput = { path: args.path, absolute: localPath(args.path, options.cwd), offset: args.offset, limit: args.limit, reason, observed: observedRead(result) };
+					const decision = await guardRead(input, options.jev, settings);
+					return applyDecision(result, decision) as typeof result | undefined;
 				},
 			}),
 		],
