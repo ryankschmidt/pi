@@ -44,7 +44,8 @@ export type CodexCarrySummary = CarrySummary & {
 	/** A final line with no newline is a line Codex is still writing; it is left for the next carry. */
 	tornLastLine: boolean;
 	decisions: UserDecision[];
-	jev: { threshold: number; question: string; requestIds: string[] };
+	/** `unanswered`: messages JEV gave no answer for (broker down or not delivered); they stay unmarked in context. */
+	jev: { threshold: number; question: string; requestIds: string[]; unanswered: number };
 };
 
 /** JEV's answer at or above this labels a user-role message as typed; the same threshold the Claude carry uses. */
@@ -84,7 +85,7 @@ export async function carryCodexSession(
 	if (state0.path === path && state0.lastSourceId !== null) start = Number(state0.lastSourceId) + 1;
 	const pending = records.slice(start);
 	const items = expand(pending, start);
-	const { decisions, requestIds } = await decideUsers(items, start, classify);
+	const { decisions, requestIds } = await decideUsers(items, start, seat, classify);
 	const drafts = toDrafts(items, decisions, seat.agentPath);
 	const carried: Record<string, number> = {};
 	const sourceLines: Record<string, number> = {};
@@ -111,7 +112,7 @@ export async function carryCodexSession(
 		compactions: items.flatMap((item) => (item.compaction !== undefined ? [{ line: item.line, replacementItems: item.compaction }] : [])),
 		tornLastLine,
 		decisions: [...decisions.values()],
-		jev: { threshold: TYPED_THRESHOLD, question: TYPED_QUESTION, requestIds },
+		jev: { threshold: TYPED_THRESHOLD, question: TYPED_QUESTION, requestIds, unanswered: [...decisions.values()].filter((d) => d.by === "jev-unavailable").length },
 	};
 	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify(summary, null, 2)}\n`);
 	return summary;
@@ -157,11 +158,14 @@ const RUNTIME_PREFIXES = ["<turn_aborted>", "<subagent_notification>", "<skill>"
 async function decideUsers(
 	items: readonly Item[],
 	start: number,
+	seat: CodexCarrySummary["seat"],
 	classify: TypedClassifier,
 ): Promise<{ decisions: Map<number, UserDecision>; requestIds: string[] }> {
 	const decisions = new Map<number, UserDecision>();
 	const ask: { index: number; line: number; text: string }[] = [];
-	let opening = start === 0;
+	// A subagent's task arrives as an agent_message (always in context); its first user-role text is forked parent
+	// history, not its task. Only a top-level seat's fresh carry has an opening user message.
+	let opening = start === 0 && seat.agentPath === "/root";
 	items.forEach(({ record, line }, index) => {
 		const payload = record.payload;
 		if (record.type !== "response_item" || payload?.type !== "message") return;

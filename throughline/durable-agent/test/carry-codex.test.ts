@@ -135,6 +135,14 @@ test("a subagent rollout keeps agent messages in context, replays reasoning on t
 	const first = await open(root);
 	const summary = await carryCodexSession(first.harness, first.conversation, session, root, fakeJev, BACKGROUND_CONTEXT);
 	assert.deepEqual(summary.seat, { agentPath: "/root/worker", forkedFrom: "t-parent" });
+	// M4: a subagent's task is its NEW_TASK agent message, so no user-role text is labelled as its opening task.
+	assert.deepEqual(
+		summary.decisions.map((d) => [d.line, d.verdict, d.by]),
+		[
+			[3, "injected", "runtime-prefix"],
+			[4, "typed", "jev"],
+		],
+	);
 	const view = await first.conversation.context(BACKGROUND_CONTEXT);
 	// H1: the parent's order reaches the model as a marked user message; the seat's own report as its assistant text.
 	assert.deepEqual(
@@ -184,4 +192,24 @@ test("a subagent rollout keeps agent messages in context, replays reasoning on t
 	assert.match(texts[2]!, /continue please/);
 	assert.doesNotMatch(texts.join(""), /NEW_TASK|environment_context/);
 	await second.harness.close(BACKGROUND_CONTEXT);
+});
+
+test("with no JEV answer the text stays an unmarked user message and the summary counts it", async () => {
+	const root = mkdtempSync(join(tmpdir(), "carry-codex-nojev-"));
+	roots.push(root);
+	const session = join(root, "rollout.jsonl");
+	copyFileSync(fixture, session);
+	const { harness, conversation } = await open(root);
+	const brokerDown: TypedClassifier = async (texts) => ({ probabilities: texts.map(() => null), requestIds: ["down-1"] });
+	const summary = await carryCodexSession(harness, conversation, session, root, brokerDown, BACKGROUND_CONTEXT);
+	assert.equal(summary.jev.unanswered, 1);
+	assert.deepEqual(
+		summary.decisions.filter((d) => d.line === 13).map((d) => [d.verdict, d.by, d.probability]),
+		[["typed", "jev-unavailable", null]],
+	);
+	const view = await conversation.context(BACKGROUND_CONTEXT);
+	const relay = JSON.stringify(view.messages.at(-1)!.content);
+	assert.match(relay, /seatmail from worker-7/);
+	assert.doesNotMatch(relay, /\[carried:/);
+	await harness.close(BACKGROUND_CONTEXT);
 });
