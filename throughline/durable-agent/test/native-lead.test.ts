@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { CompactionTask, GenerationTask } from "@earendil-works/pi-durable";
+import { leadBoundary } from "../src/native/lead-boundary.ts";
 
 test("the native lead decision uses the shared threshold and survives a Durable reopen", async () => {
 	const file = new URL("../src/native/lead-boundary.ts", import.meta.url);
@@ -34,4 +35,28 @@ test("the native lead decision uses the shared threshold and survives a Durable 
 	assert.ok((await again.onYield({}, api, ctx))?.continue, "a new context may fire its own lead boundary");
 	assert.deepEqual(await compact.beforeCompact({ reason: "threshold" }), { decline: true });
 	assert.equal(await compact.beforeCompact({ reason: "manual" }), undefined);
+});
+
+
+test("lead threshold decisions do not depend on state lost when the adapter restarts", async () => {
+	let threshold = 100;
+	const policy = {
+		LEAD_BOUNDARY_MARKER: "test-marker",
+		cancelLeadCompaction: () => false,
+		readLeadConfig: () => ({ thresholdTokens: threshold }),
+		leadBoundaryDecision: (input: { usage: { tokens: number } | undefined; config: { thresholdTokens?: number } }) =>
+			input.usage && input.usage.tokens >= (input.config.thresholdTokens ?? 100) ? { instruction: "handoff" } : undefined,
+	};
+	const opts = { agentId: "durable-1", cwd: "/tmp", transcript: "/tmp/history.txt", windowSize: () => 200000 };
+	const memos = new Map<string, unknown>();
+	const api = { conversationId: 1, entries: async () => ({ items: [] }), memo: async (key: string, ...args: unknown[]) => { if (args.length === 1) return memos.get(key); if (!memos.has(key)) memos.set(key, args[0]); return memos.get(key); } };
+	const ctx = { abortSignal: new AbortController().signal };
+	// Hook definitions retain typed handlers at runtime; this narrows their heterogeneous registry for this test.
+	type TestHooks = { afterResponse: (message: unknown, api: unknown, context: unknown) => Promise<void>; onYield: (answer: unknown, api: unknown, context: unknown) => Promise<unknown> };
+	const hooks = () => leadBoundary(policy, opts).hooks!.find((h) => h.task === GenerationTask.definition.name)!.handlers as unknown as TestHooks;
+	const running = hooks();
+	await running.afterResponse({ provider: "test", model: "test", usage: { input: 4 } }, api, ctx);
+	threshold = 1;
+	const reopened = hooks();
+	assert.deepEqual(await running.onYield({}, api, ctx), await reopened.onYield({}, api, ctx), "restart must not change the lead decision");
 });

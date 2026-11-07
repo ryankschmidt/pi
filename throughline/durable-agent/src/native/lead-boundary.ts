@@ -32,12 +32,11 @@ async function hasLeadNotice(api: HookApi, context: Context, marker: string): Pr
 }
 
 export function leadBoundary(policy: LeadPolicy, options: Options) {
-	const latestUsage = new Map<string, Usage>();
 	const marker = `[${policy.LEAD_BOUNDARY_MARKER}]\n`;
 	const key = "native-lead-boundary.threshold";
 	const decisionFor = async (api: HookApi, context: Context) => {
 		const recorded = await api.memo<Measured & JsonValue>(key, context);
-		const usage = recorded ?? latestUsage.get(String(api.conversationId));
+		const usage = recorded;
 		const decision = policy.leadBoundaryDecision({ outcome: "completed", usage, session: options.agentId, transcript: options.transcript, cwd: options.cwd, alreadyFired: await hasLeadNotice(api, context, marker), config: options.config?.() ?? policy.readLeadConfig(), durable: true });
 		return { decision, timestamp: recorded?.timestamp ?? 0 };
 	};
@@ -49,7 +48,6 @@ export function leadBoundary(policy: LeadPolicy, options: Options) {
 				if (!contextWindow) return;
 				const usage = message.usage;
 				const measured = { contextWindow, tokens: (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) };
-				latestUsage.set(String(api.conversationId), measured);
 				const crossed = policy.leadBoundaryDecision({ outcome: "completed", usage: measured, session: options.agentId, transcript: options.transcript, cwd: options.cwd, alreadyFired: false, config: options.config?.() ?? policy.readLeadConfig(), durable: true });
 				if (crossed) await api.memo(key, { ...measured, timestamp: message.timestamp ?? 0 } as Measured & JsonValue, context);
 			},
