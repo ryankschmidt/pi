@@ -1,0 +1,14 @@
+{"timestamp":"2026-11-04T09:32:56.105Z","ordinal":0,"type":"session_meta","payload":{"id":"t-1","cwd":"/tmp","originator":"codex"}}
+{"timestamp":"2026-11-04T09:32:58.552Z","ordinal":1,"type":"response_item","payload":{"type":"message","id":"m-1","role":"developer","content":[{"type":"input_text","text":"RUNTIME ENVELOPE — developer context"}]}}
+{"timestamp":"2026-11-04T09:32:58.552Z","ordinal":2,"type":"response_item","payload":{"type":"message","id":"m-2","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>"}]}}
+{"timestamp":"2026-11-04T09:32:58.554Z","ordinal":3,"type":"turn_context","payload":{"turn_id":"u-1","cwd":"/tmp","model":"gpt-6-luna"}}
+{"timestamp":"2026-11-04T09:32:58.600Z","ordinal":4,"type":"response_item","payload":{"type":"message","id":"m-3","role":"user","content":[{"type":"input_text","text":"look at this screenshot and list the files"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}}
+{"timestamp":"2026-11-04T09:32:58.700Z","ordinal":5,"type":"event_msg","payload":{"type":"task_started","turn_id":"u-1"}}
+{"timestamp":"2026-11-04T09:33:00.000Z","ordinal":6,"type":"response_item","payload":{"type":"reasoning","id":"rs-1","summary":[{"type":"summary_text","text":"listing files"}],"encrypted_content":"gAAAA"}}
+{"timestamp":"2026-11-04T09:33:00.100Z","ordinal":7,"type":"response_item","payload":{"type":"function_call","id":"fc-1","name":"shell","arguments":"{\"command\":[\"ls\"]}","call_id":"call-1"}}
+{"timestamp":"2026-11-04T09:33:00.200Z","ordinal":8,"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"a.txt\nb.txt"}}
+{"timestamp":"2026-11-04T09:33:00.300Z","ordinal":9,"type":"response_item","payload":{"type":"custom_tool_call","id":"ctc-1","name":"exec","input":"text('shot')","call_id":"call-2"}}
+{"timestamp":"2026-11-04T09:33:00.400Z","ordinal":10,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-2","output":[{"type":"input_text","text":"Script completed"},{"type":"input_image","image_url":"data:image/jpeg;base64,/9j/4AAQ"}]}}
+{"timestamp":"2026-11-04T09:33:01.000Z","ordinal":11,"type":"response_item","payload":{"type":"message","id":"m-4","role":"assistant","content":[{"type":"output_text","text":"a.txt and b.txt"}]}}
+{"timestamp":"2026-11-04T09:33:01.100Z","ordinal":12,"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"timestamp":"2026-11-04T09:34:00.000Z","ordinal":13,"type":"response_item","payload":{"type":"message","id":"m-5","role":"user","content":[{"type":"input_text","text":"[seatmail from worker-7] build finished, results at /tmp/out.json"}]}}
