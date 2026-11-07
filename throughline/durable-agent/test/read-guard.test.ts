@@ -80,6 +80,45 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 // ==== A: range rule (H1 offset/limit escape, L2 line count, L4 executed arguments) ====
 // Agent A adds its tests directly below this line.
 
+test("A: an offset-only read of a big file is guarded", async () => {
+	const decision = await guardRead({ path: "big.md", absolute: big, offset: 1 }, undefined);
+	assert.equal(decision.action, "replace");
+});
+
+test("A: a limit above maxLines (or a negative limit) is guarded", async () => {
+	assert.equal((await guardRead({ path: "big.md", absolute: big, limit: 100000 }, undefined)).action, "replace");
+	assert.equal((await guardRead({ path: "big.md", absolute: big, limit: -1 }, undefined)).action, "replace");
+});
+
+test("A: a limit of maxLines passes as a bounded range", async () => {
+	const decision = await guardRead({ path: "big.md", absolute: big, offset: 50, limit: 400 }, undefined);
+	assert.deepEqual(decision, { action: "pass", why: "bounded range" });
+});
+
+test("A: offset=1 limit>=lines is the explicit full read and is recorded", async () => {
+	const decision = await guardRead({ path: "big.md", absolute: big, offset: 1, limit: bigLines.length + 5 }, undefined);
+	assert.equal(decision.action, "pass");
+	if (decision.action !== "pass") return;
+	assert.equal(decision.why, "explicit full read");
+	assert.deepEqual(decision.record, { path: "big.md", verdict: "explicit-full-read", offset: 1, limit: bigLines.length + 5 });
+	const short = await guardRead({ path: "big.md", absolute: big, offset: 1, limit: bigLines.length - 1 }, undefined);
+	assert.equal(short.action, "replace");
+});
+
+test("A: a 3000-line file ending in a newline is 3000 lines, as read counts it", async () => {
+	const file = join(dir, "three-thousand.txt");
+	writeFileSync(file, Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+	const decision = await guardRead({ path: "three-thousand.txt", absolute: file }, undefined);
+	assert.equal(decision.action === "replace" && decision.record.lines, 3000);
+	assert.equal((await guardRead({ path: "three-thousand.txt", absolute: file, offset: 1, limit: 3000 }, undefined)).action, "pass");
+	assert.equal((await guardRead({ path: "three-thousand.txt", absolute: file, offset: 1, limit: 3000, observed: { text: "x", totalLines: 3000 } }, undefined)).action, "pass");
+});
+
+test("A: an observed small output passes whatever the arguments were", async () => {
+	const decision = await guardRead({ path: "big.md", absolute: big, observed: { text: "# Guide\n\n## Section 1\n" } }, undefined);
+	assert.deepEqual(decision, { action: "pass", why: "small output" });
+});
+
 // ==== B: result replacement (H2 truncation diagnostic, M3 structuredOutput and nested calls) ====
 // Agent B adds its tests directly below this line.
 import { applyDecision, isGuardedCall } from "../src/read-guard.ts";
