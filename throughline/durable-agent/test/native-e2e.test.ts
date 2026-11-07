@@ -34,3 +34,20 @@ test("native image and boundary extensions run in Durable and the hold survives 
 		assert.match(projection, /boundary-gate hold/);
 	} finally { stub.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("the native lead notice reaches the model after a tool round and is recorded once", async () => {
+	const file = new URL("./fixtures/native-lead-e2e.ts", import.meta.url);
+	assert.ok(existsSync(file), "the native lead test program must exist");
+	const dir = await mkdtemp(join(tmpdir(), "pi-native-lead-"));
+	const store = join(dir, "store");
+	try {
+		const program = startProgram(process.execPath, [fileURLToPath(file), store, dir]); await program.hello;
+		const { submissionId } = await program.call("submit", { content: "do one step", requestId: "lead" }) as { submissionId: number };
+		assert.equal((await program.call("wait", { submissionId }) as {status: string}).status, "done");
+		await program.call("drain"); await program.exited;
+		assert.equal(await readFile(join(dir, "model-saw-lead.txt"), "utf8"), "yes");
+		const projection = await readFile(join(store, "transcript.jsonl"), "utf8");
+		assert.equal((projection.match(/ryan-pi-lead-handoff-requested\.v1/g) ?? []).length, 1);
+		assert.match(projection, /final response/);
+	} finally { await rm(dir, { recursive: true, force: true }); }
+});

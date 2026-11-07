@@ -11,13 +11,17 @@ test("the native lead decision uses the shared threshold and survives a Durable 
 	const shared = await import(sharedPath);
 	const opts = { agentId: "durable-1", cwd: "/tmp", transcript: "/tmp/history.txt", windowSize: () => 200000, config: () => ({ thresholdTokens: 1 }) };
 	const entries: unknown[] = [];
-	const api = { conversationId: 1, entries: async () => ({ items: [...entries].reverse() }) };
+	const saved = new Map<string, unknown>();
+	const api = { conversationId: 1, entries: async () => ({ items: [...entries].reverse() }), memo: async (key: string, ...args: unknown[]) => { if (args.length === 1) return saved.get(key); if (!saved.has(key)) saved.set(key, args[0]); return saved.get(key); } };
 	const ctx = { abortSignal: new AbortController().signal };
 	const response = { provider: "test", model: "test", usage: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0 } };
 	const ext = leadBoundary(shared, opts);
 	const gen = ext.hooks.find((h: {task: string}) => h.task === GenerationTask.definition.name).handlers;
 	const compact = ext.hooks.find((h: {task: string}) => h.task === CompactionTask.definition.name).handlers;
 	await gen.afterResponse(response, api, ctx);
+	assert.equal(typeof gen.beforeRequest, "function", "the lead notice must reach the next request after a tool round");
+	const nextRequest = await gen.beforeRequest({ messages: [{ role: "user", content: "continue current work", timestamp: 1 }] }, api, ctx);
+	assert.match(nextRequest.messages.at(-1).content, /Pi lead handoff boundary/);
 	const result = await gen.onYield({}, api, ctx);
 	assert.match(result.continue, /Pi lead handoff boundary/);
 	assert.match(result.continue, /not a stock Pi session file/);
