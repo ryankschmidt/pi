@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
+import { completeEnd } from "./carry-claude-exchange.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -115,21 +116,22 @@ export async function carryClaudeSession(
 		start = startOf(await tx.doc(CarriedDoc));
 	}, context);
 	summary.alreadyCarried = start;
-	const slice = records.slice(start);
+	const end = completeEnd(records, start);
+	const slice = records.slice(start, end);
 	const decisions = await decidePersons(slice, keys.slice(start), classify);
 	summary.decisions = [...decisions.values()];
 	await harness.commit(async (tx) => {
 		const state = await tx.doc(CarriedDoc);
 		// Another carry of the same session moved the cursor while JEV was answering; appending now would duplicate entries.
 		if (startOf(state) !== start) throw new Error(`carry-claude: ${path} was carried concurrently; rerun the carry`);
-		for (const draft of toDrafts(slice, keys.slice(start), decisions)) {
+		for (const draft of toDrafts(slice, keys.slice(start), decisions, records.slice(0, start))) {
 			await tx.appendEntry(conversation.id, draft);
 			summary.carried[draft.kind] = (summary.carried[draft.kind] ?? 0) + 1;
 			const reason = (draft.data as { reason?: string } | undefined)?.reason;
 			if (reason !== undefined) summary.runtimeReasons[reason] = (summary.runtimeReasons[reason] ?? 0) + 1;
 			summary.images += countImages(draft);
 		}
-		if (keys.length > 0) state.lastSourceId = keys[keys.length - 1]!;
+		if (end > start) state.lastSourceId = keys[end - 1]!;
 		state.path = path;
 	}, context);
 	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify({ ...summary, decisions: undefined }, null, 2)}\n`);
@@ -248,9 +250,15 @@ export function toDrafts(
 	records: readonly ClaudeRecord[],
 	keys: readonly string[],
 	decisions: ReadonlyMap<string, PersonDecision>,
+	prior: readonly ClaudeRecord[] = [],
 ): EntryDraft[] {
 	const drafts: EntryDraft[] = [];
 	const toolNames = new Map<string, string>();
+	// A tool_result in this slice may answer a tool_use carried by an earlier pass.
+	for (const record of prior) {
+		const content = record.message?.content;
+		if (record.type === "assistant" && Array.isArray(content)) for (const block of content as Block[]) if (block.type === "tool_use") toolNames.set(String(block.id), String(block.name));
+	}
 	let assistant: { id: string | undefined; record: ClaudeRecord; last: ClaudeRecord; blocks: Block[] } | null = null;
 	let heldResults: EntryDraft[] = [];
 	const flush = () => {
