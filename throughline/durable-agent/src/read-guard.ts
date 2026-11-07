@@ -18,7 +18,8 @@
 //              which records the request id, answers and verdict for anyone auditing what the agent was shown.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,8 +160,9 @@ function outlineText(path: string, lines: readonly string[], bytes: number, hash
 export async function guardRead(input: GuardInput, jev: JevSelect | undefined, settings: ReadGuardSettings = DEFAULT_SETTINGS): Promise<GuardDecision> {
 	const ranged = rangeRule(input, settings);
 	if (ranged !== undefined) return ranged;
-	const measured = measureFile(input.absolute, settings);
+	const measured = await measureFile(input.absolute, settings);
 	if (measured.kind === "pass") return measured.why === "not measurable" && input.observed !== undefined && (splitLines(input.observed.text).length > settings.maxLines || Buffer.byteLength(input.observed.text) > settings.maxBytes) ? observedOutline(input, "path not resolvable on this host", settings) : { action: "pass", why: measured.why };
+	if (measured.kind === "too-large") return binaryRule(input.path, measured.head, measured.size) ?? observedOutline(input, `file is ${measured.size} bytes, above ${settings.jevMaxBytes}; outline from the read tool's output`, settings, measured.size);
 	const binary = binaryRule(input.path, measured.text, measured.size);
 	if (binary !== undefined) return binary;
 	return selectPassages(input, measured.text, measured.size, jev, settings);
@@ -175,24 +177,32 @@ export function rangeRule(input: GuardInput, _settings: ReadGuardSettings): Guar
 /** A file measured on this host: small enough to pass, too big (with its text), or not measurable here. */
 export type Measured =
 	| { readonly kind: "pass"; readonly why: string }
-	| { readonly kind: "large"; readonly text: string; readonly size: number };
+	| { readonly kind: "large"; readonly text: string; readonly size: number }
+	| { readonly kind: "too-large"; readonly head: string; readonly size: number };
 
 /** Measures the file on this host. */
-export function measureFile(absolute: string, settings: ReadGuardSettings): Measured {
+export async function measureFile(absolute: string, settings: ReadGuardSettings): Promise<Measured> {
 	let size: number;
 	try {
-		const stat = statSync(absolute);
-		if (!stat.isFile()) return { kind: "pass", why: "not a file" };
-		size = stat.size;
+		const info = await stat(absolute);
+		if (!info.isFile()) return { kind: "pass", why: "not a file" };
+		size = info.size;
 	} catch {
 		return { kind: "pass", why: "not measurable" };
 	}
-	if (size <= settings.maxBytes) {
-		// Count lines only for files small in bytes; a big file is guarded on bytes alone.
-		const text = readFileSync(absolute, "utf8");
-		if (splitLines(text).length <= settings.maxLines) return { kind: "pass", why: "small file" };
+	if (size > settings.jevMaxBytes) {
+		const handle = await open(absolute, "r");
+		try {
+			const { buffer, bytesRead } = await handle.read(Buffer.alloc(8192), 0, 8192, 0);
+			return { kind: "too-large", head: buffer.subarray(0, bytesRead).toString("utf8"), size };
+		} finally {
+			await handle.close();
+		}
 	}
-	return { kind: "large", text: readFileSync(absolute, "utf8"), size };
+	const text = await readFile(absolute, "utf8");
+	// Count lines only for files small in bytes; a big file is guarded on bytes alone.
+	if (size <= settings.maxBytes && splitLines(text).length <= settings.maxLines) return { kind: "pass", why: "small file" };
+	return { kind: "large", text, size };
 }
 
 /** An outline built from what the read tool returned, for when the file itself cannot be read here; never the text. */
@@ -461,7 +471,12 @@ export function createReadGuardExtension(options: ReadGuardOptions): Extension {
 					const args = call.arguments as { path: string; offset?: unknown; limit?: unknown };
 					const reason = await findReason(api, call.id, context);
 					const input: GuardInput = { path: args.path, absolute: localPath(args.path, options.cwd), offset: args.offset, limit: args.limit, reason, observed: observedRead(result) };
-					const decision = await guardRead(input, options.jev, settings);
+					let decision: GuardDecision;
+					try {
+						decision = await guardRead(input, options.jev, settings);
+					} catch (error) {
+						decision = observedOutline(input, `read guard error: ${error instanceof Error ? error.message : String(error)}`, settings);
+					}
 					return applyDecision(result, decision) as typeof result | undefined;
 				},
 			}),

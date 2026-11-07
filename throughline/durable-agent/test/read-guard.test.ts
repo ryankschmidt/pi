@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { brokerJev, guardRead, type JevSelect, outline } from "../src/read-guard.ts";
+import { brokerJev, createReadGuardExtension, DEFAULT_SETTINGS, guardRead, type JevSelect, outline } from "../src/read-guard.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "read-guard-"));
 const small = join(dir, "small.md");
@@ -177,6 +177,35 @@ test("an unmeasurable path with a small observed read passes", async () => {
 
 // ==== D: throw safety (M1 any hook error gives an outline, async capped read) ====
 // Agent D adds its tests directly below this line.
+
+test("a file above jevMaxBytes is never read whole: outline from the read tool's output, bytes from stat", async () => {
+	const settings = { ...DEFAULT_SETTINGS, jevMaxBytes: 30_000 };
+	const huge = join(dir, "huge.md");
+	const hugeText = `# Huge\n${"x".repeat(60_000)}\nLATE MARKER\n`;
+	writeFileSync(huge, hugeText);
+	const decision = await guardRead({ path: "huge.md", absolute: huge, reason: "tests", observed: { text: "# Huge\nxxxx" } }, async () => assert.fail("JEV must not be asked"), settings);
+	assert.equal(decision.action, "replace");
+	if (decision.action !== "replace") return;
+	assert.equal(decision.record.verdict, "outline-only");
+	assert.equal(decision.record.source, "observed-output");
+	assert.equal(decision.record.bytes, statSync(huge).size);
+	assert.doesNotMatch(decision.text, /LATE MARKER/);
+});
+
+test("a throw inside the hook becomes an outline, never the unreplaced result", async () => {
+	const jev: JevSelect = async () => ({}) as unknown as Awaited<ReturnType<JevSelect>>;
+	const extension = createReadGuardExtension({ cwd: dir, jev });
+	const handlers = extension.hooks![0]!.handlers as {
+		afterTool: (call: unknown, result: unknown, api: unknown, context: unknown) => Promise<{ output?: ReadonlyArray<{ text?: string }>; details?: { readGuard?: Record<string, unknown> } } | undefined>;
+	};
+	const call = { name: "read", id: "call-1", arguments: { path: "big.md" } };
+	const result = { output: [{ type: "text", text: bigLines.slice(0, 50).join("\n") }] };
+	const api = { entries: async () => ({ items: [{ model: [{ role: "assistant", content: [{ type: "text", text: "How do I run the tests?" }, { type: "toolCall", id: "call-1" }] }] }] }) };
+	const replaced = await handlers.afterTool(call, result, api, {});
+	assert.notEqual(replaced, undefined);
+	assert.match(replaced?.output?.[0]?.text ?? "", /read guard error: /);
+	assert.equal(replaced?.details?.readGuard?.verdict, "outline-only");
+});
 
 // ==== E: binary files (M2) ====
 // Agent E adds its tests directly below this line.
