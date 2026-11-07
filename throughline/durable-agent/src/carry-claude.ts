@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryDraft, Harness } from "@earendil-works/pi-durable";
 import { CarriedDoc } from "./carry.ts";
+import { decisionDetail, parseBrokerAnswer, validNoul } from "./carry-claude-jev-answer.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -29,12 +30,28 @@ export type PersonDecision = {
 	verdict: "person" | "runtime";
 	/** "jev" when JEV answered; "jev-unavailable" when the call failed and the text was kept, so nothing typed is lost. */
 	source: "jev" | "jev-unavailable";
+	/** The id the broker's response carried, when it carried one; requestId stays the id this client sent. */
+	responseId?: string | null;
+	/** Why JEV gave no usable answer: the HTTP status, the broker's own status, and the error or refusal reason. */
+	httpStatus?: number;
+	brokerStatus?: string;
+	error?: string;
 };
 
 /** Answers, for each text, the probability that a person typed it; null for a text JEV did not answer. */
 export type PersonClassifier = (
 	texts: readonly { key: string; text: string }[],
-) => Promise<{ requestId: string | null; noul: (number | null)[] }>;
+) => Promise<PersonAnswer>;
+
+/** A classifier's answer; the failure fields are set when the call failed or the broker did not answer OK. */
+export type PersonAnswer = {
+	requestId: string | null;
+	noul: (number | null)[];
+	responseId?: string | null;
+	httpStatus?: number;
+	brokerStatus?: string;
+	error?: string;
+};
 
 export type ClaudeCarrySummary = {
 	path: string;
@@ -132,7 +149,7 @@ export async function carryClaudeSession(
 		if (keys.length > 0) state.lastSourceId = keys[keys.length - 1]!;
 		state.path = path;
 	}, context);
-	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify({ ...summary, decisions: undefined }, null, 2)}\n`);
+	writeFileSync(join(storeDir, "carried-from.json"), `${JSON.stringify(summary, null, 2)}\n`);
 	return summary;
 }
 
@@ -157,9 +174,7 @@ export function brokerClassifier(endpoint = "http://100.96.34.116:19445/v1/jev-c
 				questions,
 			}),
 		});
-		const body = (await response.json()) as { status?: string; result?: { answers?: Record<string, { noul?: number }> } };
-		const answers = body.result?.answers ?? {};
-		return { requestId, noul: texts.map((_, index) => answers[`q${index}`]?.noul ?? null) };
+		return parseBrokerAnswer(requestId, response.status, await response.text(), texts.length);
 	};
 }
 
@@ -204,11 +219,12 @@ async function decidePersons(
 		let answer: Awaited<ReturnType<PersonClassifier>> = { requestId: null, noul: batch.map(() => null) };
 		try {
 			answer = await classify(batch);
-		} catch {
+		} catch (error) {
 			// The broker being down must not stop a carry; the texts are kept as user messages and marked as such.
+			answer = { ...answer, error: error instanceof Error ? error.message : String(error) };
 		}
 		batch.forEach((item, index) => {
-			const noul = answer.noul[index] ?? null;
+			const noul = validNoul(answer.noul[index]);
 			decisions.set(item.key, {
 				key: item.key,
 				textPreview: item.text.slice(0, 120),
@@ -216,6 +232,7 @@ async function decidePersons(
 				requestId: answer.requestId,
 				verdict: noul === null || noul >= PERSON_THRESHOLD ? "person" : "runtime",
 				source: noul === null ? "jev-unavailable" : "jev",
+				...decisionDetail(answer, noul),
 			});
 		});
 	}
