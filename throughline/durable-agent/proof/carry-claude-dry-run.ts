@@ -59,6 +59,8 @@ for (const file of files) {
 			carriedImages: summary.images,
 			contextImages,
 			contextMessages: view.messages.length,
+			// User texts JEV scored as likely software-made that stayed in the model context with their visible mark.
+			markedInContext: view.messages.filter((m) => m.role === "user" && JSON.stringify(m.content).includes("[carried: JEV p(typed by a person)=")).length,
 			contextRoles: roles,
 			jevDecisions: summary.decisions,
 			jevDecisionCounts: {
