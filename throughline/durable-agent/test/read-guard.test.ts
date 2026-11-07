@@ -222,7 +222,7 @@ test("a file above jevMaxBytes is never read whole: outline from the read tool's
 	const huge = join(dir, "huge.md");
 	const hugeText = `# Huge\n${"x".repeat(60_000)}\nLATE MARKER\n`;
 	writeFileSync(huge, hugeText);
-	const decision = await guardRead({ path: "huge.md", absolute: huge, reason: "tests", observed: { text: "# Huge\nxxxx" } }, async () => assert.fail("JEV must not be asked"), settings);
+	const decision = await guardRead({ path: "huge.md", absolute: huge, reason: "tests", observed: { text: hugeText.slice(0, 50_000) } }, async () => assert.fail("JEV must not be asked"), settings);
 	assert.equal(decision.action, "replace");
 	if (decision.action !== "replace") return;
 	assert.equal(decision.record.verdict, "outline-only");
@@ -238,7 +238,7 @@ test("a throw inside the hook becomes an outline, never the unreplaced result", 
 		afterTool: (call: unknown, result: unknown, api: unknown, context: unknown) => Promise<{ output?: ReadonlyArray<{ text?: string }>; details?: { readGuard?: Record<string, unknown> } } | undefined>;
 	};
 	const call = { name: "read", id: "call-1", arguments: { path: "big.md" } };
-	const result = { output: [{ type: "text", text: bigLines.slice(0, 50).join("\n") }] };
+	const result = { output: [{ type: "text", text: bigLines.join("\n") }] };
 	const api = { entries: async () => ({ items: [{ model: [{ role: "assistant", content: [{ type: "text", text: "How do I run the tests?" }, { type: "toolCall", id: "call-1" }] }] }] }) };
 	const replaced = await handlers.afterTool(call, result, api, {});
 	assert.notEqual(replaced, undefined);
@@ -350,7 +350,7 @@ test("G: the lookup stops after 64 entries", async () => {
 
 // ==== H: passage quoting for very large files (L3) ====
 // Agent H adds its tests directly below this line.
-import { DEFAULT_SETTINGS, quotePassages } from "../src/read-guard.ts";
+import { quotePassages } from "../src/read-guard.ts";
 
 test("a picked window larger than the quote budget has its first lines quoted and the rest named by range", () => {
 	const lines = Array.from({ length: 100_000 }, (_, i) => `line ${i + 1}`);
