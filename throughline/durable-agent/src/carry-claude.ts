@@ -22,6 +22,7 @@ import { CarriedDoc } from "./carry.ts";
 import { completeEnd } from "./carry-claude-exchange.ts";
 import { offChainUuids } from "./carry-claude-chain.ts";
 import { decisionDetail, parseBrokerAnswer, validNoul } from "./carry-claude-jev-answer.ts";
+import { pairToolCalls } from "./carry-claude-pairing.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -142,7 +143,7 @@ export async function carryClaudeSession(
 		const state = await tx.doc(CarriedDoc);
 		// Another carry of the same session moved the cursor while JEV was answering; appending now would duplicate entries.
 		if (startOf(state) !== start) throw new Error(`carry-claude: ${path} was carried concurrently; rerun the carry`);
-		for (const draft of toDrafts(slice, keys.slice(start), decisions, records.slice(0, start), offChainUuids(records))) {
+		for (const draft of pairToolCalls(toDrafts(slice, keys.slice(start), decisions, records.slice(0, start), offChainUuids(records)))) {
 			await tx.appendEntry(conversation.id, draft);
 			summary.carried[draft.kind] = (summary.carried[draft.kind] ?? 0) + 1;
 			const reason = (draft.data as { reason?: string } | undefined)?.reason;
