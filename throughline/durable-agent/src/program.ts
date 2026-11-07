@@ -38,6 +38,7 @@ import {
 } from "./protocol.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolLink } from "./throughline-extensions.ts";
 import { attachTranscript, type TranscriptWriter } from "./transcript.ts";
+import { type AskJev, attachTurnHook } from "./turn-hook.ts";
 
 export const DURABLE_VERSION: string = (() => {
 	const entry = createRequire(import.meta.url).resolve("@earendil-works/pi-durable");
@@ -90,6 +91,8 @@ export type ProgramOptions = {
 	carryFrom?: string;
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
+	/** JEV for the turn-end hook (turn-hook.ts): each completed turn gets an advisory fork-point label. Absent, none. */
+	turnLabels?: AskJev;
 	/** Called once the program has stopped, with its exit code. */
 	onExit?: (code: number) => void;
 };
@@ -122,6 +125,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 
 	let harness: Harness | undefined;
 	let transcript: TranscriptWriter | undefined;
+	let turnHook: { detach(): void } | undefined;
 	const watches = new Map<string, ConversationWatch>();
 	let stopping: Promise<number> | undefined;
 
@@ -136,6 +140,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			for (const watch of watches.values()) await watch.stop().catch(() => undefined);
 			watches.clear();
 			transcript?.detach();
+			turnHook?.detach();
 			if (harness) await harness.close(context);
 			await lock.release();
 			return finish(code);
@@ -153,6 +158,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		// Before root() and resume(): nothing commits between the catch-up and the observer.
 		transcript = await attachTranscript(harness, join(options.storeDir, "transcript.jsonl"), context);
 		const opened = harness;
+		if (options.turnLabels) turnHook = attachTurnHook(opened, options.storeDir, context, options.turnLabels, log);
 		const binding = await opened.snapshot(Binding, context);
 		if (binding?.agentId != null && binding.agentId !== options.agentId) {
 			throw new Error(`STORE_BINDING_MISMATCH: store belongs to agent ${binding.agentId}`);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Command line of the Pi Durable agent program.
 //   node src/main.ts --store <dir> --agent <id> --cwd <dir> [--model provider/model] [--runtime-mode <mode>]
-//                    [--tools <file>] [--carry-from <stock Pi session file>]
+//                    [--tools <file>] [--carry-from <stock Pi session file>] [--no-turn-labels]
 // Models, logins, settings and skills come from pi's agent folder (PI_CODING_AGENT_DIR, default ~/.pi/agent).
 // ThroughLine passes the list of its tools as a JSON file (--tools) and its orchestration instructions
 // (T3_CODE_ORCHESTRATION_INSTRUCTIONS) in the environment. Tool calls go back to ThroughLine over stdin and stdout;
@@ -32,6 +32,7 @@ import {
 	type ToolDescriptor,
 	ToolLink,
 } from "./throughline-extensions.ts";
+import { askJev } from "./turn-map.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -42,6 +43,7 @@ const { values } = parseArgs({
 		"runtime-mode": { type: "string" },
 		tools: { type: "string" },
 		"carry-from": { type: "string" },
+		"no-turn-labels": { type: "boolean" },
 	},
 });
 if (!values.store || !values.agent) {
@@ -85,6 +87,8 @@ const code = await runProgram({
 	tools: toolLink,
 	...(values["carry-from"] ? { carryFrom: resolve(values["carry-from"]) } : {}),
 	reap: true,
+	// Each completed turn is labeled by JEV as a fork point or not (turn-hook.ts); --no-turn-labels turns it off.
+	...(values["no-turn-labels"] ? {} : { turnLabels: askJev }),
 	input: process.stdin,
 	output: process.stdout,
 	log,
