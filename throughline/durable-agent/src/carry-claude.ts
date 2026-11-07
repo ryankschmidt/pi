@@ -2,9 +2,10 @@
 // entries carry.ts writes for stock Pi sessions: text a person typed becomes `pi.user`, assistant text, thinking and tool
 // calls become `pi.assistant` (one per API message, even though Claude Code writes one record per content block), each
 // tool_result becomes `pi.tool-result`, and images are kept whole. Runtime injections (system reminders, task
-// notifications, hook feedback, slash-command records, teammate and relay messages, compact summaries, synthetic API
-// error replies, sidechain turns) and every non-message record stay as data-only entries, so they never reach the model
-// as something the person said.
+// notifications, hook feedback, slash-command records, teammate and relay messages, synthetic API error replies,
+// sidechain turns) and every non-message record stay as data-only entries, so they never reach the model as something
+// the person said. A Claude Code compaction becomes a `pi.compaction` entry carrying Claude's summary, so the live
+// context is the summary plus later turns while every earlier entry stays in the store.
 //
 // Most records are classified by structure. User-role text with no structural marker is the one condition code cannot
 // compute: whether a person typed it. That is a JEV noul question (`record.text`), asked through the credential-free
@@ -24,6 +25,7 @@ import { offChainUuids } from "./carry-claude-chain.ts";
 import { decisionDetail, parseBrokerAnswer, validNoul } from "./carry-claude-jev-answer.ts";
 import { pairToolCalls } from "./carry-claude-pairing.ts";
 import { carryClaudeSubagents, SUBAGENT_RECORD_KIND } from "./carry-claude-subagents.ts";
+import { compactionDraft, isCompactBoundary } from "./carry-claude-compaction.ts";
 
 /** One JEV decision on one user-role text: kept as a user message either way; "runtime" adds runtimeMark(). */
 export type PersonDecision = {
@@ -320,6 +322,7 @@ export function toDrafts(
 	}
 	let assistant: { id: string | undefined; record: ClaudeRecord; last: ClaudeRecord; blocks: Block[] } | null = null;
 	let heldResults: EntryDraft[] = [];
+	let boundary: ClaudeRecord | null = null;
 	const flush = () => {
 		if (assistant !== null) drafts.push(assistantDraft(assistant.record, assistant.last, assistant.blocks));
 		drafts.push(...heldResults);
@@ -358,6 +361,11 @@ export function toDrafts(
 			return;
 		}
 		flush();
+		if (isCompactBoundary(record)) boundary = record;
+		if (record.type === "user" && record.isCompactSummary && !record.isSidechain) {
+			drafts.push(compactionDraft(record, key, boundary));
+			return;
+		}
 		drafts.push(...userOrRecordDrafts(record, key, decisions));
 	});
 	flush();
@@ -368,7 +376,6 @@ export function toDrafts(
 function userOrRecordDrafts(record: ClaudeRecord, key: string, decisions: ReadonlyMap<string, PersonDecision>): EntryDraft[] {
 	if (typeof record.unparseable === "string") return [runtimeDraft(record, "unparseable", record.unparseable)];
 	if (record.isSidechain) return [runtimeDraft(record, "sidechain")];
-	if (record.type === "user" && record.isCompactSummary) return [runtimeDraft(record, "compact-summary")];
 	if (record.type === "user" && record.isMeta) return [runtimeDraft(record, "meta")];
 	const blocks = personBlocks(record);
 	if (blocks === null) return [runtimeDraft(record, `record:${record.type ?? "unknown"}`)];
