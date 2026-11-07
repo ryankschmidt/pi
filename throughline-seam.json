@@ -5,14 +5,14 @@
     "sha": "f9a26365568127461c47a07a37dcb42c140a3ac5"
   },
   "fork": {
-    "sha": "b75cfdd60812e8c9ca2d7b82049c106d54af454f"
+    "sha": "908cbaf75d6438995cdbb5ae0ff3755e8677b25a"
   },
   "merge_base": "f9a26365568127461c47a07a37dcb42c140a3ac5",
   "counts": {
     "upstream_edit": 0,
     "upstream_removed": 0,
     "fork_added": 0,
-    "fork_namespace": 65
+    "fork_namespace": 69
   },
   "admitted": {
     "upstream_edit_count": 0,
@@ -79,7 +79,7 @@
     {
       "path": "throughline-seam.json",
       "class": "fork-namespace",
-      "reason": "2555b4574d9dd55f0acc5d10ee37f5df44857691 seam: cover the carry files in the Durable agent program\n8c1cbfb0913da3e52e99ad8531d405a828fdd6f2 seam: cover the tool-link change in the Durable agent program\nddbe159d22b677c8520c80c2fb7c1590e0a0146b seam: cover the build 2 agent program files\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\nd82a2db77979543cfdf64c2affa4287dbf920821 seam: ledger and exact-path coverage for the Pi Durable agent program\n0ebc9dce366f08bdbf4f16ead5589a07eb4c34e2 seam: regenerate the ledger at upstream v1.5.0 and cover the Oct 29 paths\n34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)\nffa290abeff17e5aab57cee86cc85db899cd0ea9 seam: record the relocated lab and exact coverage\na7ab9d72e6a1c5a7aa9d633d25de2544e72eff0e fix: isolate durable lab from stock workspaces\n8360421492bba5ca62c3edd7ed5c148b1095e4bd seam: declare exact product coverage and regenerate twelve-path ledger\n37bc9cada820db6a4fe0c093f473e5530dc801da namespace: durable lab and customization record\n9487816f33050b3b6aba108dce5d87a291055c19 seam: bind stable bootstrap and zero-tax admission\n7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\n792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard\nd941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard\n3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard\n021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard\n2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard\n0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard\n26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard\nda8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard\n27e17b4604867807bff919c046cce19dd2fcafee seam: read guard names the six upstream contracts it depends on (review L7)\n42e62de1b314a81dcc5003d63daa714d645b6e9d seam: cover the read guard files in the Durable agent program\n2555b4574d9dd55f0acc5d10ee37f5df44857691 seam: cover the carry files in the Durable agent program\n8c1cbfb0913da3e52e99ad8531d405a828fdd6f2 seam: cover the tool-link change in the Durable agent program\nddbe159d22b677c8520c80c2fb7c1590e0a0146b seam: cover the build 2 agent program files\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\nd82a2db77979543cfdf64c2affa4287dbf920821 seam: ledger and exact-path coverage for the Pi Durable agent program\n0ebc9dce366f08bdbf4f16ead5589a07eb4c34e2 seam: regenerate the ledger at upstream v1.5.0 and cover the Oct 29 paths\n34471f6ca4772565db0c225340eb3a95300b503b fold: merge upstream v1.5.0 (f9a26365568127461c47a07a37dcb42c140a3ac5)\nffa290abeff17e5aab57cee86cc85db899cd0ea9 seam: record the relocated lab and exact coverage\na7ab9d72e6a1c5a7aa9d633d25de2544e72eff0e fix: isolate durable lab from stock workspaces\n8360421492bba5ca62c3edd7ed5c148b1095e4bd seam: declare exact product coverage and regenerate twelve-path ledger\n37bc9cada820db6a4fe0c093f473e5530dc801da namespace: durable lab and customization record\n9487816f33050b3b6aba108dce5d87a291055c19 seam: bind stable bootstrap and zero-tax admission\n7c0dc94e73dbce8a7b265bd6d370275cc67dfd84 seam: ledger, approvals folder and pre-commit hook",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
       "schema_assumptions": [],
@@ -89,6 +89,18 @@
       "conflict_rule_inferred": false,
       "marker": false,
       "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard",
+        "792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard",
+        "d941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard",
+        "3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard",
+        "021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard",
+        "2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard",
+        "0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard",
+        "26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard",
+        "da8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard",
+        "27e17b4604867807bff919c046cce19dd2fcafee seam: read guard names the six upstream contracts it depends on (review L7)",
+        "42e62de1b314a81dcc5003d63daa714d645b6e9d seam: cover the read guard files in the Durable agent program",
         "2555b4574d9dd55f0acc5d10ee37f5df44857691 seam: cover the carry files in the Durable agent program",
         "8c1cbfb0913da3e52e99ad8531d405a828fdd6f2 seam: cover the tool-link change in the Durable agent program",
         "ddbe159d22b677c8520c80c2fb7c1590e0a0146b seam: cover the build 2 agent program files",
@@ -368,7 +380,7 @@
     {
       "path": "throughline/durable-agent/src/main.ts",
       "class": "fork-namespace",
-      "reason": "f74fa0040ed2fa41585132348d5645d8d7c2b5c5 namespace: carry a stock Pi session into a Durable store whole\n77429fb96ebcc4ef336f01cfb9e3a6c49ea5412b namespace: ThroughLine tools ride the agent program's own link; no MCP client or token\nc9e5a5e8576a365062c784a7f1fcc15aa2b8d3ad namespace: ThroughLine approvals, MCP tools, orchestration and Claude standard prompt in the Durable agent program\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\n468f73ece2a3d3b90c56177958de9491507aed08 namespace: Pi Durable agent program (build 1)",
+      "reason": "908cbaf75d6438995cdbb5ae0ff3755e8677b25a namespace: register the read guard as the Durable agent's first afterTool hook (review L8)\nf74fa0040ed2fa41585132348d5645d8d7c2b5c5 namespace: carry a stock Pi session into a Durable store whole\n77429fb96ebcc4ef336f01cfb9e3a6c49ea5412b namespace: ThroughLine tools ride the agent program's own link; no MCP client or token\nc9e5a5e8576a365062c784a7f1fcc15aa2b8d3ad namespace: ThroughLine approvals, MCP tools, orchestration and Claude standard prompt in the Durable agent program\n822c20848dddf5f2b2690510597893232c998890 namespace: stop commands a killed agent program leaves running; broker stream probes\n468f73ece2a3d3b90c56177958de9491507aed08 namespace: Pi Durable agent program (build 1)",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
       "schema_assumptions": [],
@@ -378,6 +390,7 @@
       "conflict_rule_inferred": false,
       "marker": false,
       "commits": [
+        "908cbaf75d6438995cdbb5ae0ff3755e8677b25a namespace: register the read guard as the Durable agent's first afterTool hook (review L8)",
         "f74fa0040ed2fa41585132348d5645d8d7c2b5c5 namespace: carry a stock Pi session into a Durable store whole",
         "77429fb96ebcc4ef336f01cfb9e3a6c49ea5412b namespace: ThroughLine tools ride the agent program's own link; no MCP client or token",
         "c9e5a5e8576a365062c784a7f1fcc15aa2b8d3ad namespace: ThroughLine approvals, MCP tools, orchestration and Claude standard prompt in the Durable agent program",
@@ -430,7 +443,7 @@
     {
       "path": "throughline/durable-agent/src/read-guard.ts",
       "class": "fork-namespace",
-      "reason": "b75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n28a6694808526608692e9ebcf6f6669bab604d6a namespace: read guard merge fixups: shared imports, realistic read outputs in two throw-safety tests\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\n792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard\nd941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard\n3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard\n021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard\n2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard\nd5ffe6487e5f6d790f7b84ceea892e8a80348588 namespace: read guard's JEV call follows the task's abort signal and a 15 s timeout (review M4)\n5b160867febb3377a16b46cc2c65767ade69af08 namespace: read guard passes only bounded ranges; explicit full read audited; line count matches read (review H1 L2 L4)\nc3e1fddf6400a536ba57bef6864a6b9233e9fa1a namespace: read guard pages back to the calling assistant entry for the stated reason (review L1)\nd503cd75c1d83dbdf559c6185102a9112df41e11 namespace: read guard never fails open on an error and never reads a huge file whole (review M1)\n0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard\n26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard\nda8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard\n01ae61f2c0d0d3faeddba654394d2579f5fbb755 namespace: read guard drops read's continue-at-offset diagnostics and replaces structuredOutput (review H2 M3)\n8db5c300978245ce19eb37afd773fb9965e73a0c namespace: read guard replaces a large binary file with a short note (review M2)\n905b701a5f14105a3799e07d452f954fff3dee57 namespace: read guard quotes the start of a picked window too big for the quote budget (review L3)\ne1cf66327d74070718cadf17acbf9036e4304633 namespace: read guard resolves paths like the read tool and never fails open on a successful read (review H3)\na00587d77674797861345e4c6cb703544aa8c941 namespace: read guard observedOutline, the shared fallback built from the read tool's own output\nc2ba3c7c2d77cb1dbb587ff13003d874f88c5243 namespace: read guard split into one function per decision (range, measure, binary, passages, reason lookup, result replacement); no behavior change\nb75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
       "schema_assumptions": [
@@ -447,6 +460,27 @@
       "conflict_rule_inferred": false,
       "marker": false,
       "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "28a6694808526608692e9ebcf6f6669bab604d6a namespace: read guard merge fixups: shared imports, realistic read outputs in two throw-safety tests",
+        "2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard",
+        "792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard",
+        "d941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard",
+        "3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard",
+        "021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard",
+        "2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard",
+        "d5ffe6487e5f6d790f7b84ceea892e8a80348588 namespace: read guard's JEV call follows the task's abort signal and a 15 s timeout (review M4)",
+        "5b160867febb3377a16b46cc2c65767ade69af08 namespace: read guard passes only bounded ranges; explicit full read audited; line count matches read (review H1 L2 L4)",
+        "c3e1fddf6400a536ba57bef6864a6b9233e9fa1a namespace: read guard pages back to the calling assistant entry for the stated reason (review L1)",
+        "d503cd75c1d83dbdf559c6185102a9112df41e11 namespace: read guard never fails open on an error and never reads a huge file whole (review M1)",
+        "0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard",
+        "26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard",
+        "da8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard",
+        "01ae61f2c0d0d3faeddba654394d2579f5fbb755 namespace: read guard drops read's continue-at-offset diagnostics and replaces structuredOutput (review H2 M3)",
+        "8db5c300978245ce19eb37afd773fb9965e73a0c namespace: read guard replaces a large binary file with a short note (review M2)",
+        "905b701a5f14105a3799e07d452f954fff3dee57 namespace: read guard quotes the start of a picked window too big for the quote budget (review L3)",
+        "e1cf66327d74070718cadf17acbf9036e4304633 namespace: read guard resolves paths like the read tool and never fails open on a successful read (review H3)",
+        "a00587d77674797861345e4c6cb703544aa8c941 namespace: read guard observedOutline, the shared fallback built from the read tool's own output",
+        "c2ba3c7c2d77cb1dbb587ff13003d874f88c5243 namespace: read guard split into one function per decision (range, measure, binary, passages, reason lookup, result replacement); no behavior change",
         "b75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages"
       ],
       "legacy_rules": []
@@ -607,6 +641,24 @@
       "legacy_rules": []
     },
     {
+      "path": "throughline/durable-agent/test/jev-read-guard.test.ts",
+      "class": "fork-namespace",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\nc6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "c6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness"
+      ],
+      "legacy_rules": []
+    },
+    {
       "path": "throughline/durable-agent/test/program.test.ts",
       "class": "fork-namespace",
       "reason": "77429fb96ebcc4ef336f01cfb9e3a6c49ea5412b namespace: ThroughLine tools ride the agent program's own link; no MCP client or token\n468f73ece2a3d3b90c56177958de9491507aed08 namespace: Pi Durable agent program (build 1)",
@@ -625,9 +677,9 @@
       "legacy_rules": []
     },
     {
-      "path": "throughline/durable-agent/test/read-guard.test.ts",
+      "path": "throughline/durable-agent/test/read-guard-hook.test.ts",
       "class": "fork-namespace",
-      "reason": "b75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\nf246a4ca8295f4d3dd4d7209dd523e06989999ec namespace: read guard hook-path tests through a Durable conversation with a scripted model (review L5)",
       "reason_source": "commit-subjects",
       "imported_private_symbols": [],
       "schema_assumptions": [],
@@ -637,6 +689,45 @@
       "conflict_rule_inferred": false,
       "marker": false,
       "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard",
+        "f246a4ca8295f4d3dd4d7209dd523e06989999ec namespace: read guard hook-path tests through a Durable conversation with a scripted model (review L5)"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/durable-agent/test/read-guard.test.ts",
+      "class": "fork-namespace",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\n28a6694808526608692e9ebcf6f6669bab604d6a namespace: read guard merge fixups: shared imports, realistic read outputs in two throw-safety tests\n2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard\n792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard\nd941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard\n3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard\n021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard\n2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard\nd5ffe6487e5f6d790f7b84ceea892e8a80348588 namespace: read guard's JEV call follows the task's abort signal and a 15 s timeout (review M4)\n5b160867febb3377a16b46cc2c65767ade69af08 namespace: read guard passes only bounded ranges; explicit full read audited; line count matches read (review H1 L2 L4)\nc3e1fddf6400a536ba57bef6864a6b9233e9fa1a namespace: read guard pages back to the calling assistant entry for the stated reason (review L1)\nd503cd75c1d83dbdf559c6185102a9112df41e11 namespace: read guard never fails open on an error and never reads a huge file whole (review M1)\n0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard\n26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard\nda8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard\n01ae61f2c0d0d3faeddba654394d2579f5fbb755 namespace: read guard drops read's continue-at-offset diagnostics and replaces structuredOutput (review H2 M3)\n8db5c300978245ce19eb37afd773fb9965e73a0c namespace: read guard replaces a large binary file with a short note (review M2)\n905b701a5f14105a3799e07d452f954fff3dee57 namespace: read guard quotes the start of a picked window too big for the quote budget (review L3)\ne1cf66327d74070718cadf17acbf9036e4304633 namespace: read guard resolves paths like the read tool and never fails open on a successful read (review H3)\nc2ba3c7c2d77cb1dbb587ff13003d874f88c5243 namespace: read guard split into one function per decision (range, measure, binary, passages, reason lookup, result replacement); no behavior change\nb75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "28a6694808526608692e9ebcf6f6669bab604d6a namespace: read guard merge fixups: shared imports, realistic read outputs in two throw-safety tests",
+        "2e2fea92404448003895933c36f51d4d939079d9 Merge branch 'ultra/rg-i' into ultra/read-guard",
+        "792d93783566d00db41e0eef97dd544dd42a962a Merge branch 'ultra/rg-g' into ultra/read-guard",
+        "d941c5dcbc584a71cb4ed70a016c03783e25d022 Merge branch 'ultra/rg-f' into ultra/read-guard",
+        "3f91127c2668c1411d5c93a1778d848927dcb664 Merge branch 'ultra/rg-a' into ultra/read-guard",
+        "021e8b2be4960a681b0dda5a9d0d5b986654c9dd Merge branch 'ultra/rg-d' into ultra/read-guard",
+        "2969bcae144853c3cf07754ab0543bf42d72902d Merge branch 'ultra/rg-b' into ultra/read-guard",
+        "d5ffe6487e5f6d790f7b84ceea892e8a80348588 namespace: read guard's JEV call follows the task's abort signal and a 15 s timeout (review M4)",
+        "5b160867febb3377a16b46cc2c65767ade69af08 namespace: read guard passes only bounded ranges; explicit full read audited; line count matches read (review H1 L2 L4)",
+        "c3e1fddf6400a536ba57bef6864a6b9233e9fa1a namespace: read guard pages back to the calling assistant entry for the stated reason (review L1)",
+        "d503cd75c1d83dbdf559c6185102a9112df41e11 namespace: read guard never fails open on an error and never reads a huge file whole (review M1)",
+        "0cacc243a61645347a966e831e1d8a0c58db92d8 Merge branch 'ultra/rg-e' into ultra/read-guard",
+        "26cd66d8fd1e600156a2f7de852d27ccbad62faa Merge branch 'ultra/rg-h' into ultra/read-guard",
+        "da8b736db7e67e6e3f0d5759ff37bd4e0b48b61c Merge branch 'ultra/rg-c' into ultra/read-guard",
+        "01ae61f2c0d0d3faeddba654394d2579f5fbb755 namespace: read guard drops read's continue-at-offset diagnostics and replaces structuredOutput (review H2 M3)",
+        "8db5c300978245ce19eb37afd773fb9965e73a0c namespace: read guard replaces a large binary file with a short note (review M2)",
+        "905b701a5f14105a3799e07d452f954fff3dee57 namespace: read guard quotes the start of a picked window too big for the quote budget (review L3)",
+        "e1cf66327d74070718cadf17acbf9036e4304633 namespace: read guard resolves paths like the read tool and never fails open on a successful read (review H3)",
+        "c2ba3c7c2d77cb1dbb587ff13003d874f88c5243 namespace: read guard split into one function per decision (range, measure, binary, passages, reason lookup, result replacement); no behavior change",
         "b75cfdd60812e8c9ca2d7b82049c106d54af454f namespace: read guard for Pi Durable agents: a large unranged read returns an outline plus JEV-picked passages"
       ],
       "legacy_rules": []
@@ -1144,6 +1235,42 @@
       "marker": false,
       "commits": [
         "5ba4ad3e0edc20da147119affd97bc6668e43d83 namespace: commit the Oct 29 Pi Durable owner-admission lab and provider"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/extensions/jev-read-guard/jev-read-guard.ts",
+      "class": "fork-namespace",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\nc6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "c6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness"
+      ],
+      "legacy_rules": []
+    },
+    {
+      "path": "throughline/extensions/jev-read-guard/read-guard-pi.ts",
+      "class": "fork-namespace",
+      "reason": "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard\nc6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness",
+      "reason_source": "commit-subjects",
+      "imported_private_symbols": [],
+      "schema_assumptions": [],
+      "contract_inspection": "not-reviewed: empty symbol/schema lists do not assert absence; behavior coverage is separately capability-gated",
+      "conflict_rule": "review",
+      "conflict_rule_source": "review",
+      "conflict_rule_inferred": false,
+      "marker": false,
+      "commits": [
+        "07f8b44b5807c7dd1d4483be929eec547662ae2c Merge branch 'ultra/rg-j' into ultra/read-guard",
+        "c6d2d3bbefb86212b88f03738a6b9b6f1c88655a namespace: read guard in Dan's level-6 shape for the stock Pi harness"
       ],
       "legacy_rules": []
     },
