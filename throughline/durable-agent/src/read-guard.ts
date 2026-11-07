@@ -212,9 +212,11 @@ export function observedOutline(input: GuardInput, why: string, settings: ReadGu
 }
 
 /** Binary rule: what the guard does with a large file that is not text. */
-export function binaryRule(_path: string, text: string, _size: number): GuardDecision | undefined {
-	if (text.includes("\u0000")) return { action: "pass", why: "binary file" };
-	return undefined;
+export function binaryRule(path: string, text: string, size: number): GuardDecision | undefined {
+	if (!text.slice(0, 8192).includes("\u0000")) return undefined;
+	const hash = sha256(text);
+	const note = `Read guard: ${path} is a binary file, ${size} bytes (sha256 ${hash.slice(0, 16)}), so its text was not returned. Inspect it with bash, for example: file ${path}; xxd -l 256 ${path}.`;
+	return { action: "replace", text: note, record: { path, bytes: size, sha256: hash, verdict: "binary-not-shown" } };
 }
 
 /** Outline plus the passages JEV picks for the stated reason. */

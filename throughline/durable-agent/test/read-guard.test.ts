@@ -91,6 +91,22 @@ test("outline finds code symbols and markdown headings, not headings inside fenc
 
 // ==== E: binary files (M2) ====
 // Agent E adds its tests directly below this line.
+test("a large binary file is replaced by a short note, never its decoded text", async () => {
+	const binary = join(dir, "blob.bin");
+	writeFileSync(binary, `ab\u0000${"BINARYCONTENT".repeat(200_000 / 13)}`);
+	const decision = await guardRead({ path: "blob.bin", absolute: binary, reason: "what is in it" }, undefined);
+	assert.equal(decision.action, "replace");
+	if (decision.action !== "replace") return;
+	assert.equal(decision.record.verdict, "binary-not-shown");
+	assert.doesNotMatch(decision.text, /BINARYCONTENT/);
+	assert.match(decision.text, /blob\.bin is a binary file/);
+});
+
+test("binaryRule looks for a NUL byte only in the first 8192 characters", async () => {
+	const { binaryRule } = await import("../src/read-guard.ts");
+	assert.equal(binaryRule("late.txt", `${"x".repeat(9000)}\u0000`, 9001), undefined);
+	assert.equal(binaryRule("early.txt", `x\u0000${"x".repeat(9000)}`, 9002)?.action, "replace");
+});
 
 // ==== F: JEV abort and timeout (M4) ====
 // Agent F adds its tests directly below this line.
