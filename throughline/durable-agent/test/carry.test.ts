@@ -6,7 +6,17 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createModels } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type Conversation, createRegistry, type EntryId, type EntryRecord, Harness } from "@earendil-works/pi-durable";
+import {
+	AgentDoc,
+	CompactionEntry,
+	type Conversation,
+	createRegistry,
+	type EntryId,
+	type EntryRecord,
+	Harness,
+	UsageDoc,
+} from "@earendil-works/pi-durable";
+import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { carryDurable, carrySession } from "../src/carry.ts";
@@ -153,6 +163,71 @@ test("one turn forked twice gives two independent stores; a restart carries noth
 		/CARRY_SOURCE_CHANGED/,
 	);
 	for (const store of [a, b]) await store.dest.harness.close(BACKGROUND_CONTEXT);
+	await source.harness.close(BACKGROUND_CONTEXT);
+});
+
+test("a fork keeps the source's compaction head and its conversation state as of upto", async () => {
+	const root = mkdtempSync(join(tmpdir(), "fork-compacted-"));
+	roots.push(root);
+	const source = await open(root);
+	await carrySession(source.harness, source.conversation, fixture, root, BACKGROUND_CONTEXT);
+	const id = source.conversation.id;
+	const kept = (await allEntries(source.conversation))[4]!;
+	// Before upto: a compaction whose head is the first kept entry, an agent set to a model and thinking level, a
+	// code-mode store value, and spend in pi.usage (which Durable's own fork starts fresh).
+	await source.harness.commit(async (tx) => {
+		await tx.appendEntry(CompactionEntry, id, {
+			model: [{ role: "user", content: "summary of the start", timestamp: 8 } as never],
+			data: { reason: "manual" },
+			head: kept.id,
+		});
+		const agent = await tx.doc(AgentDoc, id);
+		agent.model = { provider: "anthropic", modelId: "claude-opus-5-5" };
+		agent.thinkingLevel = "high";
+		agent.instructions = "answer briefly";
+		(await tx.doc(CodemodeStoreDoc, id)).values.answer = 42;
+		(await tx.doc(UsageDoc, id)).tools.bash = { input: 1 } as never;
+	}, BACKGROUND_CONTEXT);
+	const upto = await source.harness.commit(
+		(tx) => tx.appendEntry(id, { kind: "pi.user", model: [{ role: "user", content: "after the summary", timestamp: 9 } as never] }),
+		BACKGROUND_CONTEXT,
+	);
+	// After upto: changes the fork must not see.
+	await source.harness.commit(async (tx) => {
+		const agent = await tx.doc(AgentDoc, id);
+		agent.thinkingLevel = "low";
+		agent.instructions = "changed after upto";
+		(await tx.doc(CodemodeStoreDoc, id)).values.answer = 43;
+		await tx.appendEntry(id, { kind: "pi.user", model: [{ role: "user", content: "after upto", timestamp: 10 } as never] });
+	}, BACKGROUND_CONTEXT);
+
+	const { root: destRoot, dest } = await forkInto(root, upto.id);
+	const sourceView = await source.conversation.context(BACKGROUND_CONTEXT, { at: upto.id });
+	assert.match(JSON.stringify(sourceView.messages[0]), /summary of the start/);
+	assert.deepEqual((await dest.conversation.context(BACKGROUND_CONTEXT)).messages, sourceView.messages);
+
+	const destId = dest.conversation.id;
+	const sourceAgent = await source.harness.snapshotAsOf(AgentDoc, id, upto.id, BACKGROUND_CONTEXT);
+	assert.equal(sourceAgent?.thinkingLevel, "high");
+	// The fork keeps the cwd this program was launched with; everything else is the source's agent at upto.
+	assert.deepEqual(await dest.harness.snapshot(AgentDoc, destId, BACKGROUND_CONTEXT), { ...sourceAgent, cwd: destRoot });
+	assert.deepEqual(
+		await dest.harness.snapshot(CodemodeStoreDoc, destId, BACKGROUND_CONTEXT),
+		await source.harness.snapshotAsOf(CodemodeStoreDoc, id, upto.id, BACKGROUND_CONTEXT),
+	);
+	assert.deepEqual(await dest.harness.snapshot(UsageDoc, destId, BACKGROUND_CONTEXT), { models: {}, tools: {} });
+	// Every conversation document of the source is named with what became of it; none is dropped without a record.
+	const file = JSON.parse(readFileSync(join(destRoot, "carried-from.json"), "utf8"));
+	const fresh = "fork policy initial: starts fresh, as in Durable's own fork";
+	assert.deepEqual(
+		[...file.documents].sort((a: { kind: string }, b: { kind: string }) => a.kind.localeCompare(b.kind)),
+		[
+			{ kind: "pi.agent", result: "as-of-upto", note: "cwd kept from this program's launch" },
+			{ kind: "pi.codemode.store", result: "as-of-upto" },
+			...["pi.inbox", "pi.live", "pi.provider", "pi.usage"].map((kind) => ({ kind, result: "initial", note: fresh })),
+		],
+	);
+	await dest.harness.close(BACKGROUND_CONTEXT);
 	await source.harness.close(BACKGROUND_CONTEXT);
 });
 
