@@ -4,7 +4,7 @@
 
 import type { Context } from "@earendil-works/chord";
 import type { Conversation, EntryId, EntryRecord, Harness } from "@earendil-works/pi-durable";
-import { PERSON_THRESHOLD, type PersonClassifier, type PersonDecision } from "./carry-claude.ts";
+import { JEV_TIMEOUT_MS, PERSON_THRESHOLD, type PersonClassifier, type PersonDecision } from "./carry-claude.ts";
 import { decisionDetail, validNoul } from "./carry-claude-jev-answer.ts";
 
 /** The kind of the data-only entry that corrects one pi.user entry's unavailable JEV decisions. */
@@ -36,8 +36,10 @@ export async function redecideUnavailable(
 	for (let offset = 0; offset < pending.length; offset += BATCH) {
 		const batch = pending.slice(offset, offset + BATCH);
 		let answer: Awaited<ReturnType<PersonClassifier>> = { requestId: null, noul: batch.map(() => null) };
+		// Same deadline as the carry: a broker that never answers must not hold the pass.
+		const timeout = AbortSignal.timeout(JEV_TIMEOUT_MS);
 		try {
-			answer = await classify(batch);
+			answer = await classify(batch, context.abortSignal === undefined ? timeout : AbortSignal.any([timeout, context.abortSignal]));
 		} catch (error) {
 			answer = { ...answer, error: error instanceof Error ? error.message : String(error) };
 		}
