@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { CompactionTask, ToolTask } from "@earendil-works/pi-durable";
+import { CompactionTask, GenerationTask, ToolTask } from "@earendil-works/pi-durable";
 
 test("the native boundary remembers the read-first hold after restart and releases it only after a real read", async () => {
 	const file = new URL("../src/native/boundary.ts", import.meta.url);
@@ -23,14 +23,26 @@ test("the native boundary remembers the read-first hold after restart and releas
 	assert.deepEqual(await compact.beforeCompact(request, api, context), decision);
 	assert.equal(calls, 1, "a replay consumes the recorded JEV answer and decision");
 	records.push({ kind: "pi.compaction", model: [{ role: "user", content: decision.summary }] });
-	const reopened = boundaryGate(policy, options).hooks.find((h: {task: string}) => h.task === ToolTask.definition.name).handlers;
+	const newInstance = boundaryGate(policy, options);
+	const reopened = newInstance.hooks.find((h: {task: string}) => h.task === ToolTask.definition.name).handlers;
+	const generation = newInstance.hooks.find((h: {task: string}) => h.task === GenerationTask.definition.name)?.handlers;
+	assert.ok(generation, "boundary follow-ups must use a native generation hook");
 	const bash = { id: "b", name: "bash", arguments: { command: "touch unsafe" } };
 	assert.match((await reopened.beforeTool(bash, api, context)).block, /boundary-gate hold/);
 	assert.equal(await reopened.beforeTool({ id: "r", name: "read", arguments: { path: "history.txt" } }, api, context), undefined);
+	const answer = { role: "assistant", content: [{ type: "text", text: "RE-ENTRY seat\nINTENT ONBOARDED: history.txt" }] };
+	const firstNudge = await generation.onYield(answer, api, context);
+	assert.match(firstNudge.continue, /before you opened/i, "an unread answer prompts the actual read");
+	records.push({ kind: "pi.user", model: [{ role: "user", content: firstNudge.continue }] });
+	const secondNudge = await generation.onYield(answer, api, context);
+	assert.match(secondNudge.continue, /before you opened/i);
+	records.push({ kind: "pi.user", model: [{ role: "user", content: secondNudge.continue }] });
+	assert.equal(await generation.onYield(answer, api, context), undefined, "unread re-entry stops prompting after two notices");
 	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "RE-ENTRY seat\nINTENT ONBOARDED: history.txt" }] }] });
 	assert.match((await reopened.beforeTool(bash, api, context)).block, /boundary-gate hold/, "a claimed read is not a real read");
 	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "r", name: "read", arguments: { path: "history.txt" } }] }] });
 	records.push({ kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "r", isError: false, content: [] }] });
+	assert.match((await generation.onYield(answer, api, context)).continue, /Re-entry received/i, "a valid answer gets a continuation");
 	records.push({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "RE-ENTRY seat\nINTENT ONBOARDED: history.txt" }] }] });
 	assert.equal(await reopened.beforeTool(bash, api, context), undefined);
 });
