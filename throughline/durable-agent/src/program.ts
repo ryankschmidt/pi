@@ -22,7 +22,9 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { carryDurable, carrySession } from "./carry.ts";
+import { type CarrySummary, carryDurable, carrySession } from "./carry.ts";
+import { brokerClassifier as claudeBroker, carryClaudeSession, type PersonClassifier } from "./carry-claude.ts";
+import { brokerClassifier as codexBroker, carryCodexSession, JEV_BROKER_URL, type TypedClassifier } from "./carry-codex.ts";
 import { lockStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import {
@@ -87,8 +89,12 @@ export type ProgramOptions = {
 	approvals?: Approvals;
 	/** ThroughLine's tools: their calls leave on this link as `tool` messages and return as `toolResult`. */
 	tools?: ToolLink;
-	/** A stock Pi session file to carry into the bound conversation before resuming (see carry.ts). */
+	/** A session file to carry into the bound conversation before resuming; `carryKind` says which converter reads it. */
 	carryFrom?: string;
+	/** `pi` (default): a stock Pi session (carry.ts); `claude`: a Claude Code session; `codex`: a Codex rollout. */
+	carryKind?: CarryKind;
+	/** JEV classifiers for the claude and codex converters; the tower broker when absent. */
+	carryClassifiers?: { claude?: PersonClassifier; codex?: TypedClassifier };
 	/**
 	 * Another Durable store to fork from at entry `upto` (see carry.ts): the new thread starts with exactly the source's
 	 * history through that entry. `judge` answers the forked-turn check; the tower broker when absent.
@@ -180,8 +186,9 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			}, context);
 		}
 		if (options.carryFrom !== undefined) {
-			const summary = await carrySession(opened, conversation, options.carryFrom, options.storeDir, context);
-			log(`carried ${JSON.stringify(summary.carried)} from ${summary.path} (${summary.alreadyCarried} already carried)`);
+			const kind = options.carryKind ?? "pi";
+			const summary = await carryFile(opened, conversation, options.carryFrom, kind, options.storeDir, options.carryClassifiers ?? {}, context);
+			log(`carried ${kind} ${JSON.stringify(summary.carried)} from ${summary.path} (${summary.alreadyCarried} already carried)`);
 		}
 		if (options.carryFromDurable !== undefined) {
 			const from = options.carryFromDurable;
@@ -444,5 +451,32 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		log(`agent program failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
 		send({ kind: "error", code: "PROGRAM_FAILED", message: error instanceof Error ? error.message : String(error) });
 		return await stop(EXIT.failed);
+	}
+}
+
+/** Which converter reads a carried session file. */
+export type CarryKind = "pi" | "claude" | "codex";
+
+/**
+ * Carry one session file into the bound conversation with the converter for its kind. Every converter appends all of
+ * the file's new records in one commit (Codex builds the drafts for all records first, because several Codex items
+ * merge into one assistant message) and writes carried-from.json; a re-carry appends only what came after.
+ */
+async function carryFile(
+	harness: Harness,
+	conversation: Conversation,
+	path: string,
+	kind: CarryKind,
+	storeDir: string,
+	classifiers: { claude?: PersonClassifier; codex?: TypedClassifier },
+	context: Context,
+): Promise<CarrySummary> {
+	switch (kind) {
+		case "pi":
+			return carrySession(harness, conversation, path, storeDir, context);
+		case "claude":
+			return carryClaudeSession(harness, conversation, path, storeDir, classifiers.claude ?? claudeBroker(), context);
+		case "codex":
+			return carryCodexSession(harness, conversation, path, storeDir, classifiers.codex ?? codexBroker(JEV_BROKER_URL, `carry-codex-${Date.now()}`), context);
 	}
 }
