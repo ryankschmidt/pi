@@ -18,19 +18,15 @@ export type CodexEndpoint = {
 	readonly baseUrl: string;
 	/** Bodies of the POSTs to /codex/responses, decoded, in arrival order. */
 	readonly posts: CodexRequest[];
-	/** Method and path of every refused request (the websocket attempts). */
-	readonly refused: { method: string; url: string }[];
 	close(): Promise<void>;
 };
 
 /** Start the endpoint on a free loopback port; the nth POST is answered by `script[n]`. */
 export async function startCodexEndpoint(script: readonly ScriptedResponse[]): Promise<CodexEndpoint> {
 	const posts: CodexRequest[] = [];
-	const refused: { method: string; url: string }[] = [];
 	const open = new Set<ServerResponse>();
 	const server = createServer((request, response) => {
 		if (request.method !== "POST" || request.url !== "/codex/responses") {
-			refused.push({ method: request.method ?? "", url: request.url ?? "" });
 			request.resume();
 			response.writeHead(403, { "content-type": "application/json" });
 			response.end(
@@ -65,7 +61,6 @@ export async function startCodexEndpoint(script: readonly ScriptedResponse[]): P
 	return {
 		baseUrl: `http://127.0.0.1:${port}/codex/responses`,
 		posts,
-		refused,
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const response of open) response.destroy();
