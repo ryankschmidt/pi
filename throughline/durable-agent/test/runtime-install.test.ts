@@ -342,3 +342,95 @@ describe("check", () => {
 		assert.equal(run.status, 3, run.stdout);
 	});
 });
+
+// Added by the behavior checker (Nov 8, 2026): the done test names both forks and either direction, on the watched row.
+describe("check: drift in both forks and both directions reaches the row", () => {
+	test("ThroughLine main moving ahead of the running server is DRIFT on the row, naming the file", async () => {
+		const fork = fakeFork();
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		install(fork, runtime);
+		const { env, live } = await fixtureEnv(runtime);
+		try {
+			assert.equal((await check(runtime, env)).status, "ok");
+			commit(env.throughlineFork, { "apps/server/src/throughline/admission/IntakeAdmission.ts": "x\n" });
+			const after = await check(runtime, env);
+			assert.equal(after.status, "warn");
+			assert.equal(after.findings.find((f) => f.part === "throughline-server")?.result, "main-ahead");
+			assert.match(rowMessage(after), /^DRIFT · throughline-server: .*IntakeAdmission\.ts/);
+		} finally {
+			await live.close();
+		}
+	});
+
+	test("ThroughLine main rewritten without the running server's work is REGRESSED on the row", async () => {
+		const fork = fakeFork();
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		install(fork, runtime);
+		const tl = throughlineFork();
+		const running = commit(tl.root, { "apps/server/src/only-installed.ts": "y\n" });
+		git(tl.root, "reset", "-q", "--hard", tl.first);
+		commit(tl.root, { "apps/server/src/other.ts": "z\n" });
+		const { env, live } = await fixtureEnv(runtime);
+		const server = await descriptor({ serverCommit: running });
+		try {
+			const result = await check(runtime, { ...env, throughlineFork: tl.root, descriptorUrl: server.url, appAsar: asar(mkdtempSync(join(tmpdir(), "tl-asar-")), { t3codeCommitHash: tl.first }) });
+			assert.equal(result.status, "fail");
+			const f = result.findings.find((x) => x.part === "throughline-server");
+			assert.equal(f?.result, "main-lacks-installed");
+			assert.deepEqual(f?.files, ["apps/server/src/only-installed.ts"]);
+			assert.match(rowMessage(result), /^REGRESSED · .*throughline-server: .*lacks installed work .*only-installed\.ts/);
+		} finally {
+			await live.close();
+			await server.close();
+		}
+	});
+
+	test("Pi main rewritten without the installed commit is REGRESSED on the row", async () => {
+		const fork = fakeFork();
+		const before = git(fork, "rev-parse", "HEAD");
+		commit(fork, { "throughline/durable-agent/src/y.ts": "y\n" });
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		install(fork, runtime);
+		git(fork, "reset", "-q", "--hard", before);
+		const { env, live } = await fixtureEnv(runtime);
+		try {
+			const result = await check(runtime, env);
+			assert.equal(result.status, "fail");
+			assert.equal(result.findings.find((f) => f.part === "pi-agent")?.result, "main-lacks-installed");
+			assert.match(rowMessage(result), /^REGRESSED · pi-agent: .*durable-agent\/src\/y\.ts/);
+		} finally {
+			await live.close();
+		}
+	});
+
+	test("Pi main reverting installed work is still reported on the row (labelled main-ahead)", async () => {
+		const fork = fakeFork();
+		commit(fork, { "throughline/durable-agent/src/y.ts": "y\n" });
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		install(fork, runtime);
+		git(fork, "rm", "-q", "throughline/durable-agent/src/y.ts");
+		git(fork, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "revert y");
+		const { env, live } = await fixtureEnv(runtime);
+		try {
+			const result = await check(runtime, env);
+			assert.notEqual(result.status, "ok");
+			const f = result.findings.find((x) => x.part === "pi-agent");
+			assert.deepEqual(f?.files, ["throughline/durable-agent/src/y.ts"]);
+			assert.equal(f?.result, "main-ahead", "a revert on main is classed main-ahead (warn), not main-lacks-installed (fail)");
+		} finally {
+			await live.close();
+		}
+	});
+
+	test("--service writes the Health Hub row atomically with status, message and check_version", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-guard-row-"));
+		const row = join(dir, "services/pi-durable-guard.json");
+		const run = spawnSync(process.execPath, [fileURLToPath(new URL("../install/runtime.ts", import.meta.url)), "check", "--runtime", join(dir, "empty"), "--service", row], { encoding: "utf8" });
+		assert.equal(run.status, 1, run.stderr);
+		const written = JSON.parse(readFileSync(row, "utf8")) as { name: string; status: string; message: string; check_version: string };
+		assert.equal(written.name, "pi-durable-guard");
+		assert.equal(written.status, "fail");
+		assert.match(written.message, /^REGRESSED · no installed agent program/);
+		assert.equal(written.check_version, "drift-by-file.v2");
+	});
+});
