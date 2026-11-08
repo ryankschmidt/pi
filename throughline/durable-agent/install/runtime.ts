@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 // Installs the Pi Durable agent program into a versioned, read-only runtime folder, and checks that the
-// working setup is still in place (Nov 7, 2026).
+// working setup is still in place and that both forks' main lines hold what is installed (Nov 7-8, 2026).
 //
 // Live ThroughLine Pi threads start `ryan-pi agent`, which runs the agent program's main.ts. Running it from the
 // Pi fork's working tree meant any edit, branch switch, rebuild or upstream fold there changed every live thread at
-// its next start. This program copies what the agent program needs (its own folder, the workspace packages' built
-// dist, node_modules) into <runtime>/versions/<id>/, makes it read-only, pins its hash, and points
-// <runtime>/current at it. The launcher's agent path is <runtime>/current/throughline/durable-agent/src/main.ts.
+// its next start. This program builds the fork (npm run build:offline), copies what the agent program needs (its own
+// folder, the workspace packages' built dist, node_modules) into <runtime>/versions/<id>/, makes it read-only, pins
+// its hash, and points <runtime>/current at it. The launcher's agent path is
+// <runtime>/current/throughline/durable-agent/src/main.ts.
 //
-//   node install/runtime.ts install  [--from <pi fork root>] [--runtime <dir>] [--throughline-commit <sha>] [--skip-tests]
+//   node install/runtime.ts install  [--from <pi fork root>] [--runtime <dir>] [--skip-tests]
 //   node install/runtime.ts rollback [--runtime <dir>]
 //   node install/runtime.ts check    [--runtime <dir>] [--service <health hub service json>] [--json]
 //
-// check exits 0 when everything holds, 1 when something regressed; with --service it writes a Health Hub row.
+// check also measures drift between each installed part and its fork's main (install/drift.ts). It exits 0 when
+// everything holds, 1 on drift or a regression, 3 when it could not run; with --service it writes a Health Hub row.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,18 +37,15 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { compare, DESCRIPTOR_URL, type Finding, git, serverFinding, shellFinding } from "./drift.ts";
 
 export const PIN_SCHEMA = "throughline.pi-durable-agent-pin.v1";
+/** Shown on the row and in --json, so a rollback to a copy with an older guard is visible. */
+export const CHECK_VERSION = "drift-by-file.v2";
 const HOME = homedir();
 export const DEFAULT_RUNTIME = join(HOME, ".local/share/pi-durable-agent");
 const DEFAULT_FROM = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const ENTRY = "throughline/durable-agent/src/main.ts";
-const APP_ASAR = "/Applications/ThroughLine.app/Contents/Resources/app.asar";
-const THROUGHLINE_FORK = join(HOME, "throughline");
-const STATIC_CONFIG = join(HOME, ".local/state/ryan/fccl/static-shim-config.sh");
-const LAUNCHER = join(HOME, ".local/bin/ryan-pi");
-// Strings that exist only in ThroughLine's Pi Durable client (apps/server/src/throughline/pi/durable/).
-const DURABLE_CLIENT_MARKERS = ["Pi Durable agent program exited", "routePiAdapter"];
 
 /** What the copy holds: the top-level paths taken from the Pi fork root. */
 const COPIED = ["package.json", "node_modules", "packages", "throughline/durable-agent"];
@@ -68,7 +67,6 @@ export interface Pin {
 	installed_at: string;
 	pi_fork: string;
 	pi_commit: string;
-	throughline_commit: string | null;
 	program_sha256: string;
 	program_files: number;
 	tree_sha256: string;
@@ -92,10 +90,6 @@ export function treeHash(base: string, roots: string[]): { sha256: string; files
 	return { sha256: createHash("sha256").update(lines.join("\n")).digest("hex"), files: lines.length };
 }
 
-function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
-
 function setWritable(path: string, writable: boolean): void {
 	const st = lstatSync(path);
 	if (st.isSymbolicLink()) return;
@@ -116,17 +110,22 @@ export function readPin(runtime: string): Pin | null {
 	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Pin) : null;
 }
 
-export function install(from: string, runtime: string, throughlineCommit: string | null, options: { runTests?: boolean } = {}): Pin {
-	const dirty = git(from, "status", "--porcelain", "--untracked-files=no");
-	if (dirty) {
-		throw new Error(
-			`refused: the Pi fork at ${from} has uncommitted changes to tracked files:\n${dirty}\n` +
-				"The installed agent program must be a commit on the fork's main, so a later build from main carries it. Commit or set them aside, then install again.",
-		);
-	}
+/** Installs the build of the Pi fork's main commit as a new read-only copy and points current at it. */
+export function install(from: string, runtime: string, options: { runTests?: boolean } = {}): Pin {
+	refuseUnclean(from, "before the build");
 	const branch = git(from, "rev-parse", "--abbrev-ref", "HEAD");
 	if (branch !== "main") throw new Error(`refused: the Pi fork is on ${branch}; install only from main.`);
 	const commit = git(from, "rev-parse", "HEAD");
+	// The workspace packages' dist is gitignored, so it is rebuilt from the commit's source rather than copied as found:
+	// a stale dist would run while the pin names a commit whose source differs.
+	try {
+		execFileSync("npm", ["run", "build:offline"], { cwd: from, stdio: "pipe" });
+	} catch (error) {
+		const failed = error as { stdout?: Buffer; stderr?: Buffer };
+		const out = `${String(failed.stdout ?? "")}${String(failed.stderr ?? "")}`.trim().split("\n").slice(-20);
+		throw new Error(`refused: npm run build:offline failed in ${from}; current is unchanged:\n${out.join("\n")}`);
+	}
+	refuseUnclean(from, "after the build");
 	const previous = readPin(runtime)?.id ?? null;
 	const id = `${commit.slice(0, 12)}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
 	const target = join(runtime, "versions", id);
@@ -154,7 +153,6 @@ export function install(from: string, runtime: string, throughlineCommit: string
 		installed_at: new Date().toISOString(),
 		pi_fork: from,
 		pi_commit: commit,
-		throughline_commit: throughlineCommit,
 		program_sha256: program.sha256,
 		program_files: program.files,
 		tree_sha256: tree.sha256,
@@ -168,6 +166,22 @@ export function install(from: string, runtime: string, throughlineCommit: string
 	return pin;
 }
 
+/**
+ * Refuses a fork whose working tree is not exactly its commit: changed tracked files anywhere, or files git neither
+ * tracks nor ignores under the copied paths (they would be copied and run while the pin names a commit without them).
+ */
+function refuseUnclean(from: string, when: string): void {
+	const dirty = git(from, "status", "--porcelain", "--untracked-files=no");
+	const untracked = git(from, "status", "--porcelain", "--untracked-files=all", "--", ...COPIED.filter((p) => p !== "node_modules"))
+		.split("\n")
+		.filter((line) => line.startsWith("??"));
+	if (!dirty && !untracked.length) return;
+	throw new Error(
+		`refused: ${when}, the Pi fork at ${from} differs from its commit:\n${[dirty, ...untracked].filter(Boolean).join("\n")}\n` +
+			"The installed agent program must be the build of a commit on the fork's main, so a later build from main carries it. Commit or set them aside, then install again.",
+	);
+}
+
 export function rollback(runtime: string): Pin {
 	const pin = readPin(runtime);
 	if (!pin?.previous) throw new Error("refused: the current install names no previous version to go back to.");
@@ -178,11 +192,33 @@ export function rollback(runtime: string): Pin {
 	return readPin(runtime) as Pin;
 }
 
+/** Overall status: fail on a regression, lost installed work or an unknown identity; warn on main ahead or an unread server. */
+export type CheckStatus = "ok" | "warn" | "fail";
+
 export interface CheckResult {
-	ok: boolean;
+	status: CheckStatus;
 	problems: string[];
+	findings: Finding[];
 	facts: Record<string, unknown>;
 }
+
+/** Where check reads the setup from; tests point these at fixtures. */
+export interface CheckEnv {
+	throughlineFork: string;
+	appAsar: string;
+	descriptorUrl: string;
+	staticConfig: string;
+	launcher: string;
+}
+
+/** The live Mac setup. */
+export const DEFAULT_CHECK_ENV: CheckEnv = {
+	throughlineFork: join(HOME, "throughline"),
+	appAsar: "/Applications/ThroughLine.app/Contents/Resources/app.asar",
+	descriptorUrl: DESCRIPTOR_URL,
+	staticConfig: join(HOME, ".local/state/ryan/fccl/static-shim-config.sh"),
+	launcher: join(HOME, ".local/bin/ryan-pi"),
+};
 
 function shellValue(file: string, name: string): string | null {
 	if (!existsSync(file)) return null;
@@ -190,9 +226,11 @@ function shellValue(file: string, name: string): string | null {
 	return m ? m[1] : null;
 }
 
-export function check(runtime: string): CheckResult {
+/** Checks the installed copy, the launcher and ThroughLine, and measures each installed part against its fork's main. */
+export async function check(runtime: string, env: CheckEnv = DEFAULT_CHECK_ENV): Promise<CheckResult> {
 	const problems: string[] = [];
-	const facts: Record<string, unknown> = {};
+	const findings: Finding[] = [];
+	const facts: Record<string, unknown> = { check_version: CHECK_VERSION };
 	const expectedEntry = join(runtime, "current", ENTRY);
 	const pin = readPin(runtime);
 	if (!pin) {
@@ -207,46 +245,69 @@ export function check(runtime: string): CheckResult {
 			problems.push(`the installed agent program changed after install (hash ${program.sha256.slice(0, 12)}, pinned ${pin.program_sha256.slice(0, 12)})`);
 		}
 		if (statSync(join(versionDir, ENTRY)).mode & 0o222) problems.push("the installed agent program is writable again");
-		try {
-			git(pin.pi_fork, "merge-base", "--is-ancestor", pin.pi_commit, "main");
-		} catch {
-			problems.push(`the Pi fork's main no longer contains the installed commit ${pin.pi_commit.slice(0, 12)}`);
-		}
-		if (pin.throughline_commit) {
-			try {
-				git(THROUGHLINE_FORK, "merge-base", "--is-ancestor", pin.throughline_commit, "main");
-			} catch {
-				problems.push(`the ThroughLine fork's main no longer contains the installed server build ${pin.throughline_commit.slice(0, 12)}`);
-			}
-		}
+		findings.push(compare("pi-agent", pin.pi_fork, pin.pi_commit, `pi_commit in ${join(versionDir, "Pin.json")}`));
 	}
-	const node = shellValue(STATIC_CONFIG, "RYAN_FCCL_REAL_NODE");
+	const node = shellValue(env.staticConfig, "RYAN_FCCL_REAL_NODE");
 	facts.launcher_node = node;
 	if (!node || !existsSync(node)) problems.push(`the node the launcher runs the agent with is missing (${node ?? "unset"}); a Homebrew node upgrade removes old versions`);
-	const configured = shellValue(STATIC_CONFIG, "RYAN_FCCL_PI_DURABLE_AGENT");
-	const embedded = shellValue(LAUNCHER, "EMBEDDED_PI_DURABLE_AGENT");
+	const configured = shellValue(env.staticConfig, "RYAN_FCCL_PI_DURABLE_AGENT");
+	const embedded = shellValue(env.launcher, "EMBEDDED_PI_DURABLE_AGENT");
 	facts.launcher_agent_path = configured;
 	if (configured !== expectedEntry) problems.push(`the launcher's agent path is ${configured ?? "unset"}, expected ${expectedEntry}`);
 	if (embedded !== expectedEntry) problems.push(`the launcher's built-in agent path is ${embedded ?? "unset"}, expected ${expectedEntry}`);
-	if (!existsSync(APP_ASAR)) {
-		problems.push(`ThroughLine is not installed at ${APP_ASAR}`);
+	const server = await serverFinding(env.throughlineFork, env.descriptorUrl);
+	findings.push(server.finding);
+	if (server.problem) problems.push(server.problem);
+	if (!existsSync(env.appAsar)) {
+		problems.push(`ThroughLine is not installed at ${env.appAsar}`);
 	} else {
-		const asar = readFileSync(APP_ASAR);
-		const missing = DURABLE_CLIENT_MARKERS.filter((m) => asar.indexOf(m) < 0);
-		facts.app_has_durable_client = missing.length === 0;
-		if (missing.length) problems.push("the installed ThroughLine app lacks the Pi Durable client; Durable threads will not start");
+		const shell = shellFinding(env.throughlineFork, env.appAsar);
+		findings.push(shell.finding);
+		problems.push(...shell.problems);
 	}
-	return { ok: problems.length === 0, problems, facts };
+	return { status: statusOf(problems, findings), problems, findings, facts };
+}
+
+function statusOf(problems: string[], findings: Finding[]): CheckStatus {
+	if (problems.length || findings.some((f) => f.result === "unknown" || f.result === "main-lacks-installed")) return "fail";
+	return findings.some((f) => f.result === "main-ahead" || f.result === "unread") ? "warn" : "ok";
+}
+
+/** The Health Hub row text, generated from the findings: DRIFT for warn, REGRESSED for fail. */
+export function rowMessage(result: CheckResult): string {
+	if (result.status === "ok") {
+		return `holds · agent ${String(result.facts.version ?? "").slice(0, 12)} pinned and read-only · launcher path right · ${result.findings.map(describeFinding).join(" · ")}`;
+	}
+	const drift = result.findings.filter((f) => f.result !== "equal").map(describeFinding);
+	return `${result.status === "fail" ? "REGRESSED" : "DRIFT"} · ${[...result.problems, ...drift].join(" · ")}`;
+}
+
+const SHOWN_FILES = 3;
+
+function describeFinding(f: Finding): string {
+	const at = (c: string | null) => (c ? c.slice(0, 12) : "none");
+	const files = f.files.slice(0, SHOWN_FILES).join(", ") + (f.files.length > SHOWN_FILES ? ` (+${f.files.length - SHOWN_FILES} more)` : "");
+	switch (f.result) {
+		case "equal":
+			return `${f.part} ${at(f.installed_commit)} equal to main`;
+		case "main-ahead":
+			return `${f.part}: main ${at(f.main_commit)} is ${f.commits} commit(s) ahead of installed ${at(f.installed_commit)} in ${files}; the next install puts them on live threads at once`;
+		case "main-lacks-installed":
+			return `${f.part}: main ${at(f.main_commit)} lacks installed work from ${at(f.installed_commit)} in ${files}; the next install from main would drop it`;
+		case "unknown":
+			return `${f.part}: installed identity unknown (${f.detail ?? f.identity_source}); drift cannot be measured`;
+		case "unread":
+			return `${f.part}: not read (${f.detail ?? f.identity_source})`;
+	}
 }
 
 function writeService(file: string, result: CheckResult): void {
 	const row = {
 		name: "pi-durable-guard",
 		display_name: "Pi Durable setup",
-		status: result.ok ? "ok" : "fail",
-		message: result.ok
-			? `holds · agent ${String(result.facts.version ?? "").slice(0, 12)} pinned and read-only · launcher path right · app has the Durable client`
-			: `REGRESSED · ${result.problems.join(" · ")}`,
+		status: result.status,
+		message: rowMessage(result),
+		check_version: CHECK_VERSION,
 		timestamp: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
 		icon: "🧷",
 	};
@@ -256,13 +317,12 @@ function writeService(file: string, result: CheckResult): void {
 	renameSync(tmp, file);
 }
 
-function main(): void {
+async function main(): Promise<void> {
 	const { positionals, values } = parseArgs({
 		allowPositionals: true,
 		options: {
 			from: { type: "string", default: DEFAULT_FROM },
 			runtime: { type: "string", default: DEFAULT_RUNTIME },
-			"throughline-commit": { type: "string" },
 			service: { type: "string" },
 			json: { type: "boolean", default: false },
 			"skip-tests": { type: "boolean", default: false },
@@ -272,25 +332,25 @@ function main(): void {
 	const verb = positionals[0];
 	try {
 		if (verb === "install") {
-			const pin = install(resolve(values.from as string), runtime, (values["throughline-commit"] as string) ?? null, { runTests: !values["skip-tests"] });
+			const pin = install(resolve(values.from as string), runtime, { runTests: !values["skip-tests"] });
 			console.log(JSON.stringify(pin, null, 2));
 		} else if (verb === "rollback") {
 			console.log(JSON.stringify(rollback(runtime), null, 2));
 		} else if (verb === "check") {
-			const result = check(runtime);
+			const result = await check(runtime);
 			if (values.service) writeService(values.service as string, result);
-			console.log(values.json ? JSON.stringify(result, null, 2) : result.ok ? "pi-durable-guard: holds" : `pi-durable-guard: REGRESSED\n- ${result.problems.join("\n- ")}`);
-			process.exitCode = result.ok ? 0 : 1;
+			console.log(values.json ? JSON.stringify(result, null, 2) : `pi-durable-guard: ${rowMessage(result)}`);
+			process.exitCode = result.status === "ok" ? 0 : 1;
 		} else {
-			console.error("usage: runtime.ts install|rollback|check [--runtime <dir>] [--from <pi root>] [--throughline-commit <sha>] [--service <file>] [--json]");
+			console.error("usage: runtime.ts install|rollback|check [--runtime <dir>] [--from <pi root>] [--service <file>] [--json] [--skip-tests]");
 			process.exitCode = 2;
 		}
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
-		// A check that could not run exits 3, so the Health Hub adapter tells it apart from a check that found a regression.
+		// A check that could not run exits 3, so the Health Hub adapter tells it apart from a check that found drift or a regression.
 		process.exitCode = verb === "check" ? 3 : 1;
 	}
 }
 
 // Compared through realpath: the adapter runs this file through the <runtime>/current link, while import.meta.url is resolved.
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();
