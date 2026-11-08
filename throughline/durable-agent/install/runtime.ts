@@ -4,12 +4,14 @@
 //
 // Live ThroughLine Pi threads start `ryan-pi agent`, which runs the agent program's main.ts. Running it from the
 // Pi fork's working tree meant any edit, branch switch, rebuild or upstream fold there changed every live thread at
-// its next start. This program builds the fork (npm run build:offline), copies what the agent program needs (its own
-// folder, the workspace packages' built dist, node_modules) into <runtime>/versions/<id>/, makes it read-only, pins
-// its hash, and points <runtime>/current at it. The launcher's agent path is
+// its next start. This program exports the commit refs/heads/main names (git archive) into a staging folder, brings in
+// the fork's node_modules only when they match that commit's package-lock.json, builds and tests inside the staging
+// folder (npm run build:offline), makes it read-only, pins its hash, renames it to <runtime>/versions/<id>/ and points
+// <runtime>/current at it. The copy is a function of the commit: the shared fork checkout other sessions use is never
+// built or changed, and its uncommitted or untracked files cannot reach the copy. The launcher's agent path is
 // <runtime>/current/throughline/durable-agent/src/main.ts.
 //
-//   node install/runtime.ts install  [--from <pi fork root>] [--runtime <dir>] [--skip-tests]
+//   node install/runtime.ts install  [--from <pi fork>] [--runtime <dir>] [--skip-tests]
 //   node install/runtime.ts rollback [--runtime <dir>]
 //   node install/runtime.ts check    [--runtime <dir>] [--service <health hub service json>] [--json]
 //
@@ -37,18 +39,16 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { compare, DESCRIPTOR_URL, type Finding, git, serverFinding, shellFinding } from "./drift.ts";
+import { COPIED, compare, DESCRIPTOR_URL, type Finding, git, serverFinding, shellFinding } from "./drift.ts";
 
 export const PIN_SCHEMA = "throughline.pi-durable-agent-pin.v1";
 /** Shown on the row and in --json, so a rollback to a copy with an older guard is visible. */
-export const CHECK_VERSION = "drift-by-file.v2";
+export const CHECK_VERSION = "drift-by-content.v3";
 const HOME = homedir();
 export const DEFAULT_RUNTIME = join(HOME, ".local/share/pi-durable-agent");
 const DEFAULT_FROM = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const ENTRY = "throughline/durable-agent/src/main.ts";
 
-/** What the copy holds: the top-level paths taken from the Pi fork root. */
-const COPIED = ["package.json", "node_modules", "packages", "throughline/durable-agent"];
 /** The agent program's own tests, run inside a new copy before it is switched in. */
 const AGENT_TESTS = ["test/program.test.ts", "test/carry.test.ts", "test/reaper.test.ts"];
 /** The program hash covers the code that runs: the agent program and every workspace package's dist. */
@@ -77,17 +77,22 @@ export interface Pin {
 
 /** sha256 over sorted "relative path\0kind\0content-hash" lines; symlinks hash their link text. */
 export function treeHash(base: string, roots: string[]): { sha256: string; files: number } {
-	const lines: string[] = [];
+	const lines = [...fileHashes(base, roots)].map(([rel, kindAndHash]) => `${rel}\0${kindAndHash}`).sort();
+	return { sha256: createHash("sha256").update(lines.join("\n")).digest("hex"), files: lines.length };
+}
+
+/** Maps each file and symlink under the roots, relative to base, to "kind\0content-hash" (a symlink hashes its link text). */
+function fileHashes(base: string, roots: string[]): Map<string, string> {
+	const out = new Map<string, string>();
 	const walk = (path: string) => {
 		const st = lstatSync(path);
 		const rel = relative(base, path);
-		if (st.isSymbolicLink()) lines.push(`${rel}\0l\0${readlinkSync(path)}`);
+		if (st.isSymbolicLink()) out.set(rel, `l\0${readlinkSync(path)}`);
 		else if (st.isDirectory()) for (const name of readdirSync(path)) walk(join(path, name));
-		else if (st.isFile()) lines.push(`${rel}\0f\0${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
+		else if (st.isFile()) out.set(rel, `f\0${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
 	};
 	for (const root of roots) if (existsSync(root)) walk(root);
-	lines.sort();
-	return { sha256: createHash("sha256").update(lines.join("\n")).digest("hex"), files: lines.length };
+	return out;
 }
 
 function setWritable(path: string, writable: boolean): void {
@@ -110,76 +115,160 @@ export function readPin(runtime: string): Pin | null {
 	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Pin) : null;
 }
 
-/** Installs the build of the Pi fork's main commit as a new read-only copy and points current at it. */
+/** Installs the build of the commit the Pi fork's refs/heads/main names as a new read-only copy and points current at it. */
 export function install(from: string, runtime: string, options: { runTests?: boolean } = {}): Pin {
-	refuseUnclean(from, "before the build");
-	const branch = git(from, "rev-parse", "--abbrev-ref", "HEAD");
-	if (branch !== "main") throw new Error(`refused: the Pi fork is on ${branch}; install only from main.`);
-	const commit = git(from, "rev-parse", "HEAD");
-	// The workspace packages' dist is gitignored, so it is rebuilt from the commit's source rather than copied as found:
-	// a stale dist would run while the pin names a commit whose source differs.
-	try {
-		execFileSync("npm", ["run", "build:offline"], { cwd: from, stdio: "pipe" });
-	} catch (error) {
-		const failed = error as { stdout?: Buffer; stderr?: Buffer };
-		const out = `${String(failed.stdout ?? "")}${String(failed.stderr ?? "")}`.trim().split("\n").slice(-20);
-		throw new Error(`refused: npm run build:offline failed in ${from}; current is unchanged:\n${out.join("\n")}`);
-	}
-	refuseUnclean(from, "after the build");
+	// Read once: main may move during the build, and the pin must name the commit that was exported.
+	const commit = git(from, "rev-parse", "--verify", "refs/heads/main^{commit}");
 	const previous = readPin(runtime)?.id ?? null;
 	const id = `${commit.slice(0, 12)}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
 	const target = join(runtime, "versions", id);
-	mkdirSync(join(target, "throughline"), { recursive: true });
-	for (const path of COPIED) {
-		// APFS clones: a later edit in the fork never reaches this copy.
-		execFileSync("cp", ["-cR", join(from, path), join(target, dirname(path) === "." ? "" : dirname(path))]);
-	}
-	if (!existsSync(join(target, ENTRY))) throw new Error(`refused: the copy has no ${ENTRY}`);
-	if (options.runTests) {
-		// The copy's own tests run inside the copy before anything points at it; a fold or rebuild that breaks the
-		// agent program is refused here and live threads keep the version they have.
-		try {
-			execFileSync(process.execPath, ["--test", ...AGENT_TESTS], { cwd: join(target, "throughline/durable-agent"), stdio: "pipe" });
-		} catch (error) {
-			const out = String((error as { stdout?: Buffer }).stdout ?? "").split("\n").filter((l) => /✖|^ℹ (pass|fail)/.test(l));
-			throw new Error(`refused: the agent program's tests fail in the new copy (left unused at ${target}; current is unchanged):\n${out.join("\n")}`);
+	const staging = `${target}.staging`;
+	mkdirSync(staging, { recursive: true });
+	try {
+		exportCommit(from, commit, staging);
+		const lock = lockAt(from, commit);
+		if (lock) refuseStaleModules(from, lock);
+		const exported = fileHashes(staging, SOURCES.map((p) => join(staging, p)));
+		for (const path of [...moduleFolders(from, lock), ...UNTRACKED_INPUTS]) {
+			if (!existsSync(join(from, path))) continue;
+			mkdirSync(join(staging, dirname(path)), { recursive: true });
+			// APFS clones: a later change in the fork never reaches this copy.
+			execFileSync("cp", ["-cR", join(from, path), join(staging, dirname(path))]);
 		}
+		run("npm", ["run", "build:offline"], staging, "npm run build:offline failed in the staging copy");
+		refuseRewritten(staging, exported);
+		if (!existsSync(join(staging, ENTRY))) throw new Error(`refused: the copy has no ${ENTRY}`);
+		// The copy's own tests run inside it before anything points at it; a fold or rebuild that breaks the agent
+		// program is refused here and live threads keep the version they have.
+		if (options.runTests) run(process.execPath, ["--test", ...AGENT_TESTS], join(staging, "throughline/durable-agent"), "the agent program's tests fail in the new copy");
+		const program = treeHash(staging, programRoots(staging));
+		const tree = treeHash(staging, COPIED.map((p) => join(staging, p)));
+		const pin: Pin = {
+			schema: PIN_SCHEMA,
+			id,
+			installed_at: new Date().toISOString(),
+			pi_fork: from,
+			pi_commit: commit,
+			program_sha256: program.sha256,
+			program_files: program.files,
+			tree_sha256: tree.sha256,
+			tree_files: tree.files,
+			entry: join(runtime, "current", ENTRY),
+			previous,
+		};
+		writeFileSync(join(staging, "Pin.json"), `${JSON.stringify(pin, null, 2)}\n`);
+		setWritable(staging, false);
+		renameSync(staging, target);
+		pointCurrent(runtime, id);
+		return pin;
+	} catch (error) {
+		if (existsSync(staging)) {
+			setWritable(staging, true);
+			rmSync(staging, { recursive: true, force: true });
+		}
+		throw error;
 	}
-	const program = treeHash(target, programRoots(target));
-	const tree = treeHash(target, COPIED.map((p) => join(target, p)));
-	const pin: Pin = {
-		schema: PIN_SCHEMA,
-		id,
-		installed_at: new Date().toISOString(),
-		pi_fork: from,
-		pi_commit: commit,
-		program_sha256: program.sha256,
-		program_files: program.files,
-		tree_sha256: tree.sha256,
-		tree_files: tree.files,
-		entry: join(runtime, "current", ENTRY),
-		previous,
-	};
-	writeFileSync(join(target, "Pin.json"), `${JSON.stringify(pin, null, 2)}\n`);
-	setWritable(target, false);
-	pointCurrent(runtime, id);
-	return pin;
 }
 
+/** The exported paths whose files must still hold the commit's bytes after the build. */
+const SOURCES = COPIED.filter((path) => path !== "node_modules");
 /**
- * Refuses a fork whose working tree is not exactly its commit: changed tracked files anywhere, or files git neither
- * tracks nor ignores under the copied paths (they would be copied and run while the pin names a commit without them).
+ * Build inputs git does not track, taken from the fork as found. The ai package's build:offline runs check:model-data,
+ * which refuses model data that does not match the commit's catalog.
  */
-function refuseUnclean(from: string, when: string): void {
-	const dirty = git(from, "status", "--porcelain", "--untracked-files=no");
-	const untracked = git(from, "status", "--porcelain", "--untracked-files=all", "--", ...COPIED.filter((p) => p !== "node_modules"))
-		.split("\n")
-		.filter((line) => line.startsWith("??"));
-	if (!dirty && !untracked.length) return;
-	throw new Error(
-		`refused: ${when}, the Pi fork at ${from} differs from its commit:\n${[dirty, ...untracked].filter(Boolean).join("\n")}\n` +
-			"The installed agent program must be the build of a commit on the fork's main, so a later build from main carries it. Commit or set them aside, then install again.",
-	);
+const UNTRACKED_INPUTS = ["packages/ai/src/providers/data"];
+
+/** Writes the commit's tracked tree into a folder through git archive; nothing uncommitted or untracked can reach it. */
+function exportCommit(from: string, commit: string, into: string): void {
+	const tar = `${into}.tar`;
+	try {
+		git(from, "archive", "--format=tar", "-o", tar, commit);
+		execFileSync("tar", ["-xf", tar, "-C", into]);
+	} finally {
+		rmSync(tar, { force: true });
+	}
+}
+
+interface LockEntry {
+	version?: string;
+	resolved?: string;
+	integrity?: string;
+	link?: boolean;
+	optional?: boolean;
+	devOptional?: boolean;
+	peer?: boolean;
+}
+
+type LockPackages = Record<string, LockEntry>;
+
+/** The commit's package-lock.json packages, or null when the commit has none. */
+function lockAt(from: string, commit: string): LockPackages | null {
+	let text: string;
+	try {
+		text = git(from, "show", `${commit}:package-lock.json`);
+	} catch {
+		return null;
+	}
+	// File input written by npm: only its packages map is read.
+	return (JSON.parse(text) as { packages?: LockPackages }).packages ?? {};
+}
+
+const LOCK_FIELDS = ["version", "resolved", "integrity", "link"] as const;
+
+/**
+ * Refuses node_modules that are not what the commit's package-lock.json installs, read from npm's own record of what
+ * it installed (node_modules/.package-lock.json): the copy would run dependencies the commit does not name.
+ */
+function refuseStaleModules(from: string, lock: LockPackages): void {
+	const hiddenFile = join(from, "node_modules/.package-lock.json");
+	if (!existsSync(hiddenFile)) {
+		throw new Error(`refused: ${from} has no node_modules/.package-lock.json, so its node_modules cannot be matched to the commit; run npm ci --ignore-scripts there, then install again. Current is unchanged.`);
+	}
+	// File input written by npm: only its packages map is read.
+	const installed = (JSON.parse(readFileSync(hiddenFile, "utf8")) as { packages?: LockPackages }).packages ?? {};
+	const differs: string[] = [];
+	for (const [key, want] of Object.entries(lock)) {
+		if (!key) continue;
+		const have = installed[key];
+		if (!have) {
+			if (!(want.optional || want.devOptional || want.peer)) differs.push(`${key} is not installed`);
+		} else if (LOCK_FIELDS.some((field) => want[field] !== have[field])) {
+			differs.push(`${key} is installed as ${have.version ?? have.resolved ?? "?"}, the commit names ${want.version ?? want.resolved ?? "?"}`);
+		}
+	}
+	for (const key of Object.keys(installed)) if (key && !(key in lock)) differs.push(`${key} is installed but not in the commit's package-lock.json`);
+	if (!differs.length) return;
+	const shown = differs.slice(0, 10).join("\n") + (differs.length > 10 ? `\n(+${differs.length - 10} more)` : "");
+	throw new Error(`refused: ${from}/node_modules does not match the commit's package-lock.json; current is unchanged:\n${shown}\nRun npm ci --ignore-scripts in the fork, then install again.`);
+}
+
+/** The node_modules folders the lockfile installs: the root one and each workspace's own, as the fork holds them. */
+function moduleFolders(from: string, lock: LockPackages | null): string[] {
+	const prefixes = new Set([""]);
+	for (const key of Object.keys(lock ?? {})) {
+		const at = key.indexOf("node_modules/");
+		if (at > 0) prefixes.add(key.slice(0, at));
+	}
+	return [...prefixes].map((prefix) => `${prefix}node_modules`).filter((path) => existsSync(join(from, path)));
+}
+
+/** Runs a step inside the staging copy; on failure throws a refusal carrying the end of its output. */
+function run(command: string, args: string[], cwd: string, what: string): void {
+	try {
+		execFileSync(command, args, { cwd, stdio: "pipe" });
+	} catch (error) {
+		const failed = error as { stdout?: Buffer; stderr?: Buffer };
+		const out = `${String(failed.stdout ?? "")}${String(failed.stderr ?? "")}`.trim().split("\n").slice(-20);
+		throw new Error(`refused: ${what}; current is unchanged:\n${out.join("\n")}`);
+	}
+}
+
+/** Refuses a build that changed or removed an exported file: the copy must hold the commit's source as exported. */
+function refuseRewritten(staging: string, exported: Map<string, string>): void {
+	const after = fileHashes(staging, SOURCES.map((p) => join(staging, p)));
+	const rewritten = [...exported].filter(([rel, hash]) => after.get(rel) !== hash).map(([rel]) => rel);
+	if (!rewritten.length) return;
+	throw new Error(`refused: the build rewrote or removed committed files in the copy, so it would not run the commit's source; current is unchanged:\n${rewritten.slice(0, 10).join("\n")}`);
 }
 
 export function rollback(runtime: string): Pin {
@@ -261,9 +350,7 @@ export async function check(runtime: string, env: CheckEnv = DEFAULT_CHECK_ENV):
 	if (!existsSync(env.appAsar)) {
 		problems.push(`ThroughLine is not installed at ${env.appAsar}`);
 	} else {
-		const shell = shellFinding(env.throughlineFork, env.appAsar);
-		findings.push(shell.finding);
-		problems.push(...shell.problems);
+		findings.push(shellFinding(env.throughlineFork, env.appAsar));
 	}
 	return { status: statusOf(problems, findings), problems, findings, facts };
 }

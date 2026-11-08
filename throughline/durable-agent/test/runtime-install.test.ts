@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ASAR_SOURCES, compare, git, SCOPES, serverFinding, shellFinding } from "../install/drift.ts";
+import { COPIED, compare, git, inScope, serverFinding, shellFinding } from "../install/drift.ts";
 import { type CheckEnv, check, install, readPin, rollback, rowMessage } from "../install/runtime.ts";
 
 /** Writes files into a directory, creating parents. */
@@ -51,15 +51,19 @@ function fakeFork(build = BUILD): string {
 	return root;
 }
 
+/** The installed copy's agent entry for a pin. */
+const entryOf = (runtime: string, id: string) => join(runtime, "versions", id, "throughline/durable-agent/src/main.ts");
+
 describe("install", () => {
 	test("copies the program read-only and pins it; check sees an edit; rollback returns to the previous copy", async () => {
 		const fork = fakeFork();
 		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
 		const first = install(fork, runtime);
 		assert.equal(readlinkSync(join(runtime, "current")), join("versions", first.id));
-		const entry = join(runtime, "versions", first.id, "throughline/durable-agent/src/main.ts");
+		const entry = entryOf(runtime, first.id);
 		assert.equal(statSync(entry).mode & 0o222, 0, "the installed entry is read-only");
 		assert.equal(readlinkSync(join(runtime, "versions", first.id, "node_modules/@earendil-works/pi-durable")), "../../packages/durable");
+		assert.deepEqual(readdirSync(join(runtime, "versions")), [first.id], "no staging folder or archive is left behind");
 
 		// An edit in the fork after install does not reach the installed copy.
 		writeFileSync(join(fork, "throughline/durable-agent/src/main.ts"), 'console.log("edited");\n');
@@ -79,16 +83,15 @@ describe("install", () => {
 			await live.close();
 		}
 
-		// A dirty fork is refused; a second clean install records the first as previous; rollback returns to it.
-		assert.throws(() => install(fork, runtime), /differs from its commit/);
-		git(fork, "checkout", "--", ".");
+		// The fork's uncommitted edit never reaches a copy; a second install records the first as previous; rollback returns to it.
 		const second = install(fork, runtime);
+		assert.equal(readFileSync(entryOf(runtime, second.id), "utf8"), 'console.log("agent");\n');
 		assert.equal(second.previous, first.id);
 		assert.equal(rollback(runtime).id, first.id);
 		assert.equal(readPin(runtime)?.id, first.id);
 	});
 
-	test("a stale dist is rebuilt from committed source, so the copy holds the rebuilt dist", () => {
+	test("the copy's dist is built from committed source, never taken from the fork", () => {
 		const fork = fakeFork();
 		write(fork, { "packages/durable/dist/index.js": "export const x = 'stale';\n" });
 		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
@@ -96,29 +99,62 @@ describe("install", () => {
 		assert.equal(readFileSync(join(runtime, "versions", pin.id, "packages/durable/dist/index.js"), "utf8"), "export const x = 1;\n");
 	});
 
-	test("an untracked file under the agent program's source is refused and current is unchanged", () => {
+	test("an untracked file in the fork never reaches the copy", () => {
 		const fork = fakeFork();
-		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
-		const first = install(fork, runtime);
 		write(fork, { "throughline/durable-agent/src/extra.ts": "export {};\n" });
-		assert.throws(() => install(fork, runtime), /before the build[\s\S]*durable-agent\/src\/extra\.ts/);
-		assert.equal(readPin(runtime)?.id, first.id);
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		const pin = install(fork, runtime);
+		assert.equal(existsSync(join(runtime, "versions", pin.id, "throughline/durable-agent/src/extra.ts")), false);
 	});
 
-	test("a build that rewrites a tracked file is refused and current is unchanged", () => {
+	test("the pin names the exported commit and the copy holds its source, even when main moves during the build", () => {
+		const fork = fakeFork();
+		// The build itself moves the fork's main: it commits a new main.ts there while the copy is being built.
+		const moving = `${BUILD};const c=require('child_process');f.writeFileSync('${fork}/throughline/durable-agent/src/main.ts','moved');c.execFileSync('git',['-C','${fork}','-c','user.email=t@t','-c','user.name=t','commit','-qam','moved'])`;
+		const exported = commit(fork, { "package.json": JSON.stringify({ name: "pi-monorepo", private: true, scripts: { "build:offline": `node -e "${moving}"` } }) });
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		const pin = install(fork, runtime);
+		assert.equal(pin.pi_commit, exported);
+		assert.notEqual(git(fork, "rev-parse", "refs/heads/main"), exported, "main moved during the build");
+		assert.equal(readFileSync(entryOf(runtime, pin.id), "utf8"), 'console.log("agent");\n');
+	});
+
+	test("a build that rewrites a committed file in the copy is refused, current is unchanged and the staging folder is removed", () => {
 		const fork = fakeFork(`${BUILD};f.writeFileSync('throughline/durable-agent/src/main.ts','rewritten')`);
 		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
-		assert.throws(() => install(fork, runtime), /after the build[\s\S]*main\.ts/);
+		assert.throws(() => install(fork, runtime), /rewrote or removed committed files[\s\S]*main\.ts/);
 		assert.equal(readPin(runtime), null);
+		assert.deepEqual(readdirSync(join(runtime, "versions")), []);
+	});
+
+	test("node_modules that do not match the commit's package-lock.json are refused", () => {
+		const fork = fakeFork();
+		const link = { "node_modules/@earendil-works/pi-durable": { resolved: "packages/durable", link: true } };
+		commit(fork, { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "pi-monorepo" }, ...link } }) });
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		assert.throws(() => install(fork, runtime), /no node_modules\/\.package-lock\.json/);
+		write(fork, { "node_modules/.package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: link }) });
+		const pin = install(fork, runtime);
+		commit(fork, { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "pi-monorepo" }, ...link, "node_modules/left-pad": { version: "1.3.0" } } }) });
+		assert.throws(() => install(fork, runtime), /node_modules\/left-pad is not installed/);
+		assert.equal(readPin(runtime)?.id, pin.id);
+	});
+
+	test("the ai package's untracked model data is brought into the copy for the build", () => {
+		const fork = fakeFork();
+		write(fork, { "packages/ai/src/providers/data/openai.json": "{}" });
+		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+		const pin = install(fork, runtime);
+		assert.equal(readFileSync(join(runtime, "versions", pin.id, "packages/ai/src/providers/data/openai.json"), "utf8"), "{}");
 	});
 });
 
 describe("Pi agent drift by file", () => {
 	const pi = () => repo("pi-drift-", { "package.json": "{}", "throughline/durable-agent/src/main.ts": "1\n", "throughline/hooks/pre-commit": "#\n" });
 
-	test("hooks and the seam ledger moving on main is not drift", () => {
+	test("hooks, the seam ledger, docs and tests moving on main are not drift", () => {
 		const { root, first } = pi();
-		commit(root, { "throughline/hooks/pre-commit": "# 2\n", "throughline-seam.json": "{}" });
+		commit(root, { "throughline/hooks/pre-commit": "# 2\n", "throughline-seam.json": "{}", "docs/a.md": "d\n", "throughline/durable-agent/test/a.test.ts": "t\n" });
 		assert.equal(compare("pi-agent", root, first, "pin").result, "equal");
 	});
 
@@ -149,6 +185,39 @@ describe("Pi agent drift by file", () => {
 		git(root, "reset", "-q", "--hard", first);
 		commit(root, { "throughline/durable-agent/src/y.ts": "y\n" }, "same change, rewritten");
 		assert.equal(compare("pi-agent", root, installed, "pin").result, "equal");
+	});
+
+	test("a new top-level build input is reported by default", () => {
+		const { root, first } = pi();
+		commit(root, { "newtool/build.mjs": "//\n" });
+		const finding = compare("pi-agent", root, first, "pin");
+		assert.equal(finding.result, "main-ahead");
+		assert.deepEqual(finding.files, ["newtool/build.mjs"]);
+	});
+
+	test("main taking a file back to an earlier installed content is main-lacks-installed", () => {
+		const { root } = pi();
+		const installed = commit(root, { "throughline/durable-agent/src/main.ts": "2\n" });
+		commit(root, { "throughline/durable-agent/src/main.ts": "1\n" }, "revert");
+		const finding = compare("pi-agent", root, installed, "pin");
+		assert.equal(finding.result, "main-lacks-installed");
+		assert.deepEqual(finding.files, ["throughline/durable-agent/src/main.ts"]);
+		assert.equal(finding.commits, 1);
+	});
+
+	test("main deleting an installed file is main-lacks-installed", () => {
+		const { root } = pi();
+		const installed = commit(root, { "throughline/durable-agent/src/y.ts": "y\n" });
+		git(root, "rm", "-q", "throughline/durable-agent/src/y.ts");
+		git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "drop y");
+		assert.deepEqual(compare("pi-agent", root, installed, "pin").files, ["throughline/durable-agent/src/y.ts"]);
+		assert.equal(compare("pi-agent", root, installed, "pin").result, "main-lacks-installed");
+	});
+
+	test("every tracked path the installer copies is in the Pi scope; other throughline folders are not", () => {
+		for (const path of COPIED.filter((p) => p !== "node_modules")) assert.ok(inScope("pi-agent", `${path}/src/a.ts`) || inScope("pi-agent", path), path);
+		assert.equal(inScope("pi-agent", "throughline/durable-lab/a.ts"), false);
+		assert.equal(inScope("pi-agent", "packages/coding-agent/CHANGELOG.md"), true, "the agent reads its changelog at run time");
 	});
 
 	test("a commit main does not know is unknown", () => {
@@ -222,28 +291,38 @@ describe("ThroughLine server drift", () => {
 		assert.ok(Date.now() - started < 2_500);
 	});
 
-	test("a running commit without the Durable client is a problem", async () => {
-		const { root } = throughlineFork();
-		git(root, "rm", "-q", "-r", "apps/server/src/throughline");
-		git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "drop client");
-		const live = await descriptor({ serverCommit: git(root, "rev-parse", "HEAD") });
+	test("a serverCommit marked -dirty is unknown: its source is no commit", async () => {
+		const { root, first } = throughlineFork();
+		const live = await descriptor({ serverCommit: `${first}-dirty` });
 		try {
-			assert.match((await serverFinding(root, live.url)).problem ?? "", /no Pi Durable client/);
+			const { finding } = await serverFinding(root, live.url);
+			assert.equal(finding.result, "unknown");
+			assert.match(finding.detail ?? "", /uncommitted changes/);
 		} finally {
 			await live.close();
+		}
+	});
+
+	test("a server that states piDurableClient false is a problem; one that does not state it is noted, not failed", async () => {
+		const { root, first } = throughlineFork();
+		const without = await descriptor({ serverCommit: first, capabilities: { piDurableClient: false } });
+		const silent = await descriptor({ serverCommit: first, capabilities: {} });
+		try {
+			assert.match((await serverFinding(root, without.url)).problem ?? "", /no Pi Durable client/);
+			const quiet = await serverFinding(root, silent.url);
+			assert.equal(quiet.problem, null);
+			assert.match(quiet.finding.detail ?? "", /piDurableClient/);
+		} finally {
+			await without.close();
+			await silent.close();
 		}
 	});
 });
 
 /** Writes a minimal asar: its header, then package.json as the only file body. */
-function asar(dir: string, packageJson: object, extraTop: string[] = []): string {
+function asar(dir: string, packageJson: object): string {
 	const body = Buffer.from(JSON.stringify(packageJson));
-	const files: Record<string, unknown> = {
-		"package.json": { size: body.length, offset: "0" },
-		apps: { files: { desktop: { files: {} }, server: { files: {} } } },
-		node_modules: { files: {} },
-	};
-	for (const name of extraTop) files[name] = { files: {} };
+	const files = { "package.json": { size: body.length, offset: "0" }, apps: { files: { desktop: { files: {} }, server: { files: {} } } }, node_modules: { files: {} } };
 	const json = Buffer.from(JSON.stringify({ files }));
 	const padded = Math.ceil(json.length / 4) * 4;
 	const pickle = Buffer.alloc(8 + padded);
@@ -259,29 +338,26 @@ function asar(dir: string, packageJson: object, extraTop: string[] = []): string
 }
 
 describe("ThroughLine shell drift", () => {
-	test("t3codeCommitHash is read; desktop changes are main-ahead, mobile changes are not", () => {
+	test("t3codeCommitHash is read; desktop changes are main-ahead, mobile and server changes are not", () => {
 		const { root, first } = throughlineFork();
 		const archive = asar(mkdtempSync(join(tmpdir(), "tl-asar-")), { t3codeCommitHash: first.slice(0, 12) });
-		commit(root, { "apps/mobile/a.ts": "2\n" });
-		const equal = shellFinding(root, archive);
-		assert.equal(equal.finding.result, "equal");
-		assert.deepEqual(equal.problems, []);
+		commit(root, { "apps/mobile/a.ts": "2\n", "apps/server/src/main.ts": "2\n" });
+		assert.equal(shellFinding(root, archive).result, "equal");
 		commit(root, { "apps/desktop/a.ts": "a\n" });
-		const ahead = shellFinding(root, archive).finding;
+		const ahead = shellFinding(root, archive);
 		assert.equal(ahead.result, "main-ahead");
 		assert.equal(ahead.installed_commit, first);
 		assert.deepEqual(ahead.files, ["apps/desktop/a.ts"]);
 	});
 
-	test("a packaged entry no scope covers fails and is named", () => {
-		const { root, first } = throughlineFork();
-		const archive = asar(mkdtempSync(join(tmpdir(), "tl-asar-")), { t3codeCommitHash: first }, ["extra"]);
-		assert.deepEqual(shellFinding(root, archive).problems, ["app.asar packages extra, which no drift scope covers"]);
-	});
-
-	test("every packaged entry's source sits in a ThroughLine scope", () => {
-		const covered = [...SCOPES["throughline-server"], ...SCOPES["throughline-shell"]];
-		for (const source of Object.values(ASAR_SOURCES)) assert.ok(covered.includes(source), source);
+	test("scripts/ counts for both server and shell; a new top-level folder is reported by default", () => {
+		for (const path of ["scripts/build-desktop-artifact.ts", "native/x.c"]) {
+			assert.ok(inScope("throughline-server", path), path);
+			assert.ok(inScope("throughline-shell", path), path);
+		}
+		assert.equal(inScope("throughline-shell", "apps/web/src/a.ts"), false);
+		assert.equal(inScope("throughline-server", "apps/desktop/src/a.ts"), false);
+		assert.equal(inScope("throughline-server", "packages/x/src/testing/kit.ts"), false);
 	});
 });
 
@@ -403,7 +479,7 @@ describe("check: drift in both forks and both directions reaches the row", () =>
 		}
 	});
 
-	test("Pi main reverting installed work is still reported on the row (labelled main-ahead)", async () => {
+	test("Pi main reverting installed work is REGRESSED on the row", async () => {
 		const fork = fakeFork();
 		commit(fork, { "throughline/durable-agent/src/y.ts": "y\n" });
 		const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
@@ -413,10 +489,11 @@ describe("check: drift in both forks and both directions reaches the row", () =>
 		const { env, live } = await fixtureEnv(runtime);
 		try {
 			const result = await check(runtime, env);
-			assert.notEqual(result.status, "ok");
+			assert.equal(result.status, "fail");
 			const f = result.findings.find((x) => x.part === "pi-agent");
 			assert.deepEqual(f?.files, ["throughline/durable-agent/src/y.ts"]);
-			assert.equal(f?.result, "main-ahead", "a revert on main is classed main-ahead (warn), not main-lacks-installed (fail)");
+			assert.equal(f?.result, "main-lacks-installed");
+			assert.match(rowMessage(result), /^REGRESSED · pi-agent: .*the next install from main would drop it/);
 		} finally {
 			await live.close();
 		}
@@ -431,6 +508,6 @@ describe("check: drift in both forks and both directions reaches the row", () =>
 		assert.equal(written.name, "pi-durable-guard");
 		assert.equal(written.status, "fail");
 		assert.match(written.message, /^REGRESSED · no installed agent program/);
-		assert.equal(written.check_version, "drift-by-file.v2");
+		assert.equal(written.check_version, "drift-by-content.v3");
 	});
 });
