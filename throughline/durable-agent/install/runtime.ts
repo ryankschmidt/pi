@@ -157,14 +157,17 @@ export function install(from: string, runtime: string, options: { runTests?: boo
 			previous,
 		};
 		writeFileSync(join(staging, "Pin.json"), `${JSON.stringify(pin, null, 2)}\n`);
-		setWritable(staging, false);
+		// macOS refuses to rename a directory that is not writable (its ".." entry changes), so the copy is renamed
+		// first and made read-only before anything points at it.
 		renameSync(staging, target);
+		setWritable(target, false);
 		pointCurrent(runtime, id);
 		return pin;
 	} catch (error) {
-		if (existsSync(staging)) {
-			setWritable(staging, true);
-			rmSync(staging, { recursive: true, force: true });
+		for (const leftover of [staging, target]) {
+			if (!existsSync(leftover) || readPin(runtime)?.id === id) continue;
+			setWritable(leftover, true);
+			rmSync(leftover, { recursive: true, force: true });
 		}
 		throw error;
 	}
