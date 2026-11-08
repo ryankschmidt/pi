@@ -425,3 +425,64 @@ for (const shape of AGENT_DIRS) {
 	});
 }
 
+
+// Behavior check, Nov 8, 2026: the approval half of the done test on a Codex model. A question still open when the
+// program is killed comes back after the restart under the same key, an accepted call runs once, and a declined call
+// is blocked with ThroughLine's decline text, which reaches the model as the call's output.
+test("Codex (catalog model): an approval open at a kill is asked again with the same key; accept runs once, decline reaches the model", { timeout: 90_000 }, async () => {
+	const { store, cwd } = await fresh();
+	const endpoint = await startCodexEndpoint([
+		{
+			events: codexResponse("resp_1", [
+				...functionCallItem(0, "call_b", "fc_b", "bash", { command: "echo approved >> proof.txt" }),
+				...functionCallItem(1, "call_w", "fc_w", "write", { path: "declined.txt", content: "should not exist" }),
+			]),
+		},
+		{ events: codexResponse("resp_2", messageItem(0, "msg_2", ["One ran, one was declined. ", "END OF ANSWER."])) },
+	]);
+	after(() => endpoint.close());
+	const agentDir = await codexAgentDir(cwd, endpoint.baseUrl, AGENT_DIRS[0]);
+	const args = ["--store", store, "--agent", "codex-approvals", "--model", `openai-codex/${MODEL}`, "--runtime-mode", "approval-required"];
+
+	const first = startCodexProgram(cwd, agentDir, args);
+	const firstQuestions: { key: string; tool: string }[] = [];
+	first.onQuestion((question) => firstQuestions.push({ key: question.key, tool: question.tool }));
+	await first.hello;
+	const { submissionId } = (await first.call("submit", { content: "Run both.", requestId: "codex-approvals-1" })) as {
+		submissionId: number;
+	};
+	await until("the first approval question", () => firstQuestions.length >= 1);
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	first.kill();
+	assert.equal(await first.exited, null, "the first program was killed with the question open");
+
+	const second = startCodexProgram(cwd, agentDir, args);
+	const secondQuestions: { key: string; tool: string }[] = [];
+	second.onQuestion((question) => {
+		secondQuestions.push({ key: question.key, tool: question.tool });
+		void second.call("answer", { key: question.key, answer: question.tool === "bash" ? "accept" : "decline" });
+	});
+	await second.hello;
+	const settled = (await second.call("wait", { submissionId })) as { status: string };
+	await second.call("drain");
+	await second.exited;
+
+	assert.equal(settled.status, "done");
+	for (const asked of firstQuestions) {
+		assert.ok(
+			secondQuestions.some((question) => question.key === asked.key && question.tool === asked.tool),
+			`the open question for ${asked.tool} is asked again under the same key`,
+		);
+	}
+	assert.ok(secondQuestions.some((question) => question.tool === "bash"));
+	assert.ok(secondQuestions.some((question) => question.tool === "write"));
+	assert.equal(new Set(secondQuestions.map((question) => question.key)).size, secondQuestions.length, "each question asked once after the restart");
+	assert.equal(await readFile(join(cwd, "proof.txt"), "utf8"), "approved\n", "the accepted command ran once");
+	await assert.rejects(readFile(join(cwd, "declined.txt"), "utf8"), "the declined write did not run");
+	assert.equal(endpoint.posts.length, 2);
+	const input = ((endpoint.posts[1] as CodexRequest).input ?? []) as InputItem[];
+	const declined = input.find((item) => item.type === "function_call_output" && item.call_id === "call_w");
+	assert.match(JSON.stringify(declined?.output), /write was declined in ThroughLine\./, "the decline reaches the model");
+	const ran = input.find((item) => item.type === "function_call_output" && item.call_id === "call_b");
+	assert.ok(ran, "the accepted call's output reaches the model");
+});
