@@ -44,10 +44,11 @@ export { ModelRuntime, SettingsManager };
  * pi's defaults, which equal Durable's (16384 and 20000). Durable's background compaction keeps its own default
  * (32768 tokens below the blocking threshold); pi has no such key. Throws pi's own error for an invalid value.
  *
- * Automatic compaction stays on whatever pi's `compaction.enabled` says (Ryan, Nov 11, 2026: "It can be on now."). That
- * key belongs to stock Pi threads, where ThroughLine's boundary add-ons replace compaction, and Ryan's settings file
- * sets it false for them. Remove this override, and honor the key, when the stock Pi path is removed (proposed
- * Dec 9, 2026, Pi-Durable-Direction-2026-11-06.md, "Where each of Ryan's add-ons stands").
+ * Automatic compaction stays on whatever pi's `compaction.enabled` says (Ryan, Nov 11, 2026: "It can be on now.";
+ * Nov 19, 2026: "There's no need to keep this off. We should have it on everywhere."). Since Nov 19, 2026 Ryan's
+ * settings file sets that key true as well, so the two agree; the key is still not read here, because turning it off
+ * would end a full Durable run in an overflow error. Live Ledger's cut settings replace this getter (its
+ * specification, section 9.4) and bring their own switch.
  */
 export function compactionSettings(settings: SettingsManager): NonNullable<HarnessSettings["compaction"]> {
 	const keys = new Set([
