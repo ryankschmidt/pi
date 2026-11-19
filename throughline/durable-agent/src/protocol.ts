@@ -3,7 +3,8 @@
 // This file and connection.ts are the only files that know the wire.
 
 // 3: the program keeps no binding; every conversation-scoped call names its conversation, and a rewind is one `fork`.
-export const PROTOCOL_VERSION = 3;
+// 4: a watch's whole view is sent once, when the watch is opened; every later view message is a `ViewUpdate`.
+export const PROTOCOL_VERSION = 4;
 export const ENGINE = "pi-durable";
 
 export type Hello = {
@@ -25,8 +26,68 @@ export type ErrorMessage = { kind: "error"; id?: string; code: string; message: 
 export type Cancel = { kind: "cancel"; id: string };
 export type Ping = { kind: "ping"; id: string };
 export type Pong = { kind: "pong"; id: string };
-/** One update of a watch the client opened: the view at attachment, then each commit's view and operations. */
-export type View = { kind: "view"; watch: string; value: unknown; ops?: unknown };
+/**
+ * A watch the client opened: first the whole view (`value`), then one message per commit holding only what that
+ * commit changed. An entry costs its size once on the link, however many commits follow while it is in the window.
+ */
+export type View = { kind: "view"; watch: string; value: unknown } | ({ kind: "view"; watch: string } & ViewUpdate);
+
+/** The parts of Pi Durable's `ConversationView` the wire relies on: entries in id order, appended only, and whole documents. */
+export type WireView = {
+	readonly entries: readonly { readonly id: number }[];
+	readonly before?: number;
+	readonly docs: Readonly<Record<string, unknown>>;
+	readonly conversation?: unknown;
+};
+
+/** What one commit changed in a view. Every field is absent when that part did not change. */
+export type ViewUpdate = {
+	/** Entries appended since the last message, in id order. */
+	entries?: readonly { readonly id: number }[];
+	/** The window dropped its oldest entries: every entry at or below this id has left it. */
+	before?: number;
+	/** Documents whose value changed, each whole, by kind. */
+	docs?: Record<string, unknown>;
+	/** Kinds of documents that are gone. */
+	gone?: string[];
+	conversation?: unknown;
+};
+
+/** The change from the view last sent to `next`, or undefined when nothing the wire carries changed. */
+export function viewUpdate(sent: WireView, next: WireView): ViewUpdate | undefined {
+	const update: ViewUpdate = {};
+	const newest = sent.entries.at(-1)?.id ?? sent.before ?? 0;
+	const appended = next.entries.filter((entry) => entry.id > newest);
+	if (appended.length > 0) update.entries = appended;
+	if (next.before !== undefined && next.before !== sent.before) update.before = next.before;
+	const docs: Record<string, unknown> = {};
+	for (const [kind, value] of Object.entries(next.docs)) if (sent.docs[kind] !== value) docs[kind] = value;
+	if (Object.keys(docs).length > 0) update.docs = docs;
+	const gone = Object.keys(sent.docs).filter((kind) => !(kind in next.docs));
+	if (gone.length > 0) update.gone = gone;
+	if (next.conversation !== sent.conversation) update.conversation = next.conversation;
+	return Object.keys(update).length === 0 ? undefined : update;
+}
+
+/** `view` after `update`: what a client holds once it has merged one view message into the view it kept. */
+export function applyViewUpdate(view: WireView, update: ViewUpdate): WireView {
+	const before = update.before ?? view.before;
+	let entries = update.entries === undefined ? view.entries : [...view.entries, ...update.entries];
+	if (update.before !== undefined) entries = entries.filter((entry) => entry.id > update.before!);
+	let docs = view.docs;
+	if (update.docs !== undefined || update.gone !== undefined) {
+		const merged: Record<string, unknown> = { ...view.docs, ...update.docs };
+		for (const kind of update.gone ?? []) delete merged[kind];
+		docs = merged;
+	}
+	const conversation = "conversation" in update ? update.conversation : view.conversation;
+	return {
+		...(conversation === undefined ? {} : { conversation }),
+		entries,
+		...(before === undefined ? {} : { before }),
+		docs,
+	};
+}
 /** A tool call waits for the client's decision; answered with the `answer` call and the same key. */
 export type Question = {
 	kind: "question";
@@ -97,8 +158,10 @@ export function encode(message: ClientMessage | ProgramMessage): string {
 export function lineSplitter(onLine: (line: string) => void): (chunk: string) => void {
 	let rest = "";
 	return (chunk) => {
+		// Look for a line end only in what just arrived: a line of tens of megabytes comes in hundreds of chunks.
+		let index = chunk.indexOf("\n");
+		if (index >= 0) index += rest.length;
 		rest += chunk;
-		let index = rest.indexOf("\n");
 		while (index >= 0) {
 			const line = rest.slice(0, index).trim();
 			rest = rest.slice(index + 1);

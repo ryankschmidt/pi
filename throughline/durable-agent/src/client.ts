@@ -3,6 +3,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import {
+	applyViewUpdate,
 	type Call,
 	ENGINE,
 	encode,
@@ -14,8 +15,11 @@ import {
 	type Question,
 	type ToolCall,
 	type ToolResult,
-	type View,
+	type WireView,
 } from "./protocol.ts";
+
+/** A watch's current view, as the client holds it after merging every message of that watch so far. */
+export type WatchedView = { watch: string; value: unknown };
 
 export class ProgramError extends Error {
 	readonly code: string;
@@ -34,7 +38,8 @@ export type AgentProgram = {
 	/** The store's root conversation from the hello; conversation-scoped calls name it (or a fork) in `conversationId`. */
 	root(): Promise<number>;
 	call(method: Method, params?: Record<string, unknown>): Promise<unknown>;
-	onView(listener: (view: View) => void): void;
+	/** Called with the watch's whole current view after each view message. */
+	onView(listener: (view: WatchedView) => void): void;
 	onQuestion(listener: (question: Question["question"]) => void): void;
 	/** A ThroughLine tool call the program sent; answer it with `answerTool`. */
 	onToolCall(listener: (call: ToolCall) => void): void;
@@ -52,7 +57,8 @@ export function startProgram(
 	let serial = 0;
 	let errors = "";
 	const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-	const listeners: ((view: View) => void)[] = [];
+	const listeners: ((view: WatchedView) => void)[] = [];
+	const views = new Map<string, WireView>();
 	const questionListeners: ((question: Question["question"]) => void)[] = [];
 	const toolListeners: ((call: ToolCall) => void)[] = [];
 	let settleHello: { resolve: (hello: Hello) => void; reject: (error: Error) => void } | undefined;
@@ -99,7 +105,12 @@ export function startProgram(
 					settleHello = undefined;
 				}
 			} else if (message.kind === "view") {
-				for (const listener of listeners) listener(message);
+				const { kind: _, watch, ...rest } = message;
+				const held = views.get(watch);
+				const value = "value" in rest ? (rest.value as WireView) : held === undefined ? undefined : applyViewUpdate(held, rest);
+				if (value === undefined) return;
+				views.set(watch, value);
+				for (const listener of listeners) listener({ watch, value });
 			} else if (message.kind === "question") {
 				for (const listener of questionListeners) listener(message.question);
 			} else if (message.kind === "tool") {

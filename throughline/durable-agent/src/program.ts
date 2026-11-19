@@ -40,6 +40,8 @@ import {
 	PROTOCOL_VERSION,
 	type ProgramMessage,
 	Refused,
+	viewUpdate,
+	type WireView,
 } from "./protocol.ts";
 import { rewind } from "./rewind.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
@@ -318,9 +320,15 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					const id = `w${++watchSerial}`;
 					const watch = await conversation.watch(context);
 					watches.set(id, watch);
-					send({ kind: "view", watch: id, value: watch.value });
+					// The whole view once; after that only what each commit changed (protocol.ts, `ViewUpdate`).
+					let sent: WireView = watch.value as unknown as WireView;
+					send({ kind: "view", watch: id, value: sent });
 					watch.start(async (update) => {
-						if (update.kind === "value") send({ kind: "view", watch: id, value: update.value, ops: update.ops });
+						if (update.kind !== "value") return;
+						const next = update.value as unknown as WireView;
+						const change = viewUpdate(sent, next);
+						sent = next;
+						if (change !== undefined) send({ kind: "view", watch: id, ...change });
 					});
 					return { watch: id };
 				}

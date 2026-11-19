@@ -564,3 +564,35 @@ socket.on("close", () => {
 	console.log("owner read: " + texts.join(" | "));
 });
 `;
+
+test("a watch sends its whole view once, then only what each commit changed: a large entry crosses the link once and the merged view equals a fresh one", async () => {
+	const { store, cwd } = await fresh();
+	const program = start(store, cwd);
+	const conversationId = (await program.hello).rootConversationId;
+	let wireBytes = 0;
+	program.child.stdout?.on("data", (chunk: string) => {
+		wireBytes += chunk.length;
+	});
+	const latest = new Map<string, unknown>();
+	let viewMessages = 0;
+	program.onView((view) => {
+		viewMessages++;
+		latest.set(view.watch, view.value);
+	});
+	const { watch } = (await program.call("watch", { conversationId })) as { watch: string };
+	const megabyte = 1024 * 1024;
+	const image = { type: "image", data: "A".repeat(4 * megabyte), mimeType: "image/png" };
+	const first = (await program.call("submit", { conversationId, content: [{ type: "text", text: "look" }, image], requestId: "big" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: first.submissionId })) as { status: string }).status, "done", program.stderr());
+	await turn(program, "again", "r2");
+	await turn(program, "and again", "r3");
+	// Three turns make well over ten view messages; sent whole each time they would carry the image over ten times.
+	assert.ok(viewMessages > 10, `only ${viewMessages} view messages`);
+	assert.ok(wireBytes < 2 * 4 * megabyte, `the link carried ${wireBytes} bytes for one 4 MB entry over ${viewMessages} view messages`);
+	const merged = latest.get(watch);
+	const again = (await program.call("watch", { conversationId })) as { watch: string };
+	// The second watch's first message is the whole view as Pi Durable holds it now.
+	for (let tries = 0; tries < 100 && !latest.has(again.watch); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.deepEqual(merged, latest.get(again.watch));
+	program.kill();
+});

@@ -16,7 +16,7 @@ program.onView((view) => {
 	const content = (live.generation?.message?.content ?? []) as { type: string; text?: string }[];
 	const chars = content.map((c) => c.text ?? "").join("").length;
 	console.log(
-		`${Date.now() - t0}ms live=${Object.keys(live).join(",")} gen=${Object.keys(live.generation ?? {}).join(",")} partialChars=${chars} entries=${value.entries?.length} ops=${JSON.stringify(view.ops ?? null).length}`,
+		`${Date.now() - t0}ms live=${Object.keys(live).join(",")} gen=${Object.keys(live.generation ?? {}).join(",")} partialChars=${chars} entries=${value.entries?.length}`,
 	);
 });
 await program.call("watch", { conversationId: await program.root() });
