@@ -11,7 +11,9 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
+import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { withPinnedClaudeCodeVersion } from "./claude-code-version.ts";
 import { claudeStandardPromptAtStart } from "./claude-standard-prompt.ts";
 import { SEARCH_HISTORY_TOOL } from "./history.ts";
@@ -95,6 +97,17 @@ const resources = new AgentResources(settings, cwd);
 if (!existsSync(join(PINNED_SKILLS_DIR, "show-me/SKILL.md"))) {
 	log(`skill commands: no pinned show-me at ${join(PINNED_SKILLS_DIR, "show-me/SKILL.md")}; /show-me is listed as a command only if pi's skills list it`);
 }
+// Pi Durable's own image processor, for the images `read` returns and the images a user attaches (attachments.ts).
+// pi's `images.autoResize` (default true) turns it off, as it does in stock Pi; without it images are stored as sent
+// and `read` refuses one over the model's limits. A processor that cannot be made never stops the agent.
+let imageProcessor: ImageProcessor | undefined;
+if (settings.getImageAutoResize()) {
+	try {
+		imageProcessor = await createNodePhotonImages();
+	} catch (error) {
+		log(`image preparation unavailable: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
 const images = await loadImageTools(cwd);
 if (images.missing !== undefined) log(images.missing);
 // Set when the read socket cannot be created (program.ts); the prompt then tells the thread.
@@ -102,6 +115,7 @@ let readsUnavailable: string | undefined;
 const registryWith = (imageExtension: typeof images.extension) =>
 	createAgentRegistry(resources, storeDir, values.agent!, {
 		readsUnavailable: () => readsUnavailable,
+		...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 		// Claude Code's standard prompt renders before every other section.
 		first: [claudeStandard],
 		after: [
@@ -141,6 +155,7 @@ const code = await runProgram({
 		},
 	},
 	stop: stop.signal,
+	...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 	...(values["carry-from"] ? { carryFrom: resolve(values["carry-from"]) } : {}),
 	reap: true,
 	onReadsUnavailable: (reason) => {

@@ -23,6 +23,8 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { imageLimits, prepareAttachedImages } from "./attachments.ts";
 import { Binding } from "./binding.ts";
 import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
@@ -95,6 +97,8 @@ export type ProgramOptions = {
 	 * list in the registry, with the stored list before resume and with each changed list `configure` brings.
 	 */
 	tools?: { link: ToolLink; install: (descriptors: ToolDescriptor[]) => void };
+	/** Prepares the images of a submitted message for the conversation's model (attachments.ts); absent: stored as sent. */
+	images?: ImageProcessor;
 	/** Aborted to stop the program as closing its input does (main.ts: the first SIGTERM or SIGINT). */
 	stop?: AbortSignal;
 	/** A stock Pi session file to carry into the root conversation before resuming (see carry.ts). */
@@ -275,6 +279,12 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		const handleConversation = async (method: Method, conversation: Conversation, params: Record<string, unknown>): Promise<unknown> => {
 			switch (method) {
 				case "submit": {
+					if (options.images !== undefined && params.type !== "continue") {
+						const ref = (await conversation.agent(context)).model;
+						const models = typeof options.harness.models === "function" ? options.harness.models() : options.harness.models;
+						const model = ref === undefined ? undefined : models.getModel(ref.provider, ref.modelId);
+						params.content = await prepareAttachedImages(params.content, options.images, imageLimits(model));
+					}
 					const draft = (
 						params.type === "continue"
 							? { type: "continue", requestId: params.requestId }

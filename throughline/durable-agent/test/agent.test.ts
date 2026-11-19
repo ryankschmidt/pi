@@ -817,3 +817,40 @@ test("Durable bash receives the bound agent ID, clears stale Pi session files an
 	await run(first, "pi-first-agent", "restart");
 	await run(second, "pi-second-agent", "second");
 });
+
+test("an attached image over the model's limits is stored at the size the model takes: the real program, a 3000 by 1500 PNG, stored 2000 by 1000", { timeout: 60_000 }, async () => {
+	const { crc32, deflateSync } = await import("node:zlib");
+	const chunk = (type: string, data: Buffer) => {
+		const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+		const length = Buffer.alloc(4);
+		length.writeUInt32BE(data.length);
+		const sum = Buffer.alloc(4);
+		sum.writeUInt32BE(crc32(body) >>> 0);
+		return Buffer.concat([length, body, sum]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(3000, 0);
+	header.writeUInt32BE(1500, 4);
+	header.set([8, 2, 0, 0, 0], 8);
+	const row = Buffer.alloc(1 + 3000 * 3, 0x7f);
+	row[0] = 0;
+	const png = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		chunk("IHDR", header),
+		chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 1500 }, () => row)))),
+		chunk("IEND", Buffer.alloc(0)),
+	]);
+	const model = await modelEndpoint([{ text: "seen" }]);
+	const program = layout(model.port, { images: "none" }).start();
+	const conversationId = await program.root();
+	const content = [{ type: "text", text: "look" }, { type: "image", data: png.toString("base64"), mimeType: "image/png" }];
+	const { submissionId } = (await program.call("submit", { conversationId, content, requestId: "img" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done", program.stderr());
+	const user = (await storedEntries(program)).find((entry) => entry.kind === "pi.user");
+	const parts = user?.model?.[0]?.content as { type: string; data?: string; text?: string }[];
+	assert.deepEqual(parts.map((part) => part.type), ["text", "image", "text"]);
+	const stored = Buffer.from(parts[1]!.data!, "base64");
+	assert.deepEqual({ width: stored.readUInt32BE(16), height: stored.readUInt32BE(20) }, { width: 2000, height: 1000 });
+	assert.match(parts[2]!.text!, /original 3000x1500, shown at 2000x1000/);
+	await stop(program);
+});

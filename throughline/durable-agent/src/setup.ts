@@ -34,7 +34,7 @@ import {
 	section,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createBashTool, createEditTool, createReadTool, createWriteTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 
 export { ModelRuntime, SettingsManager };
 
@@ -292,13 +292,19 @@ export function createAgentRegistry(
 	resources: AgentResources,
 	storeDir: string,
 	agentId: string,
-	extra: { first?: readonly Extension[]; after?: readonly Extension[]; readsUnavailable?: () => string | undefined } = {},
+	extra: {
+		first?: readonly Extension[];
+		after?: readonly Extension[];
+		readsUnavailable?: () => string | undefined;
+		/** Prepares the images `read` returns; without it `read` refuses an image over the model's limits. */
+		images?: ImageProcessor;
+	} = {},
 ): Registry {
 	const registry = createRegistry();
 	for (const extension of extra.first ?? []) registry.install(extension);
 	registry.install(defineExtension({
 		name: "coding-tools",
-		tools: [createReadTool(), createWriteTool(), createEditTool(), createBashTool({
+		tools: [createReadTool(extra.images === undefined ? {} : { images: extra.images }), createWriteTool(), createEditTool(), createBashTool({
 			prepare(execution) {
 				// Do not let an inherited stock Pi identity impersonate this Durable store.
 				execution.env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] =>
