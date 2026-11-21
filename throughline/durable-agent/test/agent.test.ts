@@ -868,8 +868,11 @@ test("an attached image over the model's limits is stored at the size the model 
 	await stop(program);
 });
 
-/** A local JEV broker: every typed line is an ask, an answer is in the agent's own words; records each request's state. */
-async function jevEndpoint() {
+/**
+ * A local JEV broker: every typed line is an ask, an answer is in the agent's own words; records each request's state.
+ * With `silent` it takes each request and never answers it.
+ */
+async function jevEndpoint(silent = false) {
 	const states: string[] = [];
 	const server = createServer((req, res) => {
 		if (req.method !== "POST") {
@@ -883,6 +886,7 @@ async function jevEndpoint() {
 		req.on("end", () => {
 			const request = JSON.parse(raw) as { state: unknown; questions: Record<string, { type: string }> };
 			states.push(JSON.stringify(request.state));
+			if (silent) return;
 			const answers = Object.fromEntries(
 				Object.entries(request.questions).map(([id, question]) => [
 					id,
@@ -958,8 +962,10 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
-	// A rewind to before the last message: the fork answers with the account of the rewound turn as its newest entry.
+	// A rewind to before the last message: the fork answers with the account of the rewound turn as its newest entry,
+	// and the thread's file describes the fork at once.
 	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; head: number };
+	assert.equal(file().conversationId, fork.conversationId);
 	const forked = await storedEntries(program, fork.conversationId);
 	const newest = forked.at(-1)!;
 	assert.equal(newest.kind, "liveledger.packet");
@@ -969,4 +975,42 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
 	assert.doesNotMatch(program.stderr(), /live ledger:|after rewind:/, program.stderr());
 	await stop(program);
+	// A file lost or left behind (a kill between the fold's commit and the write) is written again when the program starts,
+	// from the document of the conversation the thread shows, before any message.
+	const written = file();
+	rmSync(join(store, "live-ledger.json"));
+	const restarted = laid.start();
+	await restarted.hello;
+	assert.deepEqual([file().conversationId, file().processedThrough, file().open], [written.conversationId, written.processedThrough, written.open]);
+	await stop(restarted);
+});
+
+test("with a JEV broker that never answers, the real program places the next message at once, answers it, and stops without waiting", { timeout: 120_000 }, async () => {
+	const jev = await jevEndpoint(true);
+	const model = await modelEndpoint([{ text: "ok" }]);
+	const laid = layout(model.port, { images: "none", liveLedger: { jevPort: jev.port } });
+	const program = laid.start();
+	await program.hello;
+	const root = await program.root();
+	const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m" };
+	const first = (await program.call("submit", { conversationId: root, content: "List the files in the store folder.", requestId: "o1", sender })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: first.submissionId })) as { status: string }).status, "done", program.stderr());
+	// The run's fold is asking the broker, which holds the request open; the module's own timeout is 30 seconds a try.
+	for (const started = Date.now(); jev.states.length === 0; ) {
+		assert.ok(Date.now() - started < 10_000, "the fold never asked the broker");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	// The next message: placed in the commit that admits it (the conversation is not busy), and answered.
+	const sent = Date.now();
+	const second = (await program.call("submit", { conversationId: root, content: "Then say which is the largest.", requestId: "o2", sender })) as { submissionId: number; entry?: number };
+	assert.equal(typeof second.entry, "number", "the next message was placed at once, not queued behind the fold");
+	assert.equal(((await program.call("wait", { submissionId: second.submissionId })) as { status: string }).status, "done", program.stderr());
+	const waited = Date.now() - sent;
+	assert.ok(waited < 5_000, `the next message waited ${waited} ms`);
+	assert.ok(((await program.call("status")) as { liveTasks: number }).liveTasks > 0, "the fold is still waiting, in the background");
+	assert.ok(!existsSync(join(laid.root, "store/live-ledger.json")), "nothing was folded");
+	// Stopping does not wait for the broker either.
+	const stopping = Date.now();
+	await stop(program);
+	assert.ok(Date.now() - stopping < 5_000, `the program took ${Date.now() - stopping} ms to stop`);
 });

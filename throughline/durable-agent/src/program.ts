@@ -13,6 +13,7 @@ import {
 	type AgentChange,
 	type Conversation,
 	type ConversationId,
+	type ConversationInit,
 	type ConversationWatch,
 	defineDoc,
 	type EntryId,
@@ -107,23 +108,37 @@ export function textSha256(content: unknown): string {
  * Admit a submission. With a sender, an input is admitted in a commit that also stores who sent it (a
  * `throughline.sender` entry: the request id, the submission, the hash of the message's text, the sender), so the fact
  * exists exactly when the message does. A request id seen before is the same submission: nothing is admitted and no
- * second sender entry is written.
+ * second sender entry is written. A failure to store the sender never costs the message: when that commit fails, the
+ * input is admitted the way it is without a sender (a refusal of the input itself then repeats and is the answer), and
+ * `senderLost` hears why; the message is then read as sent by a sender that was not recorded.
  */
-export async function admit(conversation: Conversation, draft: SubmissionDraft, sender: SubmitSender | undefined, context: Context): Promise<SubmissionId> {
+export async function admit(
+	conversation: Conversation,
+	draft: SubmissionDraft,
+	sender: SubmitSender | undefined,
+	context: Context,
+	senderLost?: (error: unknown) => void,
+): Promise<SubmissionId> {
 	if (sender === undefined || draft.type !== "input") return (await conversation.submit(draft, context)).id;
-	return await conversation.commit(async (tx) => {
-		const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
-		const seen = requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
-		// The admission comes before this commit's own table write.
-		const id = await conversation.submit(tx, draft);
-		if (seen === undefined) {
-			await tx.appendEntry(conversation.id, {
-				kind: SENDER_ENTRY,
-				data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
-			});
-		}
+	try {
+		return await conversation.commit(async (tx) => {
+			const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
+			const seen = requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
+			// The admission comes before this commit's own table write.
+			const id = await conversation.submit(tx, draft);
+			if (seen === undefined) {
+				await tx.appendEntry(conversation.id, {
+					kind: SENDER_ENTRY,
+					data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
+				});
+			}
+			return id;
+		}, context);
+	} catch (error) {
+		const id = (await conversation.submit(draft, context)).id;
+		senderLost?.(error);
 		return id;
-	}, context);
+	}
 }
 
 export type ProgramOptions = {
@@ -153,10 +168,15 @@ export type ProgramOptions = {
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
 	/**
-	 * Called after a rewind made its fork and before the fork is answered (live-ledger.ts): `from` is the conversation
-	 * the client named, `next` the fork, `forkedAt` the newest entry the fork's context still holds (0 for none).
+	 * What a rewind adds to the commit that creates its fork (live-ledger.ts): `from` is the conversation the client
+	 * named, `forkedAt` the newest entry the fork's context still holds (0 for none).
 	 */
-	afterRewind?: (harness: Harness, from: Conversation, next: Conversation, forkedAt: number, context: Context) => Promise<void>;
+	rewindInit?: (harness: Harness, from: Conversation, forkedAt: number, context: Context) => Promise<ConversationInit | undefined>;
+	/**
+	 * Writes Live Ledger's file beside the store for the conversation the thread shows when it is missing or behind
+	 * (live-ledger.ts): called once the store is open, before anything resumes, and after each rewind.
+	 */
+	syncThreadFile?: (harness: Harness, context: Context) => Promise<void>;
 	/** Called when the read socket (owner-read.ts) cannot be created; the program runs on without it. */
 	onReadsUnavailable?: (reason: string) => void;
 	/** Called once the program has stopped, with its exit code. */
@@ -302,6 +322,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		// The agent has fully started and its socket is serving: only now is the store marked, just before it can serve a
 		// turn or a rewind, so a start that fails at any earlier step leaves an older agent's store read exactly as today.
 		await markStore(options.storeDir);
+		// A kill can leave Live Ledger's file behind its document; it is written again here, before anything resumes.
+		await options.syncThreadFile?.(opened, context).catch((error: unknown) => log(`thread file: ${error instanceof Error ? error.message : String(error)}`));
 		opened.resume();
 
 		send({
@@ -349,7 +371,9 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 								}
 					) as SubmissionDraft;
 					// Who sent it is stored with the admission, after the images were prepared (the hash is of the text as stored).
-					const submissionId = await admit(conversation, draft, submitSender(params.sender), context);
+					const submissionId = await admit(conversation, draft, submitSender(params.sender), context, (error) =>
+						log(`a message's sender was not stored: ${error instanceof Error ? error.message : String(error)}`),
+					);
 					const submission = await opened.submission(submissionId, context);
 					if (submission === undefined) throw new Error("SUBMISSION_NOT_FOUND");
 					// An idle input is placed in its admitting commit: the client learns the turn's user entry, its rewind point,
@@ -375,20 +399,14 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				case "fork": {
 					// Wire input: the turn ref ThroughLine recorded for the first turn to cut, verbatim.
 					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to cut in params.before");
-					const { rewound, forkedAt } = await rewindAt(opened, conversation, params.before, context);
-					const fork = await named({ conversationId: rewound.conversationId });
-					// Live Ledger carries the calling conversation's ledger into the fork and adds its account of the turns that
-					// left the context; a failure there is logged and the rewind stands without it.
-					try {
-						await options.afterRewind?.(opened, conversation, fork, forkedAt, context);
-					} catch (error) {
-						log(`after rewind: ${error instanceof Error ? error.message : String(error)}`);
-					}
-					// The newest entry the fork shows, read after that account was admitted: an idle write is placed at once.
-					const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
+					// One transition: the fork, and with Live Ledger its ledger and rewind account, are created in one commit.
+					const { rewound } = await rewindAt(opened, conversation, params.before, context, options.rewindInit);
 					// The client moves its thread to the fork with this answer; reads follow it at once.
+					const fork = await named({ conversationId: rewound.conversationId });
 					follow(fork);
-					return { ...rewound, head: Number(head?.id ?? rewound.head) };
+					// The file beside the store now describes the fork; a failure there is logged and changes nothing else.
+					await options.syncThreadFile?.(opened, context).catch((error: unknown) => log(`after rewind: ${error instanceof Error ? error.message : String(error)}`));
+					return rewound;
 				}
 				case "watch": {
 					const id = `w${++watchSerial}`;

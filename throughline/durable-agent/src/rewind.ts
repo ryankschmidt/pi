@@ -9,6 +9,7 @@ import type { Context } from "@earendil-works/chord/context";
 import {
 	type Conversation,
 	type ConversationId,
+	type ConversationInit,
 	defineDoc,
 	type EntryId,
 	type EntryRecord,
@@ -54,24 +55,42 @@ export async function rewind(harness: Harness, from: Conversation, before: strin
 /**
  * `rewind`, with the entry the fork was made at as the model sees it: `forkedAt` is the entry just before the cut
  * message, the newest one the fork's context still holds, or 0 when the cut message is the first (the fork then starts
- * with an empty context). Live Ledger's rewind account (live-ledger.ts) names it; the wire answer is `rewound` alone.
+ * with an empty context). `extend` may add to the commit that creates the fork: Live Ledger writes the calling
+ * conversation's ledger and its rewind account there (live-ledger.ts), so a rewind is one transition: after a kill
+ * there is either no fork, or a fork that is whole. The wire answer is `rewound` alone; its `head` is the newest
+ * entry the fork shows, an entry `extend` appended included.
  */
-export async function rewindAt(harness: Harness, from: Conversation, before: string, context: Context): Promise<{ rewound: Rewound; forkedAt: number }> {
+export async function rewindAt(
+	harness: Harness,
+	from: Conversation,
+	before: string,
+	context: Context,
+	extend?: (harness: Harness, from: Conversation, forkedAt: number, context: Context) => Promise<ConversationInit | undefined>,
+): Promise<{ rewound: Rewound; forkedAt: number }> {
 	const cut = await resolveUserEntry(harness, from, before, context);
 	const previous = (await from.entries({ order: "descending", maxEntryId: (cut.id - 1) as EntryId }, 1, undefined, context)).items[0];
+	const forkedAt = Number(previous?.id ?? 0);
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
 	// lose it; the calling conversation's current instructions go into the fork's creating commit.
 	const agent = { instructions: (await from.agent(context)).instructions ?? null };
+	const extra = await extend?.(harness, from, forkedAt, context);
 	const fork =
 		previous === undefined
 			? // The first message: fork at it and start an empty context in the same creating commit, so the fork keeps its
 				// parent edge and no crash can leave it showing the cut message to the model.
 				await (await ownerOf(harness, cut, context)).fork(
 					cut.id,
-					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => tx.appendEntry(ResetEntry, id, { head: "self" }).then(() => undefined) },
+					{
+						ownership: { kind: "ownerless" },
+						agent,
+						init: async (tx, id) => {
+							await tx.appendEntry(ResetEntry, id, { head: "self" });
+							await extra?.(tx, id);
+						},
+					},
 					context,
 				)
-			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent }, context);
+			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent, ...(extra === undefined ? {} : { init: extra }) }, context);
 	const at = previous ?? cut;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {
@@ -80,7 +99,7 @@ export async function rewindAt(harness: Harness, from: Conversation, before: str
 			parent: { conversationId: Number(at.conversationId), at: Number(at.id) },
 			head: Number(head?.id ?? at.id),
 		},
-		forkedAt: Number(previous?.id ?? 0),
+		forkedAt,
 	};
 }
 

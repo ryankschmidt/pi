@@ -1,0 +1,237 @@
+// One store with Live Ledger's add-on, a faux model and a fake JEV broker, for test/live-ledger.test.ts and for
+// test/fixtures/live-ledger-kill-program.ts, the child process the kill tests start on the same store folder.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage, Message, TranscriptContext } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+	type Conversation,
+	type ConversationId,
+	createRegistry,
+	defineExtension,
+	defineTool,
+	type EntryRecord,
+	Harness,
+	type Report,
+	type Storage,
+	type TaskId,
+} from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { Binding } from "../../src/binding.ts";
+import { type LiveLedger, loadLiveLedger } from "../../src/live-ledger.ts";
+import { admit } from "../../src/program.ts";
+import { rewindAt } from "../../src/rewind.ts";
+import { harnessSettings } from "../../src/setup.ts";
+import { builtLiveLedgerModule } from "./live-ledger-module.ts";
+
+export const context = BACKGROUND_CONTEXT;
+export const MARK = "LIVE LEDGER ACCOUNT v1 ·";
+export const MODULE = builtLiveLedgerModule();
+export const OPERATOR = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m-1" } as const;
+export const LONG = `What I notice is this. ${"I keep the reasons beside the request. ".repeat(14)}`;
+
+const roots: string[] = [];
+const opened: Harness[] = [];
+/** Closes every harness a world opened and removes every folder a world made. */
+export async function cleanup(): Promise<void> {
+	for (const harness of opened) await harness.close(context).catch(() => undefined);
+	for (const root of roots) rmSync(root, { recursive: true, force: true });
+}
+
+export type Ledger = {
+	processedThrough: number;
+	runs: number;
+	pending: { run: number; from: number; to: number; reason: string }[];
+	unplacedSenders: unknown[];
+	items: { id: string; by: string; kind: string; words: string; entry: number; state: string }[];
+	note?: { words: string };
+	boundaries: { entry: number; reason: string; byLiveLedger: boolean; answer: { entry: number; ownWords: number | null; asked: boolean } | null; answer2: { entry: number } | null; secondAsk: string; note: unknown }[];
+	jev: { calls: number; questions: number; failures: number; inputTokens: number };
+};
+
+/** A JEV broker that answers every question from its id: every typed line is an ask, an answer is the agent's own words. */
+export function fakeJev(score: (question: string) => number = (q) => (q === "one_task" || q === "own_words" ? 0.9 : 0.1)) {
+	const seen: { state: string; questions: string[] }[] = [];
+	const jev = {
+		seen,
+		/** Awaited before a request is answered; `n` is the request's number, from 1. */
+		before: undefined as ((n: number) => Promise<void> | void) | undefined,
+		/** Called when a request's answer is ready, before it is returned; `n` is the request's number, from 1. */
+		answered: undefined as ((n: number) => void) | undefined,
+		/** While true the broker refuses every request at once, with a refusal the module does not retry. */
+		refusing: false,
+		/** While true every request fails as a timeout does, which the module tries three times. */
+		timingOut: false,
+		score,
+		post: async (_url: string, body: string) => {
+			const request = JSON.parse(body) as { state: unknown; questions: Record<string, { type: string }> };
+			const n = seen.push({ state: JSON.stringify(request.state), questions: Object.keys(request.questions) });
+			await jev.before?.(n);
+			if (jev.timingOut) throw new Error("The operation was aborted due to timeout");
+			if (jev.refusing) return { status: 200, text: JSON.stringify({ status: "REFUSED", state: "down", reason: "the test broker refuses" }) };
+			const answers = Object.fromEntries(
+				Object.entries(request.questions).map(([id, question]) => {
+					const p = jev.score(id.replace(/_\d+$/, ""));
+					return [id, question.type === "score" ? { type: "score", score: 1, confidence: 1 } : { type: "noul", noul: p }];
+				}),
+			);
+			jev.answered?.(n);
+			return { status: 200, text: JSON.stringify({ status: "OK", result: { answers, usage: { input_tokens: 10, output_tokens: 1 }, model: "fake" }, meta: {} }) };
+		},
+	};
+	return jev;
+}
+
+export type WorldOptions = {
+	/** The module copy; a folder that does not exist gives the add-on with Live Ledger absent. */
+	dir?: string;
+	settings?: Record<string, unknown>;
+	jev?: ReturnType<typeof fakeJev>;
+	/** Send through the module's own fetch to the broker its settings name (the real one by default). */
+	realBroker?: boolean;
+	/** The faux model's window; 3,000 tokens by default. */
+	contextWindow?: number;
+	/** An existing world's folder, to open its store again (after a kill, or with another module). */
+	root?: string;
+	/** Wraps the store's storage, for a child process that kills itself at a commit. */
+	storage?: (storage: Storage) => Storage;
+};
+
+/** One store, one faux model, the add-on loaded from `dir`. */
+export async function world(options: WorldOptions = {}) {
+	const tmp = options.root ?? mkdtempSync(join(tmpdir(), "live-ledger-test-"));
+	if (options.root === undefined) roots.push(tmp);
+	const storeDir = join(tmp, "store");
+	mkdirSync(storeDir, { recursive: true });
+	const settingsFile = join(tmp, "live-ledger.json");
+	// No corpus on this host: the reading list asks JEV nothing. The note is asked for only at the cut line itself.
+	const none = join(tmp, "none");
+	if (options.settings !== undefined || !existsSync(settingsFile)) {
+		writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), ...options.settings }));
+	}
+	const logs: string[] = [];
+	const reports: Report[] = [];
+	const jev = options.jev ?? fakeJev();
+	// Without `post` the add-on sends through the module's own fetch to the broker its settings name.
+	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.realBroker ? {} : { post: jev.post }), log: (line) => logs.push(line) });
+
+	const requests: Message[][] = [];
+	let summaries = 0;
+	const script: ((transcript: TranscriptContext) => AssistantMessage | Promise<AssistantMessage>)[] = [];
+	const respond = async (transcript: TranscriptContext): Promise<AssistantMessage> => {
+		const first = transcript.messages[0];
+		if (first?.role === "system" && typeof first.content === "string" && first.content.includes("summarization")) {
+			summaries++;
+			return fauxAssistantMessage("## Goal\nA summary the model wrote.");
+		}
+		requests.push([...transcript.messages]);
+		const next = script.shift();
+		return next === undefined ? fauxAssistantMessage(LONG) : await next(transcript);
+	};
+	const faux = fauxProvider({ models: [{ id: "tiny", contextWindow: options.contextWindow ?? 3000, maxTokens: 1000 }] });
+	faux.setResponses(Array.from({ length: 300 }, () => respond));
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const extras = defineExtension({
+		name: "test-tools",
+		tools: [
+			defineTool({
+				name: "subagent",
+				description: "Run one task in a child conversation this call owns.",
+				parameters: { type: "object", properties: { task: { type: "string" } } } as never,
+				replay: "safe",
+				execute: async (args: unknown, api, callContext) => {
+					const child = await api.commit(async (tx) => {
+						const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
+						return (existing ?? (await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } }))).id;
+					}, callContext);
+					const handle = (await api.conversation(child, callContext))!;
+					const settled = await (await handle.submit({ type: "input", content: (args as { task: string }).task, requestId: `sub:${api.taskId}` }, callContext)).wait(callContext);
+					return { output: [{ type: "text", text: `child ${Number(child)} ${settled.status}` }] };
+				},
+			}),
+		],
+	});
+	const base = {
+		tmp,
+		storeDir,
+		file: join(storeDir, "live-ledger.json"),
+		logs,
+		reports,
+		jev,
+		ledger,
+		requests,
+		script,
+		summaries: () => summaries,
+		harness: undefined as unknown as Harness,
+		root: undefined as unknown as Conversation,
+	};
+	const open = async (): Promise<void> => {
+		const registry = createRegistry();
+		registry.install(extras);
+		registry.install(ledger.extension);
+		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.cut === undefined ? undefined : { ...ledger.cut, models: () => models.getModels() });
+		const storage = await openNodeSqliteStorage(join(storeDir, "store.sqlite"));
+		base.harness = await Harness.open(options.storage === undefined ? storage : options.storage(storage), { models, registry, settings, onReport: (report) => reports.push(report) }, context);
+		opened.push(base.harness);
+		base.root = await base.harness.root(context, {
+			agent: { model: { provider: "faux", modelId: "tiny" }, cwd: tmp },
+			init: async (tx) => {
+				(await tx.doc(Binding)).agentId = "test-agent";
+			},
+		});
+	};
+	/** The fold the conversation's queue names, or undefined when none is live. */
+	const foldOf = async (conversation: Conversation = base.root): Promise<TaskId | undefined> => {
+		const queue = await base.harness.snapshot(ledger.queue, conversation.id, context);
+		if (queue?.task == null) return undefined;
+		const task = await base.harness.getTask(queue.task as TaskId, context);
+		return task === undefined || task.state.status === "terminal" ? undefined : (queue.task as TaskId);
+	};
+	/** Resolves once no fold is live in the conversation: the fold runs in the background, outside the run and idle waits. */
+	const folded = async (conversation: Conversation = base.root): Promise<void> => {
+		for (let task = await foldOf(conversation); task !== undefined; task = await foldOf(conversation)) await base.harness.waitForTask(task, context);
+	};
+	/** One message and its answer; then, unless `fold` is false, the background fold of the run. */
+	const say = async (text: string, conversation: Conversation = base.root, sender?: Parameters<typeof admit>[2], wait: { fold?: boolean } = {}) => {
+		const id = await admit(conversation, { type: "input", content: text }, sender, context);
+		const settled = await (await base.harness.submission(id, context))!.wait(context);
+		await conversation.waitForIdle(context);
+		if (wait.fold !== false) await folded(conversation);
+		return settled;
+	};
+	const doc = async (conversation: Conversation = base.root): Promise<Ledger> => (await base.harness.snapshot(ledger.doc!, conversation.id, context)) as unknown as Ledger;
+	const entries = async (conversation: Conversation = base.root): Promise<EntryRecord[]> => [...(await conversation.entries({ order: "ascending" }, 1000, undefined, context)).items];
+	const compact = async (instructions?: string, conversation: Conversation = base.root): Promise<void> => {
+		await base.harness.waitForTask(await conversation.compact(instructions, context), context);
+		await conversation.waitForIdle(context);
+	};
+	/** A rewind as the program makes one: the fork with Live Ledger's part of its creating commit, then the file. */
+	const rewind = async (from: Conversation, before: number) => {
+		const { rewound, forkedAt } = await rewindAt(base.harness, from, String(before), context, ledger.rewindInit);
+		const next = (await base.harness.conversation(rewound.conversationId as ConversationId, context))!;
+		await ledger.syncFile?.(base.harness, context);
+		return { next, forkedAt, rewound };
+	};
+	const w = Object.assign(base, { open, say, doc, entries, compact, rewind, foldOf, folded });
+	await w.open();
+	return w;
+}
+export type World = Awaited<ReturnType<typeof world>>;
+
+export const textOf = (entry: EntryRecord | undefined): string =>
+	(entry?.model ?? [])
+		.map((message) => {
+			const content = (message as { content?: unknown }).content;
+			return typeof content === "string" ? content : Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : "";
+		})
+		.join("\n");
+export const lastText = (messages: Message[]): string => {
+	const content = (messages.at(-1) as { content?: unknown } | undefined)?.content;
+	return typeof content === "string" ? content : Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : "";
+};
+export const userEntry = (entries: EntryRecord[], text: string) => Number(entries.find((entry) => entry.kind === "pi.user" && textOf(entry) === text)!.id);
