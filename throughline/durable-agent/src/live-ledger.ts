@@ -5,7 +5,7 @@
 //   - history from before Live Ledger first loaded on a store is never sent to JEV (the lead's ruling of Nov 21, 2026,
 //     after the measure of round 7). The first start with Live Ledger records, once, the newest entry the store holds;
 //     every ledger of the store begins there: nothing at or below it is folded or asked about, and the messages typed
-//     before it are carried whole at a cut, at a rewind and in ledger_view, under their own heading;
+//     before it are carried whole at a cut and at a rewind, under their own heading;
 //   - the fold runs in the background. Each run end starts a task whose only act is one commit: it writes the run into
 //     a queue document and, when no fold is live, creates the fold as a background task the conversation owns. A run
 //     end gets one pass: the run that just ended is read first, then runs an earlier pass left unread, oldest first,
@@ -169,9 +169,8 @@ type LedgerModule = {
 	renderAccount(
 		ledger: Ledger,
 		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; after: Lite[]; pendingEntries: Record<number, Lite[]>; reading: string[]; cwd?: string; before?: Lite[] },
-	): string;
-	/** `before`: the entries at or below the ledger's `began`; their user messages are printed whole under their own heading. */
-	renderView(ledger: Ledger, extra: { after: Lite[]; pendingEntries: Record<number, Lite[]>; cwd?: string; before?: Lite[] }): string;
+	): string; // `before`: the entries at or below the ledger's `began`; their user messages are printed whole under their own heading
+	renderView(ledger: Ledger, extra: { after: Lite[]; pendingEntries: Record<number, Lite[]>; cwd?: string }): string;
 	renderRewind(
 		ledger: Ledger,
 		extra: {
@@ -1049,7 +1048,8 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context));
 			const { after, pendingEntries } = await tail(read, ledger);
 			const agent = await api.agent(context);
-			const text = module.renderView(ledger, { after, pendingEntries, before: await earlier(read, ledger), cwd: agent.cwd ?? options.cwd });
+			// The view says where the ledger began in one line; the messages typed before it are not read or listed here.
+			const text = module.renderView(ledger, { after, pendingEntries, cwd: agent.cwd ?? options.cwd });
 			// Context size of the newest assistant entry: what the model was sent (input plus cache read plus cache write).
 			let contextTokens: number | null = null;
 			const newest = (await read({ order: "descending" }, 200, undefined as never)).items.map(lite).find((entry) => entry.kind === "pi.assistant" && entry.usage !== undefined);

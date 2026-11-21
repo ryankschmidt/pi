@@ -1305,20 +1305,20 @@ test("round 8: a cut carries the messages typed before the ledger began, whole, 
 	}
 });
 
-test("round 8: a rewind's account and ledger_view carry the messages typed before the ledger began", async () => {
+test("round 8: a rewind's account carries the messages typed before the ledger began; ledger_view says where the ledger began and lists none of them", async () => {
 	const { w, newest } = await loadedLater();
 	await w.say("delta: count the lines.", w.root, OPERATOR);
 	const entries = await w.entries();
 	const earlierLines = EARLIER.map((text) => `[entry ${userEntry(entries, text)}] sender not recorded: ${text}`);
-	// ledger_view, called by the agent.
+	// ledger_view, called by the agent in the middle of work: one line, none of those messages.
 	w.script.push(
 		() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }),
 		() => fauxAssistantMessage(LONG),
 	);
 	await w.say("epsilon: show me the ledger.", w.root, OPERATOR);
 	const view = textOf((await w.entries()).find((entry) => entry.kind === "pi.tool" && textOf(entry).startsWith("LIVE LEDGER · as of entry")) ?? (await w.entries()).findLast((entry) => textOf(entry).includes("LIVE LEDGER · as of entry")));
-	const viewLines = view.split("\n");
-	assert.deepEqual(viewLines.slice(viewLines.indexOf(BEFORE(newest, earlierLines)) + 1, viewLines.indexOf(BEFORE(newest, earlierLines)) + 4), earlierLines, view);
+	assert.ok(view.includes(`BEFORE THE LEDGER BEGAN — what was typed at or before entry ${newest} was typed before the ledger began on this thread and not read by JEV; it is not listed here: the account at a cut carries those messages whole, and search_history finds each by its entry number`), view);
+	for (const text of EARLIER) assert.ok(!view.includes(text), view);
 	// A rewind to before "delta": the account lists what was rewound, and the earlier messages whole.
 	const before = userEntry(await w.entries(), "delta: count the lines.");
 	const { next } = await w.rewind(w.root, before);
