@@ -113,6 +113,27 @@ export interface Pin {
 	tests_passed?: boolean;
 }
 
+/**
+ * The tracked agent-program files in a copy whose bytes are not the ones the named commit holds. The clean check runs
+ * before the copy, so an edit made between the two (another agent working in the fork) would otherwise be installed
+ * under a commit id that never contained it.
+ */
+export function copiedFilesNotInCommit(from: string, target: string, commit: string): string[] {
+	const listed = git(from, "ls-tree", "-r", commit, "--", "throughline/durable-agent").split("\n").filter(Boolean);
+	const differing: string[] = [];
+	for (const line of listed) {
+		const [meta, path] = line.split("\t");
+		const [mode, type, blob] = meta.split(" ");
+		if (type !== "blob" || mode === "120000") continue;
+		const copied = join(target, path);
+		if (!existsSync(copied)) continue;
+		const bytes = readFileSync(copied);
+		const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+		if (sha !== blob) differing.push(path);
+	}
+	return differing;
+}
+
 /** sha256 over sorted "relative path\0kind\0content-hash" lines; symlinks hash their link text. */
 export function treeHash(base: string, roots: string[]): { sha256: string; files: number } {
 	const lines: string[] = [];
@@ -221,6 +242,14 @@ async function stageCopy(
 	mkdirSync(join(target, "throughline"), { recursive: true });
 	for (const path of COPIED) copyTree(join(from, path), join(target, path));
 	if (!existsSync(join(target, ENTRY))) throw new Error(`refused: the copy has no ${ENTRY}`);
+	const drifted = copiedFilesNotInCommit(from, target, commit);
+	if (drifted.length > 0) {
+		throw new Error(
+			`refused: the copy holds agent files that differ from commit ${commit.slice(0, 12)}: ${drifted.join(", ")}. ` +
+				`The fork was edited while it was being copied; the new copy is left unused at ${target}; current is unchanged.\n` +
+				"Installing it would run edits no commit holds. Find the thread editing the fork, let it commit, then install again.",
+		);
+	}
 	mkdirSync(join(target, IMAGE_COPY), { recursive: true });
 	for (const name of IMAGE_FILES) copyTree(join(imageModule, name), join(target, IMAGE_COPY, name));
 	mkdirSync(dirname(join(target, SHOW_ME_COPY)), { recursive: true });

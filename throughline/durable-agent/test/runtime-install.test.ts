@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { check, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback } from "../install/runtime.ts";
+import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback } from "../install/runtime.ts";
 import * as runtimeInstaller from "../install/runtime.ts";
 
 const pinHash = (runtime: string, id: string) => createHash("sha256").update(readFileSync(join(runtime, "versions", id, "Pin.json"))).digest("hex");
@@ -174,6 +174,20 @@ test("install copies the program read-only and pins it; check sees an edit; roll
 	assert.equal(second.previous, first.id);
 	assert.equal(rollback(runtime).id, first.id);
 	assert.equal(readPin(runtime)?.id, first.id);
+});
+
+// Nov 19, 2026: a stage began while another agent was editing the fork. The clean check passed, then the copy picked up
+// three half-edited agent files. The copy is now compared with the commit it names, whatever the timing.
+test("a copy whose tracked agent files differ from the commit it names is found, file by file", async () => {
+	const fork = fakeFork();
+	const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+	const pin = await install(fork, runtime, null, { imageModule: fakeImageModule(), showMe: fakeShowMe() });
+	const copy = join(runtime, "versions", pin.id);
+	assert.deepEqual(copiedFilesNotInCommit(fork, copy, pin.pi_commit), []);
+	const entry = join(copy, "throughline/durable-agent/src/main.ts");
+	chmodSync(entry, 0o644);
+	writeFileSync(entry, 'console.log("half-edited by another agent");\n');
+	assert.deepEqual(copiedFilesNotInCommit(fork, copy, pin.pi_commit), ["throughline/durable-agent/src/main.ts"]);
 });
 
 test("the image module is pinned inside the install: missing or incompatible refuses, present is read-only, a newer ship is reported", async () => {
