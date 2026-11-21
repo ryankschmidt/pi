@@ -1204,3 +1204,171 @@ test("round 7, change 3: a seventh request waits for a second round, because the
 		broker.close();
 	}
 });
+
+// ─── Round 8 (the lead's ruling of Nov 21, 2026): history from before Live Ledger first loaded is never sent to JEV ──
+
+/** The heading over the messages typed before the ledger began, for these lines. */
+const BEFORE = (began: number, lines: string[]) =>
+	`BEFORE THE LEDGER BEGAN — entries up to ${began}; ${lines.length} message${lines.length === 1 ? "" : "s"}, ${lines.join("\n").length} characters, typed before the ledger began on this thread and not read by JEV; messages whole; search_history finds each by its entry number`;
+const EARLIER = ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."];
+/** A store that held three runs before Live Ledger first loaded on it, opened now with Live Ledger. */
+async function loadedLater(options: Parameters<typeof world>[0] = {}) {
+	const plain = await world({ dir: join(tmpdir(), "no-such-live-ledger-module") });
+	for (const text of EARLIER) await plain.say(text);
+	const newest = Number((await plain.entries()).at(-1)!.id);
+	await plain.harness.close(context);
+	return { w: await world({ ...options, root: plain.tmp }), newest };
+}
+const mentionsEarlier = (w: World, from = 0) => w.jev.seen.slice(from).some((request) => /alpha:|beta:|gamma:/.test(request.state));
+
+test("round 8: the first load on a store that already has entries records where the ledger begins, once; nothing at or below it is ever asked about", async () => {
+	const { w, newest } = await loadedLater();
+	assert.equal(await w.began(), newest, "the newest entry the store held when Live Ledger first loaded");
+	assert.equal(await w.doc(), undefined, "no fold has run yet");
+	// The first run after it: one run is read, the three before it are not, and none of them waits.
+	assert.equal((await w.say("delta: count the lines.", w.root, OPERATOR)).status, "done", w.logs.join("\n"));
+	const first = await w.doc();
+	assert.deepEqual([first.began, first.runs, first.pending], [newest, 1, []]);
+	assert.equal(first.processedThrough, Number((await w.entries()).at(-1)!.id));
+	assert.deepEqual(first.items.filter((item) => item.kind === "ask").map((item) => item.words), ["delta: count the lines."]);
+	assert.ok(w.jev.seen.length > 0 && !mentionsEarlier(w), "JEV was asked about the new run and about nothing before it");
+	assert.ok(!w.jev.seen.some((request) => request.state.includes(LONG.slice(0, 40)) && !request.state.includes("delta:") && request.questions.some((id) => id.startsWith("one_task"))));
+	// Nor at any later run end.
+	const asked = w.jev.seen.length;
+	await w.say("epsilon: and the newest.", w.root, OPERATOR);
+	assert.ok(!mentionsEarlier(w, asked));
+	assert.deepEqual([(await w.doc()).runs, (await w.doc()).pending], [2, []]);
+	// Written once: the program stops and starts again, and the ledger still begins where it began.
+	await w.harness.close(context);
+	const again = await world({ root: w.tmp });
+	assert.equal(await again.began(), newest);
+	assert.equal((await again.doc()).began, newest);
+	await again.say("zeta: once more.", again.root, OPERATOR);
+	assert.deepEqual([(await again.doc()).began, (await again.doc()).runs], [newest, 3]);
+	// The file beside the store says it.
+	assert.equal((JSON.parse(readFileSync(again.file, "utf8")) as { began: number }).began, newest);
+});
+
+test("round 8: a store with no entry at first load: the ledger begins with the thread and every run is read", async () => {
+	const w = await world({ settings: { keepRecentTokens: 400 } });
+	assert.equal(await w.began(), 0);
+	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
+	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
+	const ledger = await w.doc();
+	assert.deepEqual([ledger.began, ledger.runs], [0, 2]);
+	await w.compact();
+	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
+	assert.ok(account.includes(MARK) && !account.includes("BEFORE THE LEDGER BEGAN"));
+	assert.ok(account.includes("your first answer of this session [entry "));
+});
+
+test("round 8: a cut carries the messages typed before the ledger began, whole, under their own heading, and asks JEV nothing about them", async () => {
+	// A shape corpus on this host, so a reading list would be asked for if there were anything to score it against.
+	const shapes = mkdtempSync(join(tmpdir(), "live-ledger-shapes-"));
+	writeFileSync(join(shapes, "SHAPE-2026-01-01-ryan-rule-000.yaml"), "status: shape statement\nstatement: |\n  Keep the exact words.\n");
+	try {
+		const { w, newest } = await loadedLater({ settings: { keepRecentTokens: 400, shapes } });
+		const entries = await w.entries();
+		// A cut before any run has ended since: the ledger holds nothing yet.
+		await w.compact();
+		const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
+		assert.ok(account.includes(MARK), account);
+		const lines = account.split("\n");
+		const earlierLines = EARLIER.map((text) => `[entry ${userEntry(entries, text)}] sender not recorded: ${text}`);
+		const at = lines.indexOf(BEFORE(newest, earlierLines));
+		assert.ok(at > 0, account);
+		assert.deepEqual(lines.slice(at + 1, at + 4), earlierLines);
+		assert.ok(!account.includes("I · NOT YET READ BY JEV"), "they are not waiting to be read");
+		// No answer from before the ledger began was sent as the work to score a reading list against.
+		assert.equal(w.jev.seen.length, 0);
+		assert.ok(account.includes("no open work to score against"));
+		assert.equal(w.summaries(), 0);
+		// After a run, the next cut carries them again, with the new run's ask from the ledger.
+		await w.say("delta: count the lines.", w.root, OPERATOR);
+		const asked = w.jev.seen.length;
+		await w.compact();
+		const second = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
+		assert.ok(second.includes(BEFORE(newest, earlierLines)) && second.includes(earlierLines[0]!));
+		assert.ok(second.includes("Ryan: delta: count the lines."));
+		assert.ok(second.includes("your first answer after the ledger began [entry "));
+		assert.ok(w.jev.seen.length > asked && !mentionsEarlier(w, asked), "the reading list's requests carry nothing from before the ledger began");
+		// The next run's fold compares the agent's answer with that account (rule 14): the account goes to JEV without
+		// the messages typed before the ledger began.
+		const beforeAnswer = w.jev.seen.length;
+		await w.say("epsilon: and what jumps out at you?", w.root, OPERATOR);
+		const compared = w.jev.seen.slice(beforeAnswer).filter((request) => request.state.includes("LIVE LEDGER ACCOUNT v1"));
+		assert.ok(compared.length > 0, "the answer was compared with the account");
+		assert.ok(compared.every((request) => !request.state.includes("BEFORE THE LEDGER BEGAN") && request.state.includes("delta: count the lines.")));
+		assert.ok(!mentionsEarlier(w, beforeAnswer));
+	} finally {
+		rmSync(shapes, { recursive: true, force: true });
+	}
+});
+
+test("round 8: a rewind's account and ledger_view carry the messages typed before the ledger began", async () => {
+	const { w, newest } = await loadedLater();
+	await w.say("delta: count the lines.", w.root, OPERATOR);
+	const entries = await w.entries();
+	const earlierLines = EARLIER.map((text) => `[entry ${userEntry(entries, text)}] sender not recorded: ${text}`);
+	// ledger_view, called by the agent.
+	w.script.push(
+		() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage(LONG),
+	);
+	await w.say("epsilon: show me the ledger.", w.root, OPERATOR);
+	const view = textOf((await w.entries()).find((entry) => entry.kind === "pi.tool" && textOf(entry).startsWith("LIVE LEDGER · as of entry")) ?? (await w.entries()).findLast((entry) => textOf(entry).includes("LIVE LEDGER · as of entry")));
+	const viewLines = view.split("\n");
+	assert.deepEqual(viewLines.slice(viewLines.indexOf(BEFORE(newest, earlierLines)) + 1, viewLines.indexOf(BEFORE(newest, earlierLines)) + 4), earlierLines, view);
+	// A rewind to before "delta": the account lists what was rewound, and the earlier messages whole.
+	const before = userEntry(await w.entries(), "delta: count the lines.");
+	const { next } = await w.rewind(w.root, before);
+	const packet = textOf((await w.entries(next)).at(-1)).split("\n");
+	assert.equal(packet[1], `You were rewound to entry ${newest}.`);
+	const at = packet.indexOf(BEFORE(newest, earlierLines));
+	assert.ok(at > 0, packet.join("\n"));
+	assert.deepEqual(packet.slice(at + 1, at + 4), earlierLines);
+	assert.ok(packet.includes(`[entry ${before}] Ryan: delta: count the lines.`));
+	assert.equal((await w.doc(next)).began, newest);
+	// A rewind to a point before the ledger began: the messages above that point are still carried, and nothing of them is asked.
+	const asked = w.jev.seen.length;
+	const early = await w.rewind(w.root, userEntry(await w.entries(), EARLIER[1]!));
+	const earlyPacket = textOf((await w.entries(early.next)).at(-1));
+	for (const line of earlierLines) assert.ok(earlyPacket.includes(line), earlyPacket);
+	assert.equal(w.jev.seen.length, asked, "a rewind asks JEV nothing");
+	assert.equal((await w.say("eta: carry on from here.", early.next, OPERATOR)).status, "done");
+	assert.ok(!mentionsEarlier(w, asked));
+});
+
+test("round 8: a run that was going when Live Ledger first loaded: its message is before the ledger began, only what came after is read", async () => {
+	const plain = await world({ dir: join(tmpdir(), "no-such-live-ledger-module") });
+	await plain.say(EARLIER[0]!);
+	// A run in flight: its message and a first step are stored; the program stops.
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const first = await plain.harness.commit(async (tx) => Number((await tx.appendEntry(plain.root.id, { kind: "pi.user", model: [{ role: "user", content: "beta: a message typed before the restart.", timestamp: 1 } as never] })).id), context);
+	await plain.harness.close(context);
+	const w = await world({ root: plain.tmp });
+	assert.equal(await w.began(), first);
+	// The run goes on after the restart and ends.
+	const answer = await w.harness.commit(
+		async (tx) => Number((await tx.appendEntry(w.root.id, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "Done after the restart. I will send the summary tomorrow." }], stopReason: "stop", timestamp: 1, api: "faux", provider: "faux", model: "tiny", usage } as never] })).id),
+		context,
+	);
+	await w.runEnded({ first, answer, last: answer });
+	await w.folded();
+	const ledger = await w.doc();
+	assert.deepEqual([ledger.began, ledger.runs, ledger.pending, ledger.processedThrough], [first, 1, [], answer]);
+	assert.ok(w.jev.seen.length > 0, "the answer written after the restart was read");
+	assert.ok(!w.jev.seen.some((request) => /alpha:|beta:/.test(request.state)), "the message typed before it was not");
+});
+
+test("round 8: when the start step did not record it, the first run end does: the ledger begins before that run and the history is not asked about", async () => {
+	const { w } = await loadedLater({ begin: false });
+	assert.equal(await w.began(), null);
+	await w.say("delta: count the lines.", w.root, OPERATOR);
+	const delta = userEntry(await w.entries(), "delta: count the lines.");
+	const began = await w.began();
+	assert.ok(began !== null && began < delta && began >= userEntry(await w.entries(), EARLIER[2]!));
+	const ledger = await w.doc();
+	assert.deepEqual([ledger.began, ledger.runs, ledger.pending], [began, 1, []]);
+	assert.ok(!mentionsEarlier(w));
+});

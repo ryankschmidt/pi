@@ -2,6 +2,10 @@
 // in the shipped live-ledger logic module, copied by the installer into `capabilities/live-ledger/` beside this program
 // and pinned with it; this file only translates between Pi Durable and that module:
 //   - one document per conversation holds the ledger (`liveledger.ledger`), so it survives a restart and forks with a rewind;
+//   - history from before Live Ledger first loaded on a store is never sent to JEV (the lead's ruling of Nov 21, 2026,
+//     after the measure of round 7). The first start with Live Ledger records, once, the newest entry the store holds;
+//     every ledger of the store begins there: nothing at or below it is folded or asked about, and the messages typed
+//     before it are carried whole at a cut, at a rewind and in ledger_view, under their own heading;
 //   - the fold runs in the background. Each run end starts a task whose only act is one commit: it writes the run into
 //     a queue document and, when no fold is live, creates the fold as a background task the conversation owns. A run
 //     end gets one pass: the run that just ended is read first, then runs an earlier pass left unread, oldest first,
@@ -130,7 +134,7 @@ type Boundary = {
 	reading: { path: string; read: boolean }[];
 };
 /** The fields of the module's ledger this add-on reads; the module owns the rest. */
-type Ledger = { processedThrough: number; runs: number; pending: Pending[]; unplacedSenders: SenderRecord[]; note?: Note; boundaries: Boundary[] };
+type Ledger = { began?: number; processedThrough: number; runs: number; pending: Pending[]; unplacedSenders: SenderRecord[]; note?: Note; boundaries: Boundary[] };
 type Post = (url: string, body: string) => Promise<{ status: number; text: string }>;
 type JevResult = { ok: boolean } & Record<string, JsonValue>;
 type Memo = (name: string, run: () => Promise<JevResult>) => Promise<JevResult>;
@@ -144,6 +148,8 @@ type LedgerModule = {
 	/** The refusals the module tries again: the broker unreachable, a timeout, a busy or failing gateway. */
 	TRANSIENT: RegExp;
 	emptyLedger(): Ledger;
+	/** A ledger that carries no `began` takes it, once, and its `processedThrough` is raised to it. */
+	begunAt(ledger: Ledger, began: number): Ledger;
 	entryLite(record: Record<string, unknown>): Lite;
 	splitRuns(entries: Lite[], last: { first: number; answer: number } | null): Group[];
 	/** Rule 15 with `lines` null: step 1 is done, the run is counted and recorded as pending with `run.failure` as its reason. */
@@ -162,9 +168,10 @@ type LedgerModule = {
 	): Promise<Ledger>;
 	renderAccount(
 		ledger: Ledger,
-		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; after: Lite[]; pendingEntries: Record<number, Lite[]>; reading: string[]; cwd?: string },
+		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; after: Lite[]; pendingEntries: Record<number, Lite[]>; reading: string[]; cwd?: string; before?: Lite[] },
 	): string;
-	renderView(ledger: Ledger, extra: { after: Lite[]; pendingEntries: Record<number, Lite[]>; cwd?: string }): string;
+	/** `before`: the entries at or below the ledger's `began`; their user messages are printed whole under their own heading. */
+	renderView(ledger: Ledger, extra: { after: Lite[]; pendingEntries: Record<number, Lite[]>; cwd?: string; before?: Lite[] }): string;
 	renderRewind(
 		ledger: Ledger,
 		extra: {
@@ -174,6 +181,7 @@ type LedgerModule = {
 			unread: { from: number; to: number; entries: Lite[] } | null;
 			reading: string[];
 			cwd?: string;
+			before?: Lite[];
 		},
 	): string;
 	pickReading(ledger: Ledger, settings: ReadingSettings, lastAnswer: string, send: Send, namedOnly?: boolean): Promise<string[]>;
@@ -186,6 +194,7 @@ type LedgerModule = {
 };
 const MODULE_FUNCTIONS = [
 	"emptyLedger",
+	"begunAt",
 	"entryLite",
 	"splitRuns",
 	"applyNext",
@@ -338,6 +347,21 @@ const queueDoc = defineDoc<Queue>({
 	initial: () => ({ runs: [], task: null }),
 });
 
+/**
+ * Where the ledgers of this store begin: the newest entry the store held when Live Ledger first loaded on it, 0 when
+ * it held none, null until then. One per store, written once. Entry ids come from one counter for the whole store, so
+ * the one id serves the root, every rewind's fork and every sub-agent's conversation. Nothing at or below it is ever
+ * sent to JEV.
+ */
+type Began = { entry: number | null };
+const beganDoc = defineDoc<Began>({
+	kind: "liveledger.began",
+	version: 1,
+	scope: "session",
+	checkpointWhen: () => true,
+	initial: () => ({ entry: null }),
+});
+
 type StartRuntime = TaskRuntime<RunFacts, { phase: "start" }, null, object>;
 type FoldCheckpoint = { phase: "fold"; pass: number };
 type FoldRuntime = TaskRuntime<null, FoldCheckpoint, null, object>;
@@ -387,6 +411,11 @@ export type LiveLedger = {
 	rewindInit: RewindInit | undefined;
 	/** Writes `live-ledger.json` for the conversation the thread shows when the file is missing or behind its document. */
 	syncFile: ((harness: Harness, context: Context) => Promise<void>) | undefined;
+	/**
+	 * Records, the first time Live Ledger runs on a store, the newest entry the store holds: its ledgers begin there.
+	 * The program calls it once the store is open, before anything resumes. A failure is logged and changes nothing else.
+	 */
+	begin: ((harness: Harness, context: Context) => Promise<void>) | undefined;
 	/** `ledger_view` and `ledger_note`: they write nothing but the agent's own ledger document, so approvals pass them like read. */
 	readOnlyTools: readonly string[];
 	/** Why Live Ledger is not running, when it is not. */
@@ -394,6 +423,7 @@ export type LiveLedger = {
 	/** The documents and tasks, for tests and proofs. */
 	doc: ReturnType<typeof ledgerDoc> | undefined;
 	queue: typeof queueDoc;
+	began: typeof beganDoc;
 	startTask: ReturnType<typeof startTask>;
 	foldTask: ReturnType<typeof foldTask>;
 };
@@ -438,10 +468,12 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 			cut: undefined,
 			rewindInit: undefined,
 			syncFile: undefined,
+			begin: undefined,
 			readOnlyTools: [],
 			missing,
 			doc: undefined,
 			queue: queueDoc,
+			began: beganDoc,
 			startTask: start,
 			foldTask: fold,
 		};
@@ -456,10 +488,12 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 		cut: { autoCut: settings.autoCut, cutTokens: settings.cutTokens, cutFraction: settings.cutFraction, keepRecentTokens: settings.keepRecentTokens },
 		rewindInit: parts.rewindInit,
 		syncFile: parts.syncFile,
+		begin: parts.begin,
 		readOnlyTools: [LEDGER_VIEW_TOOL, LEDGER_NOTE_TOOL],
 		missing: undefined,
 		doc: parts.doc,
 		queue: queueDoc,
+		began: beganDoc,
 		startTask: parts.start,
 		foldTask: parts.fold,
 	};
@@ -586,7 +620,46 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		if (read.kind === "pi.user") read.texts = read.texts.filter((text) => !isAttachmentNote(text));
 		return read;
 	};
-	const ledgerOf = (stored: Readonly<JsonObject> | undefined): Ledger => (stored === undefined ? module.emptyLedger() : (JSON.parse(JSON.stringify(stored)) as Ledger));
+	/**
+	 * A conversation's ledger as stored, or an empty one. With `mark` (the store's `liveledger.began`), a ledger that
+	 * has not begun yet begins there: the module raises its `processedThrough`, so the fold, the cut and the rewind all
+	 * start above it, and the first commit that writes the ledger document writes `began` with it.
+	 */
+	const ledgerOf = (stored: Readonly<JsonObject> | undefined, mark?: Readonly<Began> | undefined): Ledger => {
+		const ledger = stored === undefined ? module.emptyLedger() : (JSON.parse(JSON.stringify(stored)) as Ledger);
+		return mark === undefined || mark.entry === null ? ledger : module.begunAt(ledger, mark.entry);
+	};
+	/** The messages typed before the ledger began (and the sender records among them), for the account to carry whole: read a page at a time, nothing else kept. */
+	const earlier = async (read: Reader, ledger: Ledger): Promise<Lite[]> => {
+		const began = ledger.began ?? 0;
+		const kept: Lite[] = [];
+		if (began <= 0) return kept;
+		for await (const page of readPages(read, 1, began)) {
+			for (const entry of page) if (entry.kind === "pi.user" || entry.kind === "throughline.sender") kept.push(lite(entry));
+		}
+		return kept;
+	};
+	/** The newest entry any conversation of the store holds, 0 when there is none. */
+	const newestEntry = async (tx: Tx): Promise<number> => {
+		let newest = 0;
+		let page = await tx.scanConversations({}, 200);
+		for (;;) {
+			for (const conversation of page.items) newest = Math.max(newest, Number((await tx.latestEntryId(conversation.id)) ?? 0));
+			if (page.next === undefined || page.next === null) return newest;
+			page = await tx.scanConversations({}, 200, page.next);
+		}
+	};
+	const begin = async (harness: Harness, context: Context): Promise<void> => {
+		try {
+			await harness.commit(async (tx) => {
+				const mark = await tx.doc(beganDoc);
+				if (mark.entry === null) mark.entry = await newestEntry(tx);
+			}, context);
+		} catch (error) {
+			// The first run end records it instead (the run-end task), so the history is still never asked about.
+			log(`live ledger: where the ledger begins was not recorded at start: ${message(error)}`);
+		}
+	};
 
 	/** The entries after processedThrough and the entries of each pending run, as 9.2 step 2 reads them. */
 	const tail = async (read: Reader, ledger: Ledger) => {
@@ -652,7 +725,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			if (current === undefined) return;
 			const stored = await harness.snapshot(doc, current as ConversationId, context);
 			if (stored === undefined) return;
-			const ledger = ledgerOf(stored);
+			const ledger = ledgerOf(stored, await harness.snapshot(beganDoc, context));
 			const newest = ledger.boundaries.findLast((boundary) => boundary.byLiveLedger);
 			let lastAccount: string | null = null;
 			if (newest !== undefined) {
@@ -670,7 +743,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	const fold = foldTask(async (pass, runtime, context) => {
 		const conversationId = runtime.conversationId;
 		const read: Reader = (query, limit, cursor) => runtime.entries(query, limit, cursor, context);
-		const started = ledgerOf(await runtime.snapshot(doc, conversationId, context));
+		const started = ledgerOf(await runtime.snapshot(doc, conversationId, context), await runtime.snapshot(beganDoc, context));
 		const queued = [...((await runtime.snapshot(queueDoc, conversationId, context))?.runs ?? [])].sort((a, b) => a.last - b.last);
 		// JEV did not answer a typed-line or answer-line request in this pass.
 		let unanswered = false;
@@ -848,6 +921,10 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	/** The run-end task: the run goes into the queue and, when no fold is live, one is created in the background. */
 	const start = startTask(async (run, runtime, context) => {
 		await runtime.commit(async (tx) => {
+			// Where the ledger begins is recorded when the program starts. If that step failed, it is recorded here, before
+			// this run: the first run end Live Ledger sees is then the first it reads, and nothing before it is asked about.
+			const mark = await tx.doc(beganDoc);
+			if (mark.entry === null) mark.entry = run.first - 1;
 			const queue = await tx.doc(queueDoc, runtime.conversationId);
 			if (!queue.runs.some((queued) => queued.last === run.last)) queue.runs.push({ first: run.first, answer: run.answer, last: run.last });
 			const live = queue.task === null ? undefined : await tx.task(queue.task as TaskId);
@@ -865,16 +942,20 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 				const kept = await api.memo<string>(ACCOUNT_MEMO, context);
 				if (kept !== undefined) return { summary: kept };
 				const read: Reader = (query, limit, cursor) => api.entries(query, limit, cursor, context);
-				const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context));
+				const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context));
 				// The committed ledger, and whole every message after it that no fold has read yet (section I of the account).
 				const { after, pendingEntries } = await tail(read, ledger);
+				// And whole every message typed before the ledger began on this thread, which JEV never reads.
+				const before = await earlier(read, ledger);
 				const newest = (await api.entries({ order: "descending" }, 1, undefined, context)).items[0];
 				let list: string[];
 				try {
-					// The last final answer: the newest assistant entry with a text block at or below processedThrough.
+					// The last final answer: the newest assistant entry with a text block at or below processedThrough, and above
+					// where the ledger began: an answer from before it is never sent to JEV, not even as the work to score against.
+					const began = ledger.began ?? 0;
 					let lastAnswer = "";
-					for (let max = ledger.processedThrough; max > 0 && lastAnswer === ""; ) {
-						const page = (await api.entries({ order: "descending", maxEntryId: max as EntryId }, 50, undefined, context)).items;
+					for (let max = ledger.processedThrough; max > began && lastAnswer === ""; ) {
+						const page = (await api.entries({ order: "descending", minEntryId: (began + 1) as EntryId, maxEntryId: max as EntryId }, 50, undefined, context)).items;
 						if (page.length === 0) break;
 						const found = page.find((entry) => entry.kind === "pi.assistant" && textBlocks(entry).some((text) => text.trim().length > 0));
 						if (found !== undefined) lastAnswer = entryText(found);
@@ -896,6 +977,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 					...(compaction.instructions === undefined || compaction.instructions.trim() === "" ? {} : { instructions: compaction.instructions }),
 					after,
 					pendingEntries,
+					before,
 					reading: list,
 					cwd: options.cwd,
 				});
@@ -964,10 +1046,10 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		replay: "safe",
 		execute: async (_input: unknown, api: ToolExecutionApi, context: Context) => {
 			const read = scan(api, context);
-			const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context));
+			const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context));
 			const { after, pendingEntries } = await tail(read, ledger);
 			const agent = await api.agent(context);
-			const text = module.renderView(ledger, { after, pendingEntries, cwd: agent.cwd ?? options.cwd });
+			const text = module.renderView(ledger, { after, pendingEntries, before: await earlier(read, ledger), cwd: agent.cwd ?? options.cwd });
 			// Context size of the newest assistant entry: what the model was sent (input plus cache read plus cache write).
 			let contextTokens: number | null = null;
 			const newest = (await read({ order: "descending" }, 200, undefined as never)).items.map(lite).find((entry) => entry.kind === "pi.assistant" && entry.usage !== undefined);
@@ -1016,21 +1098,26 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		let cwd = options.cwd;
 		let stored: Readonly<JsonObject> | undefined;
 		let above: EntryRecord[] = [];
+		let before: Lite[] = [];
+		let mark: Readonly<Began> | undefined;
 		const pendingRead = new Map<number, EntryRecord[]>();
 		// Why a read failed, when one did: the account is then the plain one, from whatever was read.
 		let unread: string | undefined;
 		try {
 			stored = await harness.snapshot(doc, from.id, context);
+			mark = await harness.snapshot(beganDoc, context);
 		} catch (error) {
 			// Without the calling conversation's ledger nothing can be carried: the rewind is made as it is without Live Ledger.
 			log(`live ledger: the rewind goes on without an account: ${message(error)}`);
 			return undefined;
 		}
 		try {
-			const before = ledgerOf(stored);
+			const held = ledgerOf(stored, mark);
 			const old: Reader = (query, limit, cursor) => from.entries(query, limit, cursor, context);
-			above = await readRange(old, Math.max(forkedAt, before.processedThrough) + 1, undefined);
-			for (const pending of before.pending) pendingRead.set(pending.run, await readRange(old, pending.from, pending.to));
+			above = await readRange(old, Math.max(forkedAt, held.processedThrough) + 1, undefined);
+			for (const pending of held.pending) pendingRead.set(pending.run, await readRange(old, pending.from, pending.to));
+			// The messages typed before the ledger began: the account prints them whole, also the ones above the rewind point.
+			before = await earlier(old, held);
 			cwd = (await from.agent(context)).cwd ?? options.cwd;
 		} catch (error) {
 			unread = message(error);
@@ -1040,7 +1127,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			try {
 				// The calling conversation's ledger as it stands in this commit. When no fold has ever run there it has none,
 				// and it is not given one here: a commit may not change the documents of the conversation it forks.
-				const ledger = stored === undefined ? module.emptyLedger() : ledgerOf((await tx.doc(doc, from.id)) as unknown as JsonObject);
+				const ledger = stored === undefined ? ledgerOf(undefined, mark) : ledgerOf((await tx.doc(doc, from.id)) as unknown as JsonObject, mark);
 				const entriesOf = (pending: Pending): EntryRecord[] => pendingRead.get(pending.run) ?? above.filter((entry) => Number(entry.id) >= pending.from && Number(entry.id) <= pending.to);
 				// A pending run that reaches past the rewind point cannot be retried in the new conversation: its messages are
 				// printed whole and its record leaves the new document.
@@ -1064,7 +1151,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 						for (const pending of ledger.pending) pendingEntries[pending.run] = entriesOf(pending).map(lite);
 						const unreadBlock = unreadLite.length === 0 ? null : { from: unreadFrom, to: unreadLite.at(-1)!.id, entries: unreadLite };
 						const list = await module.pickReading(ledger, reading, "", async () => ({ answers: {}, failure: "a rewind asks JEV nothing", stats: null }), true);
-						packet = module.renderRewind(ledger, { forkedAt, pendingEntries, removedPending, unread: unreadBlock, reading: list, cwd });
+						packet = module.renderRewind(ledger, { forkedAt, pendingEntries, removedPending, unread: unreadBlock, reading: list, cwd, before });
 					}
 				} catch (error) {
 					const lost = [...removed.flatMap(entriesOf), ...unreadEntries].filter(isUser);
@@ -1077,6 +1164,8 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 						"Entries after it are no longer in your context; what was asked, promised and done in them still stands.",
 						`The ledger's account could not be written (${message(error)}); ledger_view shows what the ledger holds. These messages were sent after that point and JEV has not read them:`,
 						...lost.map((entry) => `[entry ${Number(entry.id)}] ${textBlocks(entry).filter((text) => !isAttachmentNote(text)).join("\n")}`),
+						...(before.some(isUser) ? ["These were typed before the ledger began on this thread and JEV has not read them:"] : []),
+						...before.filter(isUser).map((entry) => `[entry ${entry.id}] ${entry.texts.join("\n")}`),
 					].join("\n");
 				}
 				if (packet !== undefined) {
@@ -1090,5 +1179,5 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	};
 
 	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, cutHook], tasks: [start, fold] });
-	return { extension, rewindInit, syncFile, doc, start, fold };
+	return { extension, rewindInit, syncFile, begin, doc, start, fold };
 }

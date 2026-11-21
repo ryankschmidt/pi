@@ -177,6 +177,11 @@ export type ProgramOptions = {
 	 * (live-ledger.ts): called once the store is open, before anything resumes, and after each rewind.
 	 */
 	syncThreadFile?: (harness: Harness, context: Context) => Promise<void>;
+	/**
+	 * Records where Live Ledger's ledgers begin on this store, the first time it runs here (live-ledger.ts): called
+	 * once the store is open, before anything resumes, so nothing typed after it can be taken for earlier history.
+	 */
+	beginLedger?: (harness: Harness, context: Context) => Promise<void>;
 	/** Called when the read socket (owner-read.ts) cannot be created; the program runs on without it. */
 	onReadsUnavailable?: (reason: string) => void;
 	/** Called once the program has stopped, with its exit code. */
@@ -322,6 +327,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		// The agent has fully started and its socket is serving: only now is the store marked, just before it can serve a
 		// turn or a rewind, so a start that fails at any earlier step leaves an older agent's store read exactly as today.
 		await markStore(options.storeDir);
+		// Where Live Ledger begins on this store is recorded the first time it runs here, before anything resumes.
+		await options.beginLedger?.(opened, context).catch((error: unknown) => log(`live ledger: ${error instanceof Error ? error.message : String(error)}`));
 		// A kill can leave Live Ledger's file behind its document; it is written again here, before anything resumes.
 		await options.syncThreadFile?.(opened, context).catch((error: unknown) => log(`thread file: ${error instanceof Error ? error.message : String(error)}`));
 		opened.resume();

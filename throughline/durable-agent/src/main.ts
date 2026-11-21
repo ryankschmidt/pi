@@ -179,6 +179,7 @@ const code = await runProgram({
 	reap: true,
 	...(liveLedger.rewindInit === undefined ? {} : { rewindInit: liveLedger.rewindInit }),
 	...(liveLedger.syncFile === undefined ? {} : { syncThreadFile: liveLedger.syncFile }),
+	...(liveLedger.begin === undefined ? {} : { beginLedger: liveLedger.begin }),
 	onReadsUnavailable: (reason) => {
 		readsUnavailable = reason;
 	},

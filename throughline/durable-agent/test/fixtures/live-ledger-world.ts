@@ -43,6 +43,8 @@ export async function cleanup(): Promise<void> {
 }
 
 export type Ledger = {
+	/** The newest entry that existed when Live Ledger first loaded on the store; 0 when it had none. */
+	began?: number;
 	processedThrough: number;
 	runs: number;
 	pending: { run: number; from: number; to: number; reason: string }[];
@@ -128,6 +130,8 @@ export type WorldOptions = {
 	root?: string;
 	/** Wraps the store's storage, for a child process that kills itself at a commit. */
 	storage?: (storage: Storage) => Storage;
+	/** False leaves out the program's start step that records where the ledger begins (a start where that step failed). */
+	begin?: boolean;
 };
 
 /** One store, one faux model, the add-on loaded from `dir`. */
@@ -207,6 +211,8 @@ export async function world(options: WorldOptions = {}) {
 		const storage = await openNodeSqliteStorage(join(storeDir, "store.sqlite"));
 		base.harness = await Harness.open(options.storage === undefined ? storage : options.storage(storage), { models, registry, settings, onReport: (report) => reports.push(report) }, context);
 		opened.push(base.harness);
+		// As the program does once the store is open, before anything resumes: where the ledger begins is recorded, once.
+		if (options.begin !== false) await ledger.begin?.(base.harness, context);
 		base.root = await base.harness.root(context, {
 			agent: { model: { provider: "faux", modelId: "tiny" }, cwd: tmp },
 			init: async (tx) => {
@@ -259,7 +265,9 @@ export async function world(options: WorldOptions = {}) {
 		const task = await conversation.commit((tx) => tx.createTask(ledger.startTask, run, { ownership: { kind: "conversation" } }), context);
 		await base.harness.waitForTask(task, context);
 	};
-	const w = Object.assign(base, { open, say, doc, entries, compact, rewind, foldOf, folded, stored, runEnded });
+	/** The entry the store's ledgers begin after, or null when that was never recorded. */
+	const began = async (): Promise<number | null> => (await base.harness.snapshot(ledger.began, context))?.entry ?? null;
+	const w = Object.assign(base, { open, say, doc, entries, compact, rewind, foldOf, folded, stored, runEnded, began });
 	await w.open();
 	return w;
 }

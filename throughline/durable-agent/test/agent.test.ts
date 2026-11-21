@@ -273,14 +273,18 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		skills.unshift(configured);
 	}
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills, compaction: { enabled: false } }));
-	if (options.liveLedger !== undefined) {
-		// Live Ledger's logic module pinned where the installer pins it, and its settings file in pi's agent folder: the
-		// broker is the local one, no corpus is on this host, and little is kept at a cut so a short thread can be cut.
+	/**
+	 * Live Ledger's logic module pinned where the installer pins it, and its settings file in pi's agent folder: the
+	 * broker is the local one, no corpus is on this host, and little is kept at a cut so a short thread can be cut.
+	 * Called later than the layout, it is an install of Live Ledger on a store that already ran without it.
+	 */
+	const pinLiveLedger = (jevPort: number): void => {
 		const built = builtLiveLedgerModule();
 		for (const part of ["dist", "commands", "package.json"]) cpSync(join(built, part), join(programDir, "capabilities/live-ledger", part), { recursive: true });
 		const none = join(root, "no-corpus");
-		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${options.liveLedger.jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md") }));
-	}
+		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md") }));
+	};
+	if (options.liveLedger !== undefined) pinLiveLedger(options.liveLedger.jevPort);
 	writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), `${APPEND_MARKER}\n`);
 
 	writeFileSync(join(cwd, "AGENTS.md"), "Project rule: keep answers short.\n");
@@ -294,7 +298,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		programs.push(started);
 		return started;
 	};
-	return { start, cwd, showMe, root, claude };
+	return { start, cwd, showMe, root, claude, pinLiveLedger };
 }
 
 
@@ -983,6 +987,55 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	await restarted.hello;
 	assert.deepEqual([file().conversationId, file().processedThrough, file().open], [written.conversationId, written.processedThrough, written.open]);
 	await stop(restarted);
+});
+
+test("Live Ledger installed on a thread that already ran: the real program asks JEV about nothing typed before it, and a cut carries those messages whole", { timeout: 120_000 }, async () => {
+	const jev = await jevEndpoint();
+	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
+	const model = await modelEndpoint(() => ({ text: long }));
+	const laid = layout(model.port, { images: "none" });
+	const say = async (program: AgentProgram, root: number, content: string, requestId: string) => {
+		const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: requestId };
+		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number };
+		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
+		for (;;) {
+			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
+			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	};
+	// The thread runs without Live Ledger: two messages.
+	const earlier = laid.start();
+	await earlier.hello;
+	const root = await earlier.root();
+	await say(earlier, root, "First of all, list the files in the store folder.", "e1");
+	await say(earlier, root, "Second, say which is the largest.", "e2");
+	const newest = (await storedEntries(earlier)).at(-1)!.id;
+	await stop(earlier);
+	// Live Ledger is installed and the program starts again: one new message.
+	laid.pinLiveLedger(jev.port);
+	const program = laid.start();
+	await program.hello;
+	await say(program, root, "Third, name the smallest file.", "e3");
+	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
+	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { began: number; runs: number; pending: unknown[]; open: { words: string }[] };
+	assert.deepEqual([file.began, file.runs, file.pending], [newest, 1, []]);
+	assert.deepEqual(file.open.map((item) => item.words), ["Third, name the smallest file."]);
+	assert.ok(jev.states.length > 0, "the new run was read");
+	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nothing typed before Live Ledger began was sent to the broker");
+	// A cut: the account carries the two earlier messages whole, under their own heading.
+	await program.call("compact", { conversationId: root, wait: true });
+	const cut = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
+	const account = JSON.stringify(cut?.model?.[0]?.content ?? "");
+	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · cut by \/compact/);
+	assert.match(account, new RegExp(`BEFORE THE LEDGER BEGAN — entries up to ${newest}; 2 messages, \\d+ characters, typed before the ledger began on this thread and not read by JEV`));
+	// This program stored who sent them even while Live Ledger was absent, so they are named; a store written by a
+	// program that kept no sender record prints "sender not recorded" (test/live-ledger.test.ts).
+	assert.ok(account.includes("] Ryan: First of all, list the files in the store folder.") && account.includes("] Ryan: Second, say which is the largest."), account);
+	assert.ok(account.includes("Ryan: Third, name the smallest file."));
+	await say(program, root, "Carry on.", "e4");
+	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nor after the cut, inside the account an answer is compared with");
+	await stop(program);
 });
 
 test("with a JEV broker that never answers, the real program places the next message at once, answers it, and stops without waiting", { timeout: 120_000 }, async () => {
