@@ -79,7 +79,7 @@ const LONG = `What I notice is this. ${"I keep the reasons beside the request. "
 assert.ok(LONG.length >= 400);
 
 /** One store, one faux model with a 3,000-token window, the add-on loaded from `dir`. */
-async function world(options: { dir?: string; settings?: Record<string, unknown>; jev?: ReturnType<typeof fakeJev> } = {}) {
+async function world(options: { dir?: string; settings?: Record<string, unknown>; jev?: ReturnType<typeof fakeJev>; realBroker?: boolean } = {}) {
 	const tmp = mkdtempSync(join(tmpdir(), "live-ledger-test-"));
 	roots.push(tmp);
 	const storeDir = join(tmp, "store");
@@ -90,7 +90,8 @@ async function world(options: { dir?: string; settings?: Record<string, unknown>
 	writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), ...options.settings }));
 	const logs: string[] = [];
 	const jev = options.jev ?? fakeJev();
-	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, post: jev.post, log: (line) => logs.push(line) });
+	// Without `post` the add-on sends through the module's own fetch to the broker its settings name (the real one by default).
+	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.realBroker ? {} : { post: jev.post }), log: (line) => logs.push(line) });
 
 	const requests: Message[][] = [];
 	let summaries = 0;
@@ -566,4 +567,19 @@ test("step 6: a rewind to before the first message starts the new conversation w
 	assert.equal(packet.kind, "liveledger.packet");
 	assert.ok(textOf(packet).includes("You were rewound to entry 0."));
 	assert.equal((await w.doc(next)).runs, 1);
+});
+
+// Not part of the ordinary run: one fold through the real JEV broker, the way an installed agent sends (the module's
+// own fetch, no injected function). LIVE_JEV=1 runs it; LIVE_LEDGER_OUT names a file for the resulting document.
+test("live: one run folded by the add-on through the real broker (LIVE_JEV=1)", { skip: process.env.LIVE_JEV !== "1" }, async () => {
+	const w = await world({ realBroker: true });
+	await w.say("Read the store file in full, then tell me in two sentences what it holds. Do not change any file.", w.root, OPERATOR);
+	const ledger = (await w.doc()) as Ledger & { jev: { calls: number; questions: number; failures: number; inputTokens: number } };
+	if (process.env.LIVE_LEDGER_OUT) writeFileSync(process.env.LIVE_LEDGER_OUT, `${JSON.stringify({ logs: w.logs, ledger }, null, 2)}\n`);
+	assert.deepEqual(w.logs, []);
+	assert.equal(ledger.runs, 1);
+	assert.deepEqual(ledger.pending, [], "no run went to pending: every typed line and answer line was read");
+	assert.equal(ledger.jev.failures, 0);
+	assert.ok(ledger.jev.calls > 0 && ledger.jev.questions > 0);
+	assert.equal(w.jev.seen.length, 0, "nothing went to the fake");
 });
