@@ -78,8 +78,8 @@ function fakeJev(score: (question: string) => number = (q) => (q === "one_task" 
 const LONG = `What I notice is this. ${"I keep the reasons beside the request. ".repeat(14)}`;
 assert.ok(LONG.length >= 400);
 
-/** One store, one faux model with a 3,000-token window, the add-on loaded from `dir`. */
-async function world(options: { dir?: string; settings?: Record<string, unknown>; jev?: ReturnType<typeof fakeJev>; realBroker?: boolean } = {}) {
+/** One store, one faux model with a 3,000-token window unless `contextWindow` names another, the add-on loaded from `dir`. */
+async function world(options: { dir?: string; settings?: Record<string, unknown>; jev?: ReturnType<typeof fakeJev>; realBroker?: boolean; contextWindow?: number } = {}) {
 	const tmp = mkdtempSync(join(tmpdir(), "live-ledger-test-"));
 	roots.push(tmp);
 	const storeDir = join(tmp, "store");
@@ -106,7 +106,7 @@ async function world(options: { dir?: string; settings?: Record<string, unknown>
 		const next = script.shift();
 		return next === undefined ? fauxAssistantMessage(LONG) : await next(transcript);
 	};
-	const faux = fauxProvider({ models: [{ id: "tiny", contextWindow: 3000, maxTokens: 1000 }] });
+	const faux = fauxProvider({ models: [{ id: "tiny", contextWindow: options.contextWindow ?? 3000, maxTokens: 1000 }] });
 	faux.setResponses(Array.from({ length: 300 }, () => respond));
 	const models = createModels();
 	models.setProvider(faux.provider);
@@ -412,6 +412,35 @@ test("the line this program adds for an attached image is not read as a line the
 	const record = (await w.entries()).find((entry) => entry.kind === "throughline.sender")!.data as { textSha256: string };
 	assert.equal(record.textSha256, textSha256(typed));
 	assert.equal(record.textSha256, textSha256([{ type: "text", text: typed }]));
+});
+
+test("first use on a thread with a history: one fold catches up until rule 16's limit and the next run end goes on", async () => {
+	const w = await world({ contextWindow: 10_000_000 });
+	// Ten earlier runs, each a typed line of 200,000 characters and a short answer, stored before Live Ledger ran here.
+	const line = (n: number) => `Run ${n}: ${"keep this exact wording in the notes ".repeat(5400)}`.slice(0, 200_000);
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const lastOfRun: number[] = [];
+	for (let n = 1; n <= 10; n++) {
+		lastOfRun.push(
+			await w.harness.commit(async (tx) => {
+				await tx.appendEntry(w.root.id, { kind: "pi.user", model: [{ role: "user", content: line(n), timestamp: n } as never] });
+				const told = await tx.appendEntry(w.root.id, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: `Noted run ${n}.` }], stopReason: "stop", timestamp: n, api: "faux", provider: "faux", model: "tiny", usage } as never] });
+				return Number(told.id);
+			}, context),
+		);
+	}
+	const settled = await w.say("Now carry on.");
+	assert.equal(settled.status, "done", `${JSON.stringify(settled)}\n${w.logs.join("\n")}`);
+	// 1,440,000 characters of typed-line and answer-line requests: seven runs stay under it, the eighth passes it and is
+	// finished, and the fold stops there.
+	const first = await w.doc();
+	assert.deepEqual([first.runs, first.processedThrough], [8, lastOfRun[7]]);
+	assert.deepEqual(first.pending, []);
+	await w.say("And once more.");
+	const second = await w.doc();
+	assert.equal(second.runs, 12, "the two remaining earlier runs and the two new ones");
+	assert.equal(second.processedThrough, Number((await w.entries()).at(-1)!.id));
+	assert.equal(second.items.filter((item) => item.kind === "ask").length, 12);
 });
 
 test("(h) with the module folder absent the add-on is empty, one line is logged, and compaction is what it is today", async () => {
