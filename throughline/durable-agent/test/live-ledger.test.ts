@@ -15,7 +15,11 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { admit, textSha256 } from "../src/program.ts";
 import { compactionSettings, cutLine, harnessSettings } from "../src/setup.ts";
-import { cleanup, context, fakeJev, type Ledger, LONG, lastText, MARK, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { pathToFileURL } from "node:url";
+import { rewindAt } from "../src/rewind.ts";
+import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
 
 after(cleanup);
 assert.ok(LONG.length >= 400);
@@ -258,40 +262,6 @@ test("the line this program adds for an attached image is not read as a line the
 	const record = (await w.entries()).find((entry) => entry.kind === "throughline.sender")!.data as { textSha256: string };
 	assert.equal(record.textSha256, textSha256(typed));
 	assert.equal(record.textSha256, textSha256([{ type: "text", text: typed }]));
-});
-
-test("first use on a thread with a history: the fold catches up in passes of rule 16's size, each committed, while the thread goes on", async () => {
-	const w = await world({ contextWindow: 10_000_000 });
-	// Ten earlier runs, each a typed line of 200,000 characters and a short answer, stored before Live Ledger ran here.
-	const line = (n: number) => `Run ${n}: ${"keep this exact wording in the notes ".repeat(5400)}`.slice(0, 200_000);
-	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-	const lastOfRun: number[] = [];
-	for (let n = 1; n <= 10; n++) {
-		lastOfRun.push(
-			await w.harness.commit(async (tx) => {
-				await tx.appendEntry(w.root.id, { kind: "pi.user", model: [{ role: "user", content: line(n), timestamp: n } as never] });
-				const told = await tx.appendEntry(w.root.id, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: `Noted run ${n}.` }], stopReason: "stop", timestamp: n, api: "faux", provider: "faux", model: "tiny", usage } as never] });
-				return Number(told.id);
-			}, context),
-		);
-	}
-	// What the stored document holds each time a request goes out: nothing during the first pass, the first pass's
-	// commit during the second.
-	const committed = new Set<string>();
-	w.jev.before = async () => {
-		const stored = await w.harness.snapshot(w.ledger.doc!, w.root.id, context);
-		committed.add(stored === undefined ? "none" : `${String(stored.runs)} runs through ${String(stored.processedThrough)}`);
-	};
-	const settled = await w.say("Now carry on.");
-	assert.equal(settled.status, "done", `${JSON.stringify(settled)}\n${w.logs.join("\n")}`);
-	// 1,440,000 characters of typed-line and answer-line requests: seven runs stay under it, the eighth passes it and is
-	// finished, the pass commits there, and the next pass reads the rest.
-	assert.deepEqual([...committed], ["none", `8 runs through ${lastOfRun[7]}`]);
-	const ledger = await w.doc();
-	assert.equal(ledger.runs, 11, "the ten earlier runs and the new one");
-	assert.deepEqual(ledger.pending, []);
-	assert.equal(ledger.processedThrough, Number((await w.entries()).at(-1)!.id));
-	assert.equal(ledger.items.filter((item) => item.kind === "ask").length, 11);
 });
 
 test("(h) with the module folder absent the add-on has no hook and no tool, one line is logged, and compaction is what it is today", async () => {
@@ -658,7 +628,7 @@ test("ruling 1: when JEV does not answer for a run, the runs queued behind it in
 	const queue = await w.harness.snapshot(w.ledger.queue, w.root.id, context);
 	assert.deepEqual([queue?.runs.length, queue?.task], [2, null], "they stay queued, and no fold is left asking");
 	// A cut now carries all three messages whole: one pending, two not yet read.
-	// The broker is back; the next run end's fold reads the queued runs, the new one, and then the pending one.
+	// The broker is back; the next run end's fold reads the new run first, then the three before it, oldest first.
 	w.jev.refusing = false;
 	w.jev.before = undefined;
 	await w.say("delta: count the lines.", w.root, OPERATOR);
@@ -687,7 +657,9 @@ test("ruling 7: an explicit abort ends the fold as aborted; its runs stay queued
 	await w.say("beta: name the largest.", w.root, OPERATOR);
 	const ledger = await w.doc();
 	assert.equal(ledger.runs, 2);
-	assert.deepEqual(ledger.items.filter((item) => item.kind === "ask").map((item) => item.words), ["alpha: list the files.", "beta: name the largest."]);
+	// The run that just ended is read first, so its ask is the earlier item; the aborted fold's run follows it.
+	assert.deepEqual(ledger.items.filter((item) => item.kind === "ask").map((item) => item.words), ["beta: name the largest.", "alpha: list the files."]);
+	assert.deepEqual(ledger.pending, []);
 });
 
 // ─── Round 6: the cut ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -941,4 +913,294 @@ test("ruling 3: a kill after the commit that creates a rewind's fork leaves a wh
 	const again = await w.rewind(w.root, userEntry(await w.entries(), "gamma: name the smallest."));
 	assert.notEqual(Number(again.next.id), Number(fork.id));
 	assert.equal((await w.entries(again.next)).at(-1)!.kind, "liveledger.packet");
+});
+
+// ─── Round 7 (the second outside check): pacing, what a pass reads, a rewind that never fails, a slow broker ────────
+
+test("round 7, change 1: a thread with a history is caught up one pass of rule 16's size per run end, and the run that just ended is read first", async () => {
+	const w = await world({ contextWindow: 10_000_000 });
+	// Ten earlier runs, each a typed line of 200,000 characters and a short answer, stored before Live Ledger ran here.
+	const line = (n: number) => `Run ${n}: ${"keep this exact wording in the notes ".repeat(5400)}`.slice(0, 200_000);
+	for (let n = 1; n <= 10; n++) await w.stored(line(n), `Noted run ${n}.`);
+	const order: string[] = [];
+	w.jev.answered = (n) => {
+		const state = w.jev.seen[n - 1]!.state;
+		const run = state.match(/"text":"(Run \d+|Now carry on|And once more)/)?.[1];
+		if (run !== undefined && order.at(-1) !== run) order.push(run);
+	};
+	assert.equal((await w.say("Now carry on.")).status, "done", w.logs.join("\n"));
+	// One pass: the run that just ended first, then history oldest first until 1,440,000 characters of line requests
+	// went out (seven runs stay under it, the eighth passes it and is finished). The rest waits for the next run end.
+	assert.deepEqual(order, ["Now carry on", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8"]);
+	const first = await w.doc();
+	assert.equal(first.runs, 11, "every run has its place in order");
+	assert.equal(first.processedThrough, Number((await w.entries()).at(-1)!.id), "the ledger is current for the run that just ended");
+	assert.deepEqual(first.pending.map((run) => [run.run, run.reason]), [
+		[9, "not read by JEV yet: this run ended before the fold reached it; it is read at a later run end"],
+		[10, "not read by JEV yet: this run ended before the fold reached it; it is read at a later run end"],
+	]);
+	assert.equal(first.items.filter((item) => item.kind === "ask").length, 9);
+	assert.equal(await w.foldOf(), undefined, "no fold goes on by itself");
+	const asked = w.jev.seen.length;
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(w.jev.seen.length, asked, "nothing more is asked until a run ends");
+	// The next run end: its own run first, then the two that were left.
+	await w.say("And once more.");
+	assert.deepEqual(order.slice(9), ["And once more", "Run 9", "Run 10"]);
+	const second = await w.doc();
+	assert.deepEqual([second.runs, second.pending], [12, []]);
+	assert.equal(second.items.filter((item) => item.kind === "ask").length, 12);
+});
+
+test("round 7, change 1: a pass reads only the entries of the runs it records or folds, also when runs piled up while the broker was down", { timeout: 60_000 }, async () => {
+	const scans = countingScans();
+	const w = await world({ storage: scans.storage });
+	// Runs written straight into the store, so that every entry read after a run's end is read by the fold.
+	const alpha = await w.stored("alpha: list the files.", "Listed.");
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	w.jev.before = () => gate;
+	await w.runEnded(alpha);
+	// Three more runs end while the first run's fold waits on the broker; then the broker fails as a timeout does.
+	for (const word of ["beta", "gamma", "delta"]) await w.runEnded(await w.stored(`${word}: name the largest.`, "Named."));
+	w.jev.timingOut = true;
+	release();
+	w.jev.before = undefined;
+	await w.folded();
+	assert.deepEqual((await w.doc()).pending.map((run) => run.run), [1], "the run JEV did not answer is pending; the three behind it stay queued");
+	// One more run ends while the broker is still down. Its pass reads the three queued runs once, to give each its
+	// place in order and its record (no request), and the run that just ended, which is asked about and fails.
+	const epsilon = await w.stored("epsilon: count the lines.", "Counted.");
+	let asked = w.jev.seen.length;
+	scans.reset();
+	await w.runEnded(epsilon);
+	await w.folded();
+	assert.equal(scans.entriesRead(), 3 * 2 + 2, "the two entries of each of the three queued runs and of the run that just ended");
+	assert.ok(w.jev.seen.length > asked, "the run that just ended was asked about");
+	assert.ok(!w.jev.seen.slice(asked).some((request) => /alpha:|beta:|gamma:|delta:|Listed\.|Named\./.test(request.state)), "and no other run");
+	const down = await w.doc();
+	assert.deepEqual(down.pending.map((run) => run.run), [1, 2, 3, 4, 5], "every run is recorded, in order, with its messages");
+	assert.equal(down.processedThrough, Number((await w.entries()).at(-1)!.id));
+	assert.equal(down.pending[1]!.reason, "not read by JEV yet: this run ended before the fold reached it; it is read at a later run end");
+	// Another run ends, the broker still down: the fold reads that run's two entries and no other entry, however many
+	// runs are waiting.
+	const zeta = await w.stored("zeta: and the smallest.", "Found.");
+	scans.reset();
+	await w.runEnded(zeta);
+	await w.folded();
+	assert.equal(scans.entriesRead(), 2, "the run that just ended, and no other entry");
+	assert.deepEqual((await w.doc()).pending.map((run) => run.run), [1, 2, 3, 4, 5, 6]);
+	// The broker is back. The next run end reads its own run, then each waiting run once.
+	w.jev.timingOut = false;
+	const eta = await w.stored("eta: and the newest.", "Found.");
+	asked = w.jev.seen.length;
+	scans.reset();
+	await w.runEnded(eta);
+	await w.folded();
+	assert.equal(scans.entriesRead(), 2 + 6 * 2, "its own two entries and the two of each waiting run");
+	const back = await w.doc();
+	assert.deepEqual([back.runs, back.pending], [7, []]);
+	assert.equal(back.items.filter((item) => item.kind === "ask").length, 7);
+});
+
+test("round 7, change 2: a rewind reads no entry for its account when every run above the rewind point is folded, and otherwise only the entries no fold has read", async () => {
+	const messages = ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."];
+	// The same rewind without Live Ledger: what rewind.ts itself reads (the cut message, the entry before it, the fork's head).
+	const plainScans = countingScans();
+	const plain = await world({ dir: join(tmpdir(), "no-such-live-ledger-module"), storage: plainScans.storage });
+	for (const text of messages) await plain.say(text);
+	const plainBefore = userEntry(await plain.entries(), messages[2]!);
+	plainScans.reset();
+	await plain.rewind(plain.root, plainBefore);
+	const baseline = plainScans.entriesRead();
+	assert.ok(baseline > 0 && baseline < 6, `rewind.ts read ${baseline} entries`);
+	// With it, every run folded: the account lists the rewound run from the ledger, and no entry is read for it.
+	const scans = countingScans();
+	const w = await world({ storage: scans.storage });
+	for (const text of messages) await w.say(text, w.root, OPERATOR);
+	const before = userEntry(await w.entries(), messages[2]!);
+	scans.reset();
+	const withIt = await w.rewind(w.root, before);
+	// The rewind itself reads what it reads without Live Ledger. After its commit the page file's rule reads one entry:
+	// the fork's own newest entry, which is the account just written.
+	assert.equal(scans.entriesRead(), baseline + 1);
+	assert.ok(textOf((await w.entries(withIt.next)).at(-1)).includes(`[entry ${before}] Ryan: gamma: name the smallest.`));
+	// A message no fold has read is read for the account, and only it: one aborted run of two entries (its message and
+	// the entry that records who sent it).
+	await sayAndAbort(w, "delta: a message no fold has read.");
+	const unreadBefore = userEntry(await w.entries(), "delta: a message no fold has read.");
+	const unreadCount = (await w.entries()).filter((entry) => Number(entry.id) >= unreadBefore).length;
+	assert.equal(unreadCount, 2);
+	scans.reset();
+	const again = await w.rewind(w.root, unreadBefore);
+	assert.equal(scans.entriesRead(), baseline + 1 + unreadCount, "and the two entries no fold has read");
+	assert.ok(textOf((await w.entries(again.next)).at(-1)).includes(`[entry ${unreadBefore}] Ryan: delta: a message no fold has read.`));
+});
+
+test("round 7, change 2: when Live Ledger cannot read the store, the rewind still happens, answered as without the add-on, with one logged line", async () => {
+	const w = await world();
+	for (const text of ["alpha: list the files.", "beta: name the largest."]) await w.say(text, w.root, OPERATOR);
+	await sayAndAbort(w, "gamma: a message no fold has read.");
+	const before = userEntry(await w.entries(), "beta: name the largest.");
+	// The answer of this rewind without the add-on, in this same store.
+	const without = (await rewindAt(w.harness, w.root, String(before), context)).rewound;
+	const sameAnswer = (rewound: typeof without) => {
+		assert.deepEqual({ parent: rewound.parent, head: rewound.head }, { parent: without.parent, head: without.head });
+		assert.ok(rewound.conversationId > without.conversationId, "a new conversation of its own");
+	};
+	// A conversation whose reads fail for Live Ledger; rewind.ts's own reads of it do not.
+	const failing = (conversation: Conversation, ...reads: string[]): Conversation =>
+		new Proxy(conversation, {
+			get(target, property) {
+				if (reads.includes(String(property))) return () => Promise.reject(new Error("the store cannot be read"));
+				const value = Reflect.get(target, property) as unknown;
+				return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+			},
+		});
+	const withLiveLedger = async (extend: Parameters<typeof rewindAt>[4]) => {
+		const logged = w.logs.length;
+		const failures: string[] = [];
+		const { rewound } = await rewindAt(w.harness, w.root, String(before), context, extend, (error) => failures.push(String(error)));
+		const fork = (await w.harness.conversation(rewound.conversationId as ConversationId, context))!;
+		return { rewound, fork, lines: [...w.logs.slice(logged), ...failures], account: (await w.entries(fork)).find((entry) => entry.kind === "liveledger.packet") };
+	};
+
+	// 1. The entries cannot be read: no account can be made; the fork still carries the calling conversation's ledger.
+	const unread = await withLiveLedger((harness, from, at, callContext) => w.ledger.rewindInit!(harness, failing(from, "entries", "agent"), at, callContext));
+	sameAnswer(unread.rewound);
+	assert.equal(unread.account, undefined);
+	assert.deepEqual(unread.lines, ["live ledger: the rewind goes on without an account: the store cannot be read"]);
+	assert.equal((await w.doc(unread.fork)).runs, 2);
+	assert.equal((await w.say("delta: carry on.", unread.fork, OPERATOR)).status, "done");
+
+	// 2. The ledger cannot be read: Live Ledger adds nothing, and the rewind is the one made without it.
+	const noLedger = await withLiveLedger((harness, from, at, callContext) =>
+		w.ledger.rewindInit!(new Proxy(harness, { get: (target, property) => (property === "snapshot" ? () => Promise.reject(new Error("the ledger cannot be read")) : Reflect.get(target, property)) }), from, at, callContext),
+	);
+	sameAnswer(noLedger.rewound);
+	assert.equal(noLedger.account, undefined);
+	assert.deepEqual(noLedger.lines, ["live ledger: the rewind goes on without an account: the ledger cannot be read"]);
+
+	// 3. Its part throws before the commit, or makes the creating commit fail: the fork is created without it.
+	const thrown = await withLiveLedger(() => Promise.reject(new Error("thrown before the commit")));
+	sameAnswer(thrown.rewound);
+	assert.deepEqual(thrown.lines, ["Error: thrown before the commit"]);
+	const inCommit = await withLiveLedger(async () => async () => {
+		throw new Error("thrown inside the commit");
+	});
+	sameAnswer(inCommit.rewound);
+	assert.deepEqual(inCommit.lines, ["Error: thrown inside the commit"]);
+	assert.equal((await w.say("epsilon: and on.", inCommit.fork, OPERATOR)).status, "done");
+
+	// With nothing failing the answer differs from the plain one only by the account: the head is the account's entry.
+	const whole = await withLiveLedger(w.ledger.rewindInit);
+	assert.deepEqual(whole.rewound.parent, without.parent);
+	assert.equal(whole.rewound.head, Number(whole.account!.id));
+	assert.ok(textOf(whole.account).includes("gamma: a message no fold has read."));
+	assert.deepEqual(whole.lines, []);
+});
+
+// A cut with a broker that is slow and still answers. The requests go through the module's own post (fetch with a
+// timeout a try) to a real endpoint; only the timeout is scaled, 400 ms for the module's 30,000, so "just under the
+// timeout" is 300 ms. The tries, the 1 and 2 second waits between them and the six at once are the module's own.
+async function slowBroker() {
+	const tries = new Map<string, number>();
+	const broker = {
+		/** Milliseconds before each answer. */
+		delay: 300,
+		/** How many tries of each request get no answer before one does. */
+		unanswered: 0,
+		received: 0,
+		/** How many requests were with the broker when it sent its first answer. */
+		heldAtFirstAnswer: 0,
+		url: "",
+		close: () => server.close(),
+	};
+	const server = createServer((req, res) => {
+		let raw = "";
+		req.on("data", (chunk) => {
+			raw += chunk;
+		});
+		req.on("end", () => {
+			const request = JSON.parse(raw) as { state: unknown; questions: Record<string, { type: string }> };
+			// A try of the same request carries a new request id; its state and questions are the same.
+			const key = JSON.stringify([request.state, request.questions]);
+			const n = (tries.get(key) ?? 0) + 1;
+			tries.set(key, n);
+			if (n === 1) broker.received++;
+			if (n <= broker.unanswered) return;
+			setTimeout(() => {
+				if (broker.heldAtFirstAnswer === 0) broker.heldAtFirstAnswer = broker.received;
+				const answers = Object.fromEntries(Object.entries(request.questions).map(([id, question]) => [id, question.type === "score" ? { type: "score", score: 1, confidence: 1 } : { type: "noul", noul: 0.9 }]));
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ status: "OK", result: { answers, usage: { input_tokens: 10, output_tokens: 1 }, model: "fake" }, meta: {} }));
+			}, broker.delay);
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	broker.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+	return broker;
+}
+
+/** One cut whose reading list is `shapes` shape statements (40 a request), asked of `broker` through the module's post. */
+async function slowCut(shapes: number, broker: Awaited<ReturnType<typeof slowBroker>>): Promise<{ took: number; account: string }> {
+	const dir = mkdtempSync(join(tmpdir(), "live-ledger-shapes-"));
+	for (let n = 0; n < shapes; n++) writeFileSync(join(dir, `SHAPE-2026-01-01-ryan-rule-${String(n).padStart(3, "0")}.yaml`), `status: shape statement\nstatement: |\n  Rule ${n}: keep the exact words.\n`);
+	try {
+		const w = await world({ settings: { keepRecentTokens: 400, shapes: dir } });
+		await w.say("First, list the files in the store folder.", w.root, OPERATOR);
+		await w.say("Then tell me which is the largest.", w.root, OPERATOR);
+		// From here on: the module's own post, with the scaled timeout, to the slow broker.
+		const { fetchPost } = (await import(pathToFileURL(join(MODULE, "dist/Commands.js")).href)) as { fetchPost: (broker: string | null, timeoutMs?: number) => typeof w.jev.post };
+		w.jev.post = fetchPost(broker.url, 400);
+		const started = Date.now();
+		await w.compact();
+		return { took: Date.now() - started, account: textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")) };
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+const READ_SHAPE = /\nREAD [^\n]*SHAPE-2026-01-01-ryan-rule-\d+\.yaml \| shape statement, JEV scored 1\.0 of 4 for this work \|/;
+
+test("round 7, change 3: a broker that answers each request just under the timeout: the six requests of a cut's reading list are asked at once and the cut waits one answer", { timeout: 60_000 }, async () => {
+	const broker = await slowBroker();
+	try {
+		// 240 shape statements are six requests of 40: as many as the reading list makes from the corpora on this Mac today.
+		const cut = await slowCut(240, broker);
+		assert.equal(broker.received, 6);
+		assert.equal(broker.heldAtFirstAnswer, 6, "all six were with the broker before its first answer");
+		assert.ok(cut.took >= 300 && cut.took < 600, `the cut took ${cut.took} ms: one answer's time`);
+		assert.match(cut.account, READ_SHAPE);
+	} finally {
+		broker.close();
+	}
+});
+
+test("round 7, change 3: the longest a cut can wait for one request: two tries time out and the third is answered just under the timeout", { timeout: 60_000 }, async () => {
+	const broker = await slowBroker();
+	broker.unanswered = 2;
+	try {
+		const cut = await slowCut(240, broker);
+		// 400 + 1,000 + 400 + 2,000 + 300 ms: with the module's 30-second timeout that is 30 + 1 + 30 + 2 + 30 = 93 seconds.
+		assert.ok(cut.took >= 4100 && cut.took < 4700, `the cut took ${cut.took} ms: one request's tries`);
+		assert.match(cut.account, READ_SHAPE);
+	} finally {
+		broker.close();
+	}
+});
+
+test("round 7, change 3: a seventh request waits for a second round, because the page sends six at once: the cut then waits two answers", { timeout: 60_000 }, async () => {
+	const broker = await slowBroker();
+	try {
+		// 241 shape statements are seven requests.
+		const cut = await slowCut(241, broker);
+		assert.equal(broker.received, 7);
+		assert.equal(broker.heldAtFirstAnswer, 6);
+		assert.ok(cut.took >= 600 && cut.took < 900, `the cut took ${cut.took} ms: two answers' time`);
+		assert.match(cut.account, READ_SHAPE);
+	} finally {
+		broker.close();
+	}
 });

@@ -400,7 +400,10 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					// Wire input: the turn ref ThroughLine recorded for the first turn to cut, verbatim.
 					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to cut in params.before");
 					// One transition: the fork, and with Live Ledger its ledger and rewind account, are created in one commit.
-					const { rewound } = await rewindAt(opened, conversation, params.before, context, options.rewindInit);
+					// A rewind never fails because of Live Ledger: if its part throws, the fork is made without it and one line is logged.
+					const { rewound } = await rewindAt(opened, conversation, params.before, context, options.rewindInit, (error) =>
+						log(`live ledger: the rewind was made without the ledger's account: ${error instanceof Error ? error.message : String(error)}`),
+					);
 					// The client moves its thread to the fork with this answer; reads follow it at once.
 					const fork = await named({ conversationId: rewound.conversationId });
 					follow(fork);

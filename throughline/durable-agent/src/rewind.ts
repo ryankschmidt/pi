@@ -58,7 +58,8 @@ export async function rewind(harness: Harness, from: Conversation, before: strin
  * with an empty context). `extend` may add to the commit that creates the fork: Live Ledger writes the calling
  * conversation's ledger and its rewind account there (live-ledger.ts), so a rewind is one transition: after a kill
  * there is either no fork, or a fork that is whole. The wire answer is `rewound` alone; its `head` is the newest
- * entry the fork shows, an entry `extend` appended included.
+ * entry the fork shows, an entry `extend` appended included. A rewind never fails because of `extend`: when it
+ * throws, the fork is created without it and `extendFailed` is told.
  */
 export async function rewindAt(
 	harness: Harness,
@@ -66,6 +67,7 @@ export async function rewindAt(
 	before: string,
 	context: Context,
 	extend?: (harness: Harness, from: Conversation, forkedAt: number, context: Context) => Promise<ConversationInit | undefined>,
+	extendFailed?: (error: unknown) => void,
 ): Promise<{ rewound: Rewound; forkedAt: number }> {
 	const cut = await resolveUserEntry(harness, from, before, context);
 	const previous = (await from.entries({ order: "descending", maxEntryId: (cut.id - 1) as EntryId }, 1, undefined, context)).items[0];
@@ -73,8 +75,15 @@ export async function rewindAt(
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
 	// lose it; the calling conversation's current instructions go into the fork's creating commit.
 	const agent = { instructions: (await from.agent(context)).instructions ?? null };
-	const extra = await extend?.(harness, from, forkedAt, context);
-	const fork =
+	// What `extend` adds never decides whether the rewind happens: if it throws, here or inside the creating commit,
+	// the fork is created without it, exactly as it is when there is no `extend`, and `extendFailed` hears why.
+	let extra: ConversationInit | undefined;
+	try {
+		extra = await extend?.(harness, from, forkedAt, context);
+	} catch (error) {
+		extendFailed?.(error);
+	}
+	const create = async (extra: ConversationInit | undefined) =>
 		previous === undefined
 			? // The first message: fork at it and start an empty context in the same creating commit, so the fork keeps its
 				// parent edge and no crash can leave it showing the cut message to the model.
@@ -91,6 +100,17 @@ export async function rewindAt(
 					context,
 				)
 			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent, ...(extra === undefined ? {} : { init: extra }) }, context);
+	let fork: Conversation;
+	if (extra === undefined) fork = await create(undefined);
+	else {
+		try {
+			fork = await create(extra);
+		} catch (error) {
+			// A commit that fails leaves nothing behind. A failure that is not `extend`'s fails again here, as it would without it.
+			fork = await create(undefined);
+			extendFailed?.(error);
+		}
+	}
 	const at = previous ?? cut;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {

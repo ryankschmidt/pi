@@ -64,6 +64,8 @@ export function fakeJev(score: (question: string) => number = (q) => (q === "one
 		answered: undefined as ((n: number) => void) | undefined,
 		/** While true the broker refuses every request at once, with a refusal the module does not retry. */
 		refusing: false,
+		/** Milliseconds each answer takes: a broker that is slow and still answers. */
+		delay: 0,
 		/** While true every request fails as a timeout does, which the module tries three times. */
 		timingOut: false,
 		score,
@@ -71,6 +73,7 @@ export function fakeJev(score: (question: string) => number = (q) => (q === "one
 			const request = JSON.parse(body) as { state: unknown; questions: Record<string, { type: string }> };
 			const n = seen.push({ state: JSON.stringify(request.state), questions: Object.keys(request.questions) });
 			await jev.before?.(n);
+			if (jev.delay > 0) await new Promise((resolve) => setTimeout(resolve, jev.delay));
 			if (jev.timingOut) throw new Error("The operation was aborted due to timeout");
 			if (jev.refusing) return { status: 200, text: JSON.stringify({ status: "REFUSED", state: "down", reason: "the test broker refuses" }) };
 			const answers = Object.fromEntries(
@@ -84,6 +87,32 @@ export function fakeJev(score: (question: string) => number = (q) => (q === "one
 		},
 	};
 	return jev;
+}
+
+/** A storage wrapper that counts the entries every scan returns: what the program read from the store's entries. */
+export function countingScans() {
+	let read = 0;
+	return {
+		entriesRead: () => read,
+		reset: () => {
+			read = 0;
+		},
+		storage: (storage: Storage): Storage =>
+			new Proxy(storage, {
+				get(target, property) {
+					if (property === "scanEntries") {
+						const scan: Storage["scanEntries"] = async (...args) => {
+							const page = await target.scanEntries(...args);
+							read += page.items.length;
+							return page;
+						};
+						return scan;
+					}
+					const value = Reflect.get(target, property) as unknown;
+					return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+				},
+			}),
+	};
 }
 
 export type WorldOptions = {
@@ -117,7 +146,7 @@ export async function world(options: WorldOptions = {}) {
 	const reports: Report[] = [];
 	const jev = options.jev ?? fakeJev();
 	// Without `post` the add-on sends through the module's own fetch to the broker its settings name.
-	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.realBroker ? {} : { post: jev.post }), log: (line) => logs.push(line) });
+	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.realBroker ? {} : { post: (url: string, body: string) => jev.post(url, body) }), log: (line) => logs.push(line) });
 
 	const requests: Message[][] = [];
 	let summaries = 0;
@@ -217,7 +246,20 @@ export async function world(options: WorldOptions = {}) {
 		await ledger.syncFile?.(base.harness, context);
 		return { next, forkedAt, rewound };
 	};
-	const w = Object.assign(base, { open, say, doc, entries, compact, rewind, foldOf, folded });
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	/** A run written straight into the store (a user message and its answer), with no model call: history, or a run whose end is then signalled by `runEnded`. */
+	const stored = async (said: string, replied: string, conversation: Conversation = base.root) =>
+		await base.harness.commit(async (tx) => {
+			const asked = await tx.appendEntry(conversation.id, { kind: "pi.user", model: [{ role: "user", content: said, timestamp: 1 } as never] });
+			const told = await tx.appendEntry(conversation.id, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: replied }], stopReason: "stop", timestamp: 1, api: "faux", provider: "faux", model: "tiny", usage } as never] });
+			return { first: Number(asked.id), answer: Number(told.id), last: Number(told.id) };
+		}, context);
+	/** What a run's end does: the run-end task, with that run's entries. Resolves when the task is done (one commit). */
+	const runEnded = async (run: { first: number; answer: number; last: number }, conversation: Conversation = base.root) => {
+		const task = await conversation.commit((tx) => tx.createTask(ledger.startTask, run, { ownership: { kind: "conversation" } }), context);
+		await base.harness.waitForTask(task, context);
+	};
+	const w = Object.assign(base, { open, say, doc, entries, compact, rewind, foldOf, folded, stored, runEnded });
 	await w.open();
 	return w;
 }
