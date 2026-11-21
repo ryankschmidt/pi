@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback, SHIPPED_LIVE_LEDGER } from "../install/runtime.ts";
+import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback } from "../install/runtime.ts";
 import * as runtimeInstaller from "../install/runtime.ts";
+import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
 
 const pinHash = (runtime: string, id: string) => createHash("sha256").update(readFileSync(join(runtime, "versions", id, "Pin.json"))).digest("hex");
 
@@ -324,13 +325,7 @@ test("the app check's markers are all in ThroughLine main's Pi Durable client an
 // Live Ledger's logic module (the lead's ruling of Nov 20, 2026): absent, the install goes in without it and says so;
 // present, it is pinned and goes through the loader and checks the agent runs at start; a bad copy is refused.
 test("the Live Ledger module: absent installs without it and says so; present is pinned and checked; a bad copy refuses; a newer ship is reported", async () => {
-	const built = [
-		process.env.LIVE_LEDGER_MODULE,
-		fileURLToPath(new URL("../capabilities/live-ledger/", import.meta.url)),
-		SHIPPED_LIVE_LEDGER,
-		join(homedir(), "core-root/vault/01_Projects/workbench/tools/live-ledger"),
-	].find((dir): dir is string => dir !== undefined && existsSync(join(dir, "dist/Fold.js")) && existsSync(join(dir, "commands")));
-	assert.ok(built, "no built Live Ledger logic module found: build it (tsc -p tsconfig.build.json in its Tier 1 folder) or set LIVE_LEDGER_MODULE");
+	const built = builtLiveLedgerModule();
 	/** A stand-in for Ship Warden's shipped folder: the three parts an install pins. */
 	const shipped = (change?: (dir: string) => void) => {
 		const dir = mkdtempSync(join(tmpdir(), "live-ledger-shipped-"));

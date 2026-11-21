@@ -4,10 +4,9 @@
 // one, else its Tier 1 folder on this Mac, built to dist/.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, TranscriptContext } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -24,21 +23,15 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { Binding } from "../src/binding.ts";
-import { SHIPPED_LIVE_LEDGER } from "../install/runtime.ts";
 import { type LiveLedger, loadLiveLedger } from "../src/live-ledger.ts";
 import { admit, textSha256 } from "../src/program.ts";
 import { rewindAt } from "../src/rewind.ts";
 import { compactionSettings, cutLine, harnessSettings } from "../src/setup.ts";
+import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
 
 const context = BACKGROUND_CONTEXT;
 const MARK = "LIVE LEDGER ACCOUNT v1 ·";
-const MODULE = [
-	process.env.LIVE_LEDGER_MODULE,
-	fileURLToPath(new URL("../capabilities/live-ledger/", import.meta.url)),
-	SHIPPED_LIVE_LEDGER,
-	join(homedir(), "core-root/vault/01_Projects/workbench/tools/live-ledger"),
-].find((dir): dir is string => dir !== undefined && existsSync(join(dir, "dist/Fold.js")) && existsSync(join(dir, "commands")));
-assert.ok(MODULE, "no built Live Ledger logic module found: build it (tsc -p tsconfig.build.json in its Tier 1 folder) or set LIVE_LEDGER_MODULE");
+const MODULE = builtLiveLedgerModule();
 
 const roots: string[] = [];
 const opened: Harness[] = [];
@@ -97,7 +90,7 @@ async function world(options: { dir?: string; settings?: Record<string, unknown>
 	writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), ...options.settings }));
 	const logs: string[] = [];
 	const jev = options.jev ?? fakeJev();
-	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE!, settingsFile, post: jev.post, log: (line) => logs.push(line) });
+	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, post: jev.post, log: (line) => logs.push(line) });
 
 	const requests: Message[][] = [];
 	let summaries = 0;

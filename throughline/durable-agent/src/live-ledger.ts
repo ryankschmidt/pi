@@ -449,7 +449,10 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			for (const pending of started.pending) pendingEntries[pending.run] = (await readRange(read, pending.from, pending.to)).map(lite);
 			const records: SenderRecord[] = [
 				...started.unplacedSenders,
-				...fresh.filter((entry) => entry.kind === "throughline.sender").map((entry) => entry.data as unknown as SenderRecord),
+				...fresh
+					.filter((entry) => entry.kind === "throughline.sender")
+					.map((entry) => entry.data as unknown as SenderRecord)
+					.filter((record) => typeof record?.submissionId === "number" && typeof record.sender === "object" && record.sender !== null),
 			];
 			const placed = new Map<SenderRecord, number>();
 			const waiting: SenderRecord[] = [];

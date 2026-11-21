@@ -30,6 +30,7 @@ import { getDocsPath } from "@earendil-works/pi-coding-agent";
 import { SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME } from "../install/runtime.ts";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
+import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const APPEND_MARKER = "APPEND-MARKER-7f3c: operator bootstrap for this test";
@@ -216,7 +217,7 @@ function claudeHome(root: string) {
 }
 
 /** The program copied as an install lays it out, a pi agent folder pointing at the endpoint, and a working folder. */
-function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string }) {
+function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number } }) {
 	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
@@ -272,6 +273,14 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		skills.unshift(configured);
 	}
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills, compaction: { enabled: false } }));
+	if (options.liveLedger !== undefined) {
+		// Live Ledger's logic module pinned where the installer pins it, and its settings file in pi's agent folder: the
+		// broker is the local one, no corpus is on this host, and little is kept at a cut so a short thread can be cut.
+		const built = builtLiveLedgerModule();
+		for (const part of ["dist", "commands", "package.json"]) cpSync(join(built, part), join(programDir, "capabilities/live-ledger", part), { recursive: true });
+		const none = join(root, "no-corpus");
+		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${options.liveLedger.jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md") }));
+	}
 	writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), `${APPEND_MARKER}\n`);
 
 	writeFileSync(join(cwd, "AGENTS.md"), "Project rule: keep answers short.\n");
@@ -856,5 +865,108 @@ test("an attached image over the model's limits is stored at the size the model 
 	const stored = Buffer.from(parts[1]!.data!, "base64");
 	assert.deepEqual({ width: stored.readUInt32BE(16), height: stored.readUInt32BE(20) }, { width: 2000, height: 1000 });
 	assert.match(parts[2]!.text!, /original 3000x1500, shown at 2000x1000/);
+	await stop(program);
+});
+
+/** A local JEV broker: every typed line is an ask, an answer is in the agent's own words; records each request's state. */
+async function jevEndpoint() {
+	const states: string[] = [];
+	const server = createServer((req, res) => {
+		if (req.method !== "POST") {
+			res.writeHead(404).end();
+			return;
+		}
+		let raw = "";
+		req.on("data", (chunk) => {
+			raw += chunk;
+		});
+		req.on("end", () => {
+			const request = JSON.parse(raw) as { state: unknown; questions: Record<string, { type: string }> };
+			states.push(JSON.stringify(request.state));
+			const answers = Object.fromEntries(
+				Object.entries(request.questions).map(([id, question]) => [
+					id,
+					question.type === "score" ? { type: "score", score: 1, confidence: 1 } : { type: "noul", noul: /^(one_task|own_words)/.test(id) ? 0.9 : 0.1 },
+				]),
+			);
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ status: "OK", result: { answers, usage: { input_tokens: 10, output_tokens: 1 }, model: "fake" }, meta: {} }));
+		});
+	});
+	servers.push(server);
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { states, port: (server.address() as AddressInfo).port };
+}
+
+test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, cuts with the account, asks what jumps out, and answers a rewind with the account as head", { timeout: 120_000 }, async () => {
+	const jev = await jevEndpoint();
+	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
+	const lastUser = (body: RequestBody) => userTexts(body).at(-1) ?? "";
+	const model = await modelEndpoint((body) => {
+		const last = body.messages.at(-1);
+		if (last?.role === "user" && lastUser(body).includes("Show me the ledger")) return { tool: "ledger_view", args: {} };
+		return { text: long };
+	});
+	const laid = layout(model.port, { images: "none", liveLedger: { jevPort: jev.port } });
+	const program = laid.start();
+	const questions: string[] = [];
+	program.onQuestion((question) => questions.push(JSON.stringify(question)));
+	await program.hello;
+	const root = await program.root();
+	const store = join(laid.root, "store");
+	const idle = async () => {
+		for (;;) {
+			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
+			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	};
+	const say = async (content: string, requestId: string, conversationId = root) => {
+		const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: requestId };
+		const placed = (await program.call("submit", { conversationId, content, requestId, sender })) as { submissionId: number; entry?: number };
+		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
+		await idle();
+		return placed;
+	};
+	type File = { agentId: string; conversationId: number; processedThrough: number; open: { by: string; words: string }[]; lastAccount: string | null };
+	const file = () => JSON.parse(readFileSync(join(store, "live-ledger.json"), "utf8")) as File;
+
+	// A run is folded through the broker and the thread's file is written; the two tools are offered.
+	await say("List the files in the store folder and say which is the largest.", "l1");
+	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
+	const offered = (model.bodies[0]?.tools ?? []).map((tool) => tool.function.name);
+	assert.ok(offered.includes("ledger_view") && offered.includes("ledger_note") && offered.includes("search_history"), offered.join(", "));
+	assert.ok(jev.states.length > 0, "the fold asked the broker named in the settings file");
+	assert.deepEqual([file().agentId, file().conversationId], ["real-agent", root]);
+	assert.deepEqual(file().open.map((item) => [item.by, item.words]), [["operator", "List the files in the store folder and say which is the largest."]]);
+
+	// ledger_view passes approvals like read: no question, and its result is the ledger.
+	await say("Show me the ledger before you go on.", "l2");
+	assert.deepEqual(questions, []);
+	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · as of entry \d+ · run 1/);
+
+	// /compact with typed text: the cut is Live Ledger's account, and the next request asks what jumps out.
+	await program.call("compact", { conversationId: root, wait: true, instructions: "keep the plan" });
+	await idle();
+	const cut = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
+	const account = JSON.stringify(cut?.model?.[0]?.content ?? "");
+	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · cut by \/compact/);
+	assert.ok(account.includes("Ryan typed with this compact: keep the plan"));
+	assert.ok(account.includes("Ryan: List the files in the store folder and say which is the largest."), "his words, exact");
+	const second = await say("Carry on from where you left off.", "l3");
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was cut\. The account above replaced everything before the entries that follow it\./);
+	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
+	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
+
+	// A rewind to before the last message: the fork answers with the account of the rewound turn as its newest entry.
+	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; head: number };
+	const forked = await storedEntries(program, fork.conversationId);
+	const newest = forked.at(-1)!;
+	assert.equal(newest.kind, "liveledger.packet");
+	assert.equal(fork.head, newest.id);
+	assert.ok(JSON.stringify(newest.model?.[0]?.content).includes("Ryan: Carry on from where you left off."));
+	await say("Now name the smallest file.", "l4", fork.conversationId);
+	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
+	assert.doesNotMatch(program.stderr(), /live ledger:|after rewind:/, program.stderr());
 	await stop(program);
 });
