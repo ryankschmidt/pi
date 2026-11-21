@@ -215,7 +215,7 @@ const DOCS = `Pi and Pi Durable documentation (read when working on the Pi harne
 function commandsText(skills: readonly Skill[]): string {
 	const commands = skills.filter((skill) => skill.disableModelInvocation);
 	const lines = [
-		"When the user's message begins with /<name> for a command listed below, or /skill:<name> for any listed skill or command, read that file with read before anything else and follow it. The rest of the message is its arguments; where the file says $ARGUMENTS, use that text.",
+		"When the user's message begins with /<name> for a command listed below, or /skill:<name> for any listed skill or command, or names one as $<name>, the form ThroughLine's skill picker inserts, read that file with read before anything else and follow it. The rest of the message is its arguments; where the file says $ARGUMENTS, use that text.",
 	];
 	if (commands.length > 0) {
 		lines.push("", "<available_commands>");

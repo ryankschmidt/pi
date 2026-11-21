@@ -384,6 +384,8 @@ test("show-me is listed as a command with the read-first rule, with pi's setting
 	assert.ok(commands.includes(`<location>${realpathSync(setup.showMe)}</location>`), "the pinned show-me file is the listed location");
 	assert.match(system, /read that file with read before anything else[\s\S]*where the file says \$ARGUMENTS, use that text/);
 	assert.match(system, /<available_skills>[\s\S]*<name>other<\/name>/, "model-callable skills are listed as before");
+	// ThroughLine's skill picker inserts $<name>; the rule names that form so a picked skill is read first like a typed command.
+	assert.match(system, /or names one as \$<name>, the form ThroughLine's skill picker inserts,[\s\S]*read that file with read before anything else/);
 	assert.equal(userTexts(model.bodies[0] as RequestBody).at(-1), "/show-me the next step", "the command reaches the model as typed");
 	await stop(program);
 });
