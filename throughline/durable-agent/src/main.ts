@@ -20,6 +20,7 @@ import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
+import { loadLiveLedger } from "./live-ledger.ts";
 import { EXIT, runProgram } from "./program.ts";
 import {
 	AgentResources,
@@ -28,6 +29,7 @@ import {
 	PINNED_SKILLS_DIR,
 	ExecutionEnvs,
 	harnessSettings,
+	ignoredCompactionKeys,
 	initialModel,
 	ModelRuntime,
 	SettingsManager,
@@ -88,11 +90,22 @@ if (values["runtime-mode"]) approvals.mode = values["runtime-mode"] as RuntimeMo
 const toolLink = new ToolLink();
 // Installed empty under its name; the program installs the stored list before it resumes, and each changed list.
 const tools = createThroughLineToolsExtension([], toolLink);
-approvals.readOnly = new Set([...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL]);
+const storeDir = resolve(values.store);
+// Live Ledger (live-ledger.ts): the ledger of what was asked and promised, the text of every cut, and the note and
+// "what jumps out" asks around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
+const liveLedger = await loadLiveLedger({ storeDir, cwd, log });
+if (liveLedger.cut !== undefined) {
+	// Its cut settings take the place of pi's compaction keys (setup.ts, `cutCompaction`); say which set keys that leaves unread.
+	const ignored = ignoredCompactionKeys(settings);
+	if (ignored.length > 0) log(`live ledger sets where the context is cut; these pi settings are set and not read: ${ignored.join(", ")}`);
+}
+// Tools approvals pass like read: the read-only image tools, search_history, and Live Ledger's two, which write nothing
+// but the agent's own ledger document.
+const readOnlyTools = [...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL, ...liveLedger.readOnlyTools];
+approvals.readOnly = new Set(readOnlyTools);
 // The first SIGTERM or SIGINT closes the program as closing stdin does; a second one ends it outright.
 const stop = new AbortController();
 for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => stop.abort());
-const storeDir = resolve(values.store);
 const resources = new AgentResources(settings, cwd);
 if (!existsSync(join(PINNED_SKILLS_DIR, "show-me/SKILL.md"))) {
 	log(`skill commands: no pinned show-me at ${join(PINNED_SKILLS_DIR, "show-me/SKILL.md")}; /show-me is listed as a command only if pi's skills list it`);
@@ -124,6 +137,7 @@ const registryWith = (imageExtension: typeof images.extension) =>
 			imageExtension,
 			tools.extension,
 			createOrchestrationExtension(process.env),
+			liveLedger.extension,
 			createApprovalsExtension(approvals),
 		],
 	});
@@ -144,20 +158,26 @@ const code = await runProgram({
 		...(initial.model === undefined ? {} : { model: initial.model }),
 		...(initial.thinkingLevel === undefined ? {} : { thinkingLevel: initial.thinkingLevel }),
 	},
-	harness: { models: announced.models, registry, settings: harnessSettings(settings), env: envs.env },
+	harness: {
+		models: announced.models,
+		registry,
+		settings: harnessSettings(settings, liveLedger.cut === undefined ? undefined : { ...liveLedger.cut, models: () => announced.models.getModels() }),
+		env: envs.env,
+	},
 	approvals,
 	tools: {
 		link: toolLink,
 		install: (descriptors) => {
 			const installed = createThroughLineToolsExtension(descriptors, toolLink);
 			registry.install(installed.extension);
-			approvals.readOnly = new Set([...installed.readOnly, ...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL]);
+			approvals.readOnly = new Set([...installed.readOnly, ...readOnlyTools]);
 		},
 	},
 	stop: stop.signal,
 	...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 	...(values["carry-from"] ? { carryFrom: resolve(values["carry-from"]) } : {}),
 	reap: true,
+	...(liveLedger.afterRewind === undefined ? {} : { afterRewind: liveLedger.afterRewind }),
 	onReadsUnavailable: (reason) => {
 		readsUnavailable = reason;
 	},

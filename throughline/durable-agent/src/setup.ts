@@ -47,8 +47,9 @@ export { ModelRuntime, SettingsManager };
  * Automatic compaction stays on whatever pi's `compaction.enabled` says (Ryan, Nov 11, 2026: "It can be on now.";
  * Nov 19, 2026: "There's no need to keep this off. We should have it on everywhere."). Since Nov 19, 2026 Ryan's
  * settings file sets that key true as well, so the two agree; the key is still not read here, because turning it off
- * would end a full Durable run in an overflow error. Live Ledger's cut settings replace this getter (its
- * specification, section 9.4) and bring their own switch.
+ * would end a full Durable run in an overflow error. When Live Ledger loads, its cut settings take this getter's
+ * place (`cutCompaction` below; its specification, section 9.4) and bring their own switch; without it this is what
+ * the Harness reads.
  */
 export function compactionSettings(settings: SettingsManager): NonNullable<HarnessSettings["compaction"]> {
 	const keys = new Set([
@@ -74,11 +75,60 @@ export function compactionSettings(settings: SettingsManager): NonNullable<Harne
 }
 
 /**
- * Harness settings read at every use from pi's settings. Automatic compaction is on with Pi Durable's own policy and
- * pi's compaction token keys (`compactionSettings`): a context that nears its model's window is summarized and the run
- * goes on, where it used to end in an overflow error. Everything else follows pi's own settings file.
+ * Where Live Ledger cuts (its specification, sections 9.4 and 10). `models` is the program's model catalog, read at
+ * each use, so a model that appears later gets its line too.
  */
-export function harnessSettings(settings: SettingsManager): HarnessSettings {
+export type CutSettings = {
+	autoCut: boolean;
+	cutTokens: number;
+	cutFraction: number;
+	keepRecentTokens: number;
+	models: () => readonly { provider: string; id: string; contextWindow: number }[];
+};
+
+/** The context size at which a model with `window` tokens is cut: `cutTokens`, or `cutFraction` of a smaller window. */
+export const cutLine = (window: number, cut: Pick<CutSettings, "cutTokens" | "cutFraction">): number =>
+	Math.min(cut.cutTokens, Math.floor(window * cut.cutFraction));
+
+/**
+ * Durable's compaction settings when Live Ledger supplies the text of every cut. Pi Durable cuts when the context
+ * passes `contextWindow - reserveTokens`, so each model's reserve puts its cut at its `cutLine`. Background compaction
+ * is off (`backgroundTokens: 0`): no model call is left to run in the background. With `autoCut` false the cut stays
+ * at Pi Durable's own line, 16,384 tokens below the window. pi's own compaction keys are not read here: one number
+ * with two sources is the part that drifts (`ignoredCompactionKeys` names any that are set).
+ */
+export function cutCompaction(cut: CutSettings): NonNullable<HarnessSettings["compaction"]> {
+	const base = { enabled: true, backgroundTokens: 0, keepRecentTokens: cut.keepRecentTokens, reserveTokens: 16384 };
+	if (!cut.autoCut) return base;
+	return {
+		...base,
+		modelOverrides: Object.fromEntries(
+			cut
+				.models()
+				.filter((model) => model.contextWindow > 0)
+				.map((model) => [`${model.provider}/${model.id}`, { reserveTokens: model.contextWindow - cutLine(model.contextWindow, cut) }]),
+		),
+	};
+}
+
+/** pi's compaction keys that are set, globally or for the project, and that `cutCompaction` does not read. */
+export function ignoredCompactionKeys(settings: SettingsManager): string[] {
+	const keys = new Set<string>();
+	for (const compaction of [settings.getGlobalSettings().compaction, settings.getProjectSettings().compaction]) {
+		if (compaction?.reserveTokens !== undefined) keys.add("compaction.reserveTokens");
+		if (compaction?.keepRecentTokens !== undefined) keys.add("compaction.keepRecentTokens");
+		for (const model of Object.keys(compaction?.modelOverrides ?? {})) keys.add(`compaction.modelOverrides["${model}"]`);
+	}
+	return [...keys].sort();
+}
+
+/**
+ * Harness settings read at every use from pi's settings. Automatic compaction is on: with Live Ledger's `cut` settings
+ * its lines apply (`cutCompaction`); without them (Live Ledger absent or switched off) Pi Durable's own policy and
+ * pi's compaction token keys (`compactionSettings`), as before Live Ledger. Everything else follows pi's own settings
+ * file.
+ */
+export function harnessSettings(settings: SettingsManager, cut?: CutSettings): HarnessSettings {
 	return {
 		get stream() {
 			const provider = settings.getProviderRetrySettings();
@@ -90,7 +140,7 @@ export function harnessSettings(settings: SettingsManager): HarnessSettings {
 			};
 		},
 		get compaction() {
-			return compactionSettings(settings);
+			return cut === undefined ? compactionSettings(settings) : cutCompaction(cut);
 		},
 		get retry() {
 			return settings.getRetrySettings();

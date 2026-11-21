@@ -88,6 +88,30 @@ export function applyViewUpdate(view: WireView, update: ViewUpdate): WireView {
 		docs,
 	};
 }
+/**
+ * Who sent a submitted message, as ThroughLine holds it: `submit` params may carry it as `sender`. The program stores it
+ * with the message's admission (entry kind `throughline.sender`, program.ts) and never guesses one that is absent.
+ */
+export type SubmitSender = {
+	by: "user" | "agent" | "system" | "unrecorded";
+	source: string | null;
+	threadId: string | null;
+	scheduledTaskId: string | null;
+	messageId: string | null;
+};
+
+/**
+ * The sender in a `submit` call's params, or undefined when it carries none. Wire input: a malformed sender never
+ * refuses the message; a field of the wrong type reads as not recorded.
+ */
+export function submitSender(value: unknown): SubmitSender | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const sender = value as Record<string, unknown>;
+	const text = (field: unknown): string | null => (typeof field === "string" && field.length > 0 ? field : null);
+	const by = sender.by === "user" || sender.by === "agent" || sender.by === "system" ? sender.by : "unrecorded";
+	return { by, source: text(sender.source), threadId: text(sender.threadId), scheduledTaskId: text(sender.scheduledTaskId), messageId: text(sender.messageId) };
+}
+
 /** A tool call waits for the client's decision; answered with the `answer` call and the same key. */
 export type Question = {
 	kind: "question";

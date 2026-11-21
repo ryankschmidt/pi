@@ -471,6 +471,8 @@ test("an absent, unloadable or incompatible image module never stops the agent: 
 		assert.equal(await turn(program, "hello", `m-${name}`), "done", `${name}: ${program.stderr()}`);
 		assert.ok(!(model.bodies[0]?.tools ?? []).some((tool) => tool.function.name === "inspect_image"), name);
 		assert.match(program.stderr(), reason, name);
+		// Live Ledger's module is not in this layout either: the program starts, says so in one line, and answers.
+		assert.equal(program.stderr().match(/live ledger unavailable: no installed copy at [^\n]*capabilities\/live-ledger\/dist\/Types\.js/g)?.length, 1, name);
 		await stop(program);
 	}
 });

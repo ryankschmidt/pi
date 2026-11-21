@@ -8,6 +8,19 @@ import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 
 type Part = { readonly type?: unknown; readonly data?: unknown; readonly mimeType?: unknown };
 
+// The two lines this program itself adds to a message's content, each as a text part of its own. They are the
+// program's words, not the sender's: Live Ledger leaves them out of the lines it reads as typed (live-ledger.ts).
+const resizedNote = (from: { width: number; height: number }, to: { width: number; height: number }) =>
+	`[Image: original ${from.width}x${from.height}, shown at ${to.width}x${to.height}. Multiply coordinates by ${(from.width / to.width).toFixed(2)} to map them to the original.]`;
+const leftOutNote = (mimeType: string) =>
+	`[An attached image (${mimeType}) could not be prepared for the model and was left out of this message. Its file is at the path named above.]`;
+const NOTES = [
+	/^\[Image: original \d+x\d+, shown at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map them to the original\.\]$/,
+	/^\[An attached image \([^)\n]*\) could not be prepared for the model and was left out of this message\. Its file is at the path named above\.\]$/,
+];
+/** True when `text` is, whole, one of the lines `prepareAttachedImages` adds to a message. */
+export const isAttachmentNote = (text: string): boolean => NOTES.some((note) => note.test(text));
+
 /** The image limits of a model: Pi Durable's defaults overridden by the model's own `inputLimits.images.resize`. */
 export function imageLimits(model: { inputLimits?: { images?: { resize?: Partial<ImageLimits> } } } | undefined): ImageLimits {
 	const resize = model?.inputLimits?.images?.resize;
@@ -33,19 +46,13 @@ export async function prepareAttachedImages(content: unknown, processor: ImagePr
 		}
 		const image = await processor.prepare(Buffer.from(part.data, "base64"), part.mimeType, limits);
 		if (image === undefined) {
-			prepared.push({
-				type: "text",
-				text: `[An attached image (${part.mimeType}) could not be prepared for the model and was left out of this message. Its file is at the path named above.]`,
-			});
+			prepared.push({ type: "text", text: leftOutNote(part.mimeType) });
 			continue;
 		}
 		prepared.push({ ...part, data: image.data, mimeType: image.mimeType });
 		if (image.resized !== undefined) {
 			const { from, to } = image.resized;
-			prepared.push({
-				type: "text",
-				text: `[Image: original ${from.width}x${from.height}, shown at ${to.width}x${to.height}. Multiply coordinates by ${(from.width / to.width).toFixed(2)} to map them to the original.]`,
-			});
+			prepared.push({ type: "text", text: resizedNote(from, to) });
 		}
 	}
 	return prepared;

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
-import { imageLimits, prepareAttachedImages } from "../src/attachments.ts";
+import { imageLimits, isAttachmentNote, prepareAttachedImages } from "../src/attachments.ts";
 
 /** A real PNG of one flat colour, `width` by `height` pixels. */
 function png(width: number, height: number): Buffer {
@@ -49,6 +49,8 @@ test("an attached image over the model's limits is stored at the size the model 
 	assert.deepEqual(size(prepared[1]!.data!), { width: 2000, height: 1000 });
 	assert.equal(prepared[2]?.text, "[Image: original 3000x1500, shown at 2000x1000. Multiply coordinates by 1.50 to map them to the original.]");
 	assert.deepEqual(size(prepared[3]!.data!), { width: 40, height: 30 });
+	// The line is the program's, not the sender's, and is told apart from text a sender typed.
+	assert.deepEqual(prepared.filter((part) => part.type === "text").map((part) => isAttachmentNote(part.text!)), [false, true]);
 });
 
 test("an image that cannot be decoded is left out with a line saying so; a plain text message passes through as it is", async () => {
@@ -57,6 +59,7 @@ test("an image that cannot be decoded is left out with a line saying so; a plain
 	assert.equal(prepared.length, 1);
 	assert.equal(prepared[0]?.type, "text");
 	assert.match(prepared[0]!.text!, /could not be prepared for the model and was left out/);
+	assert.equal(isAttachmentNote(prepared[0]!.text!), true);
 	assert.equal(await prepareAttachedImages("just text", processor, DEFAULT_IMAGE_LIMITS), "just text");
 });
 

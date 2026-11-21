@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback } from "../install/runtime.ts";
+import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback, SHIPPED_LIVE_LEDGER } from "../install/runtime.ts";
 import * as runtimeInstaller from "../install/runtime.ts";
 
 const pinHash = (runtime: string, id: string) => createHash("sha256").update(readFileSync(join(runtime, "versions", id, "Pin.json"))).digest("hex");
@@ -319,4 +319,65 @@ test("the app check's markers are all in ThroughLine main's Pi Durable client an
 	for (const marker of DURABLE_CLIENT_MARKERS) assert.ok(source.includes(marker), `ThroughLine main's apps/server/src/throughline/pi no longer carries "${marker}"`);
 	assert.deepEqual(missingClientMarkers(Buffer.from(DURABLE_CLIENT_MARKERS.join("\n"))), []);
 	assert.deepEqual(missingClientMarkers(Buffer.from(`${DURABLE_CLIENT_MARKERS[0]} routePiAdapter`)), [DURABLE_CLIENT_MARKERS[1]]);
+});
+
+// Live Ledger's logic module (the lead's ruling of Nov 20, 2026): absent, the install goes in without it and says so;
+// present, it is pinned and goes through the loader and checks the agent runs at start; a bad copy is refused.
+test("the Live Ledger module: absent installs without it and says so; present is pinned and checked; a bad copy refuses; a newer ship is reported", async () => {
+	const built = [
+		process.env.LIVE_LEDGER_MODULE,
+		fileURLToPath(new URL("../capabilities/live-ledger/", import.meta.url)),
+		SHIPPED_LIVE_LEDGER,
+		join(homedir(), "core-root/vault/01_Projects/workbench/tools/live-ledger"),
+	].find((dir): dir is string => dir !== undefined && existsSync(join(dir, "dist/Fold.js")) && existsSync(join(dir, "commands")));
+	assert.ok(built, "no built Live Ledger logic module found: build it (tsc -p tsconfig.build.json in its Tier 1 folder) or set LIVE_LEDGER_MODULE");
+	/** A stand-in for Ship Warden's shipped folder: the three parts an install pins. */
+	const shipped = (change?: (dir: string) => void) => {
+		const dir = mkdtempSync(join(tmpdir(), "live-ledger-shipped-"));
+		for (const part of ["dist", "commands", "package.json"]) cpSync(join(built, part), join(dir, part), { recursive: true });
+		change?.(dir);
+		return dir;
+	};
+	const fork = fakeFork();
+	const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+	const imageModule = fakeImageModule();
+	const showMe = fakeShowMe();
+	const copyOf = (id: string) => join(runtime, "versions", id, "throughline/durable-agent/capabilities/live-ledger");
+
+	// Absent: installed without it; the pin and check say so, and it is not a regression.
+	const none = join(tmpdir(), "no-live-ledger-shipped-here");
+	const without = await install(fork, runtime, null, { imageModule, showMe, liveLedger: none });
+	assert.deepEqual(without.live_ledger, { pinned: false, reason: `no shipped module at ${none}; agents run without Live Ledger until it ships and the agent is installed again` });
+	assert.equal(existsSync(copyOf(without.id)), false);
+	const quiet = check(runtime, imageModule, showMe, none);
+	assert.deepEqual(quiet.notes, [`installed without Live Ledger: no shipped module at ${none}; agents run as they do without it`]);
+	assert.ok(!quiet.problems.some((p) => /live ledger/i.test(p)), quiet.problems.join("; "));
+	assert.equal(quiet.facts.live_ledger, "not installed");
+
+	// It ships after that install: check says the next install picks it up; that install pins it read-only.
+	const good = shipped();
+	assert.ok(check(runtime, imageModule, showMe, good).problems.includes("Live Ledger has shipped and this install has none; the next agent install picks it up"));
+	const withIt = await install(fork, runtime, null, { imageModule, showMe, liveLedger: good });
+	assert.equal(withIt.live_ledger?.pinned, true);
+	for (const part of ["dist/Fold.js", "commands/operator-lines/command.json", "package.json"]) assert.equal(statSync(join(copyOf(withIt.id), part)).mode & 0o222, 0, `${part} is pinned read-only`);
+	const held = check(runtime, imageModule, showMe, good);
+	assert.deepEqual([held.notes, held.problems.filter((p) => /live ledger/i.test(p))], [[], []]);
+	writeFileSync(join(good, "dist/Lines.js"), `${readFileSync(join(good, "dist/Lines.js"), "utf8")}\n// a newer ship\n`);
+	assert.ok(check(runtime, imageModule, showMe, good).problems.includes("live ledger module pinned older than shipped; the next agent install picks it up"));
+
+	// Present and bad: refused before current moves, naming what is wrong.
+	const emptied = shipped((dir) => {
+		const file = join(dir, "commands/operator-lines/command.json");
+		const command = JSON.parse(readFileSync(file, "utf8")) as { questions: Record<string, { instructions: string }> };
+		command.questions.one_task!.instructions = "";
+		writeFileSync(file, JSON.stringify(command));
+	});
+	await assert.rejects(install(fork, runtime, null, { imageModule, showMe, liveLedger: emptied }), /command files that cannot be asked \(operator-lines: question one_task has no instructions[\s\S]*the new copy is left unused at .*; current is unchanged/);
+	const stub = shipped((dir) => writeFileSync(join(dir, "dist/Projection.js"), "export const nothing = 1;\n"));
+	await assert.rejects(install(fork, runtime, null, { imageModule, showMe, liveLedger: stub }), /does not export projection; the new copy is left unused/);
+	const lacking = shipped((dir) => rmSync(join(dir, "commands"), { recursive: true }));
+	await assert.rejects(install(fork, runtime, null, { imageModule, showMe, liveLedger: lacking }), /lacks commands; the new copy is left unused/);
+	const noCommand = shipped((dir) => rmSync(join(dir, "commands/own-answer"), { recursive: true }));
+	await assert.rejects(install(fork, runtime, null, { imageModule, showMe, liveLedger: noCommand }), /own-answer: no command file/);
+	assert.equal(readPin(runtime)?.id, withIt.id, "current is the last good install");
 });

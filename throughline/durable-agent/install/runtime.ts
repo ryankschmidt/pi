@@ -5,11 +5,13 @@
 // Live ThroughLine Pi threads start `ryan-pi agent`, which runs the agent program's main.ts. Running it from the
 // Pi fork's working tree meant any edit, branch switch, rebuild or upstream fold there changed every live thread at
 // its next start. This program copies what the agent program needs (its own folder, the workspace packages' built
-// dist, node_modules, and the shipped subscription-images module the image tools run) into <runtime>/versions/<id>/,
+// dist, node_modules, the shipped subscription-images module the image tools run, and the shipped Live Ledger logic
+// module once it has shipped) into <runtime>/versions/<id>/,
 // makes it read-only, pins its hash, and points <runtime>/current at it. The launcher's agent path is <runtime>/current/throughline/durable-agent/src/main.ts.
 //
 //   node install/runtime.ts install  [--from <pi fork root>] [--runtime <dir>] [--throughline-commit <sha>] [--skip-tests]
 //                                    [--image-module <shipped subscription-images folder>] [--show-me <shipped show-me.md>]
+//                                    [--live-ledger <shipped live-ledger folder>]
 //   node install/runtime.ts stage    [--from <pi fork root>] [--runtime <dir>] [--throughline-commit <sha>]
 //   node install/runtime.ts promote <id> --pin-sha256 <reviewed pin hash> [--runtime <dir>]
 //   node install/runtime.ts rollback [--runtime <dir>]
@@ -40,6 +42,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadSkills, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { imageModuleTools } from "../src/image-tools.ts";
+import { liveLedgerModule } from "../src/live-ledger.ts";
 import { copyTree } from "./copy-tree.ts";
 
 export const PIN_SCHEMA = "throughline.pi-durable-agent-pin.v1";
@@ -65,8 +68,17 @@ export function missingClientMarkers(app: Buffer): string[] {
 }
 /** The shipped image module (Ship Warden's Tier 2 copy); each install pins the two files the image tools import. */
 export const SHIPPED_IMAGE_MODULE = join(HOME, "core-root/src/tools/subscription-images");
+/**
+ * The shipped Live Ledger logic module (Ship Warden's Tier 2 copy: dist/, commands/ and package.json); each install pins
+ * it as the copy live-ledger.ts loads. Until it has shipped the folder is absent, and an install goes in without it.
+ */
+export const SHIPPED_LIVE_LEDGER = join(HOME, "core-root/src/tools/live-ledger");
 const CAPABILITIES = "throughline/durable-agent/capabilities";
 const IMAGE_COPY = `${CAPABILITIES}/subscription-images`;
+const LIVE_LEDGER_COPY = `${CAPABILITIES}/live-ledger`;
+/** What Ship Warden ships of the logic module, and what an install pins: the compiled code, the JEV command files, the package file. */
+const LIVE_LEDGER_PARTS = ["dist", "commands", "package.json"];
+const LIVE_LEDGER_TEST = "test/live-ledger.test.ts";
 const IMAGE_FILES = ["shared.mjs", "effects.mjs", "check-image-schemas.mjs"];
 /** The image module's own schema check, shipped with it and bundled with its validator; run on the copied bytes. */
 const IMAGE_CHECKER = "check-image-schemas.mjs";
@@ -111,6 +123,8 @@ export interface Pin {
 	entry: string;
 	previous: string | null;
 	tests_passed?: boolean;
+	/** `pinned` with the module's hash, or why this install runs without Live Ledger. */
+	live_ledger?: { pinned: true; sha256: string } | { pinned: false; reason: string };
 }
 
 /**
@@ -199,6 +213,13 @@ function imageCheckProblem(dir: string): string | undefined {
 	}
 }
 
+export type InstallOptions = { runTests?: boolean; imageModule?: string; showMe?: string; liveLedger?: string };
+
+/** The hash of a Live Ledger module folder's shipped parts, or undefined when the folder is absent. */
+function liveLedgerHash(dir: string): string | undefined {
+	return existsSync(dir) ? treeHash(dir, LIVE_LEDGER_PARTS.map((part) => join(dir, part))).sha256 : undefined;
+}
+
 export function readPin(runtime: string): Pin | null {
 	const file = join(runtime, "current", "Pin.json");
 	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Pin) : null;
@@ -208,10 +229,11 @@ async function stageCopy(
 	from: string,
 	runtime: string,
 	throughlineCommit: string | null,
-	options: { runTests?: boolean; imageModule?: string; showMe?: string } = {},
+	options: InstallOptions = {},
 ): Promise<Pin> {
 	const imageModule = options.imageModule ?? SHIPPED_IMAGE_MODULE;
 	const showMe = options.showMe ?? SHIPPED_SHOW_ME;
+	const liveLedger = options.liveLedger ?? SHIPPED_LIVE_LEDGER;
 	const absent = IMAGE_FILES.filter((name) => !existsSync(join(imageModule, name)));
 	if (absent.length > 0) {
 		throw new Error(
@@ -268,11 +290,32 @@ async function stageCopy(
 				"An install with it would give every new Pi thread no image tools. Ship a working subscription-images through Ship Warden, then install again.",
 		);
 	}
+	// Live Ledger's logic module, when it has shipped. Absent: the install goes in without it, the agents run as they
+	// do without Live Ledger, and the pin, this command's output and `check` say so; refusing here would refuse every
+	// install until the module ships. Present: the copied bytes go through the same loader and checks the agent runs
+	// at start (every export, every command file through the module's own checkQuestions), and a bad copy is refused.
+	let liveLedgerPin: NonNullable<Pin["live_ledger"]>;
+	if (!existsSync(liveLedger)) {
+		liveLedgerPin = { pinned: false, reason: `no shipped module at ${liveLedger}; agents run without Live Ledger until it ships and the agent is installed again` };
+	} else {
+		const lacking = LIVE_LEDGER_PARTS.filter((part) => !existsSync(join(liveLedger, part)));
+		for (const part of LIVE_LEDGER_PARTS.filter((name) => !lacking.includes(name))) copyTree(join(liveLedger, part), join(target, LIVE_LEDGER_COPY, part));
+		const checked = lacking.length > 0 ? `the shipped Live Ledger module at ${liveLedger} lacks ${lacking.join(", ")}` : await liveLedgerModule(join(target, LIVE_LEDGER_COPY));
+		if (typeof checked === "string") {
+			throw new Error(
+				`refused: ${checked}; the new copy is left unused at ${target}; current is unchanged.\n` +
+					"An install with it would start every new Pi thread without Live Ledger: no ledger, and a model-written summary at every cut. Ship a working live-ledger through Ship Warden, then install again.",
+			);
+		}
+		liveLedgerPin = { pinned: true, sha256: liveLedgerHash(join(target, LIVE_LEDGER_COPY))! };
+	}
 	if (options.runTests) {
 		// The copy's own tests run inside the copy before anything points at it; a fold or rebuild that breaks the
-		// agent program is refused here and live threads keep the version they have.
+		// agent program is refused here and live threads keep the version they have. Live Ledger's add-on test joins them
+		// when its module is pinned, so it runs against the pinned bytes.
+		const tests = liveLedgerPin.pinned && existsSync(join(target, "throughline/durable-agent", LIVE_LEDGER_TEST)) ? [...AGENT_TESTS, LIVE_LEDGER_TEST] : AGENT_TESTS;
 		try {
-			execFileSync(process.execPath, ["--test", ...AGENT_TESTS], { cwd: join(target, "throughline/durable-agent"), stdio: "pipe" });
+			execFileSync(process.execPath, ["--test", ...tests], { cwd: join(target, "throughline/durable-agent"), stdio: "pipe" });
 		} catch (error) {
 			const out = String((error as { stdout?: Buffer }).stdout ?? "").split("\n").filter((l) => /✖|^ℹ (pass|fail)/.test(l));
 			throw new Error(`refused: the agent program's tests fail in the new copy (left unused at ${target}; current is unchanged):\n${out.join("\n")}`);
@@ -294,6 +337,7 @@ async function stageCopy(
 		entry: join(runtime, "current", ENTRY),
 		previous,
 		tests_passed: options.runTests === true,
+		live_ledger: liveLedgerPin,
 	};
 	writeFileSync(join(target, "Pin.json"), `${JSON.stringify(pin, null, 2)}\n`);
 	setWritable(target, false);
@@ -305,7 +349,7 @@ export async function stage(
 	from: string,
 	runtime: string,
 	throughlineCommit: string | null,
-	options: { runTests?: boolean; imageModule?: string; showMe?: string } = {},
+	options: InstallOptions = {},
 ): Promise<Pin> {
 	if (options.runTests === false) throw new Error("refused: staging requires the candidate's tests; current is unchanged.");
 	return stageCopy(from, runtime, throughlineCommit, { ...options, runTests: true });
@@ -350,7 +394,7 @@ export async function install(
 	from: string,
 	runtime: string,
 	throughlineCommit: string | null,
-	options: { runTests?: boolean; imageModule?: string; showMe?: string } = {},
+	options: InstallOptions = {},
 ): Promise<Pin> {
 	const pin = await stageCopy(from, runtime, throughlineCommit, options);
 	const pinSha256 = createHash("sha256").update(`${JSON.stringify(pin, null, 2)}\n`).digest("hex");
@@ -370,6 +414,8 @@ export function rollback(runtime: string): Pin {
 export interface CheckResult {
 	ok: boolean;
 	problems: string[];
+	/** True statements that are not regressions, such as an install that runs without Live Ledger because none has shipped. */
+	notes: string[];
 	facts: Record<string, unknown>;
 }
 
@@ -379,8 +425,9 @@ function shellValue(file: string, name: string): string | null {
 	return m ? m[1] : null;
 }
 
-export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showMe = SHIPPED_SHOW_ME): CheckResult {
+export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showMe = SHIPPED_SHOW_ME, liveLedger = SHIPPED_LIVE_LEDGER): CheckResult {
 	const problems: string[] = [];
+	const notes: string[] = [];
 	const facts: Record<string, unknown> = {};
 	const expectedEntry = join(runtime, "current", ENTRY);
 	const pin = readPin(runtime);
@@ -406,6 +453,14 @@ export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showM
 		else if (existsSync(showMe) && !readFileSync(pinnedShowMe).equals(readFileSync(showMe))) {
 			problems.push("show-me skill pinned older than shipped; the next agent install picks it up");
 		}
+		// Live Ledger: pinned with the install, or absent from it. A module that shipped after the install, or a newer one,
+		// reaches threads only through the next install.
+		const pinnedLedger = liveLedgerHash(join(versionDir, LIVE_LEDGER_COPY));
+		const shippedLedger = liveLedgerHash(liveLedger);
+		facts.live_ledger = pinnedLedger === undefined ? "not installed" : pinnedLedger;
+		if (pinnedLedger === undefined && shippedLedger === undefined) notes.push(`installed without Live Ledger: no shipped module at ${liveLedger}; agents run as they do without it`);
+		else if (pinnedLedger === undefined) problems.push("Live Ledger has shipped and this install has none; the next agent install picks it up");
+		else if (shippedLedger !== undefined && shippedLedger !== pinnedLedger) problems.push("live ledger module pinned older than shipped; the next agent install picks it up");
 		try {
 			git(pin.pi_fork, "merge-base", "--is-ancestor", pin.pi_commit, "main");
 		} catch {
@@ -435,7 +490,7 @@ export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showM
 		facts.app_has_durable_client = missing.length === 0;
 		if (missing.length) problems.push(`the installed ThroughLine app lacks the Pi Durable client (missing ${missing.join(", ")}); Durable threads will not start`);
 	}
-	return { ok: problems.length === 0, problems, facts };
+	return { ok: problems.length === 0, problems, notes, facts };
 }
 
 function writeService(file: string, result: CheckResult): void {
@@ -444,7 +499,7 @@ function writeService(file: string, result: CheckResult): void {
 		display_name: "Pi Durable setup",
 		status: result.ok ? "ok" : "fail",
 		message: result.ok
-			? `holds · agent ${String(result.facts.version ?? "").slice(0, 12)} pinned and read-only · launcher path right · app has the Durable client`
+			? `holds · agent ${String(result.facts.version ?? "").slice(0, 12)} pinned and read-only · launcher path right · app has the Durable client${result.notes.map((note) => ` · ${note}`).join("")}`
 			: `REGRESSED · ${result.problems.join(" · ")}`,
 		timestamp: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
 		icon: "🧷",
@@ -467,6 +522,7 @@ async function main(): Promise<void> {
 			"skip-tests": { type: "boolean", default: false },
 			"image-module": { type: "string", default: SHIPPED_IMAGE_MODULE },
 			"show-me": { type: "string", default: SHIPPED_SHOW_ME },
+			"live-ledger": { type: "string", default: SHIPPED_LIVE_LEDGER },
 			"pin-sha256": { type: "string" },
 		},
 	});
@@ -480,8 +536,10 @@ async function main(): Promise<void> {
 					runTests: !values["skip-tests"],
 					imageModule: resolve(values["image-module"] as string),
 					showMe: resolve(values["show-me"] as string),
+					liveLedger: resolve(values["live-ledger"] as string),
 				});
 			console.log(JSON.stringify(pin, null, 2));
+			if (pin.live_ledger?.pinned === false) console.error(`installed without Live Ledger: ${pin.live_ledger.reason}`);
 		} else if (verb === "promote") {
 			if (!positionals[1] || !values["pin-sha256"]) throw new Error("refused: name the staged version and its reviewed pin hash; current is unchanged.");
 			console.log(JSON.stringify(promote(runtime, positionals[1], values["pin-sha256"] as string), null, 2));
@@ -490,7 +548,8 @@ async function main(): Promise<void> {
 		} else if (verb === "check") {
 			const result = check(runtime);
 			if (values.service) writeService(values.service as string, result);
-			console.log(values.json ? JSON.stringify(result, null, 2) : result.ok ? "pi-durable-guard: holds" : `pi-durable-guard: REGRESSED\n- ${result.problems.join("\n- ")}`);
+			const noted = result.notes.map((note) => `\n- ${note}`).join("");
+			console.log(values.json ? JSON.stringify(result, null, 2) : result.ok ? `pi-durable-guard: holds${noted}` : `pi-durable-guard: REGRESSED\n- ${result.problems.join("\n- ")}${noted}`);
 			process.exitCode = result.ok ? 0 : 1;
 		} else {
 			console.error("usage: runtime.ts install|stage|promote <id> --pin-sha256 <sha>|rollback|check [--runtime <dir>] [--from <pi root>] [--throughline-commit <sha>] [--service <file>] [--json]");

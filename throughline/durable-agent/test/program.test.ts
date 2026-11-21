@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
@@ -350,15 +351,27 @@ test("protocol 3: a protocol-2 client is refused; a call without a conversation 
 	assert.equal(conversationCount(store), 1, "no conversation was created");
 });
 
-test("submit returns the placed user entry, equal to its settled record's; a fork made by a rewind survives a kill and the root is untouched", async () => {
+test("submit returns the placed user entry, equal to its settled record's, and stores who sent it with the admission; a fork made by a rewind survives a kill and the root is untouched", async () => {
 	const { store, cwd } = await fresh();
 	const first = start(store, cwd);
 	const root = await first.root();
-	const placed = (await first.call("submit", { conversationId: root, content: "one", requestId: "a" })) as { submissionId: number; entry?: number };
+	const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m-1" };
+	const placed = (await first.call("submit", { conversationId: root, content: "one", requestId: "a", sender })) as { submissionId: number; entry?: number };
 	const settled = (await first.call("wait", { submissionId: placed.submissionId })) as { entry?: number };
 	assert.equal(typeof placed.entry, "number");
 	assert.equal(placed.entry, settled.entry, "the entry submit returned is the one the store settled");
+	// Who sent it: one data-only entry written in the admitting commit, hashed over the message's text; the same request
+	// again is the same submission and writes no second one; a submit without a sender, or with a malformed one, writes none.
+	const senders = async () => (await storedEntries(first)).filter((entry) => entry.kind === "throughline.sender") as (Stored & { data?: unknown })[];
+	assert.deepEqual((await senders()).map((entry) => entry.data), [
+		{ requestId: "a", submissionId: placed.submissionId, textSha256: createHash("sha256").update("one").digest("hex"), sender },
+	]);
+	assert.equal((await senders())[0]!.model, undefined, "never seen by the model");
+	const again = (await first.call("submit", { conversationId: root, content: "one", requestId: "a", sender })) as { submissionId: number };
+	assert.equal(again.submissionId, placed.submissionId);
+	assert.equal((await senders()).length, 1);
 	await turn(first, "two", "b");
+	assert.equal((await senders()).length, 1);
 	const rootIds = (await storedEntries(first)).map((entry) => entry.id);
 	const second = (await storedEntries(first)).find((entry) => userText(entry) === "two");
 	assert.ok(second);

@@ -2,6 +2,7 @@
 // SQLite, installs the same extensions every start, resumes what the last process left, and serves Pi Durable calls
 // to one client as JSON lines (stdin and stdout on the Mac; the cell socket on the tower carries the same messages).
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -24,7 +25,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { imageLimits, prepareAttachedImages } from "./attachments.ts";
+import { imageLimits, isAttachmentNote, prepareAttachedImages } from "./attachments.ts";
 import { Binding } from "./binding.ts";
 import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
@@ -42,10 +43,12 @@ import {
 	PROTOCOL_VERSION,
 	type ProgramMessage,
 	Refused,
+	type SubmitSender,
+	submitSender,
 	viewUpdate,
 	type WireView,
 } from "./protocol.ts";
-import { rewind } from "./rewind.ts";
+import { rewindAt } from "./rewind.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
 
 export const DURABLE_VERSION: string = (() => {
@@ -79,6 +82,50 @@ const ThroughLineTools = defineDoc<{ tools: JsonObject[] }>({
 	initial: () => ({ tools: [] }),
 });
 
+/** The entry that records who sent a message: data only, never seen by the model, written in the commit that admits it. */
+export const SENDER_ENTRY = "throughline.sender";
+
+/**
+ * The sha256 a sender entry carries for its message: of the content when it is a string, else of its text parts joined
+ * with newlines. The lines this program adds for an attached image (attachments.ts) are left out, so the hash is of
+ * the sender's own text, which is also what Live Ledger hashes when it looks a message's sender up.
+ */
+export function textSha256(content: unknown): string {
+	const text =
+		typeof content === "string"
+			? content
+			: Array.isArray(content)
+				? content
+						.filter((part): part is { type: "text"; text: string } => part?.type === "text" && typeof part.text === "string" && !isAttachmentNote(part.text))
+						.map((part) => part.text)
+						.join("\n")
+				: "";
+	return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Admit a submission. With a sender, an input is admitted in a commit that also stores who sent it (a
+ * `throughline.sender` entry: the request id, the submission, the hash of the message's text, the sender), so the fact
+ * exists exactly when the message does. A request id seen before is the same submission: nothing is admitted and no
+ * second sender entry is written.
+ */
+export async function admit(conversation: Conversation, draft: SubmissionDraft, sender: SubmitSender | undefined, context: Context): Promise<SubmissionId> {
+	if (sender === undefined || draft.type !== "input") return (await conversation.submit(draft, context)).id;
+	return await conversation.commit(async (tx) => {
+		const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
+		const seen = requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
+		// The admission comes before this commit's own table write.
+		const id = await conversation.submit(tx, draft);
+		if (seen === undefined) {
+			await tx.appendEntry(conversation.id, {
+				kind: SENDER_ENTRY,
+				data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
+			});
+		}
+		return id;
+	}, context);
+}
+
 export type ProgramOptions = {
 	/** Folder holding the store and its lock. */
 	storeDir: string;
@@ -105,6 +152,11 @@ export type ProgramOptions = {
 	carryFrom?: string;
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
+	/**
+	 * Called after a rewind made its fork and before the fork is answered (live-ledger.ts): `from` is the conversation
+	 * the client named, `next` the fork, `forkedAt` the newest entry the fork's context still holds (0 for none).
+	 */
+	afterRewind?: (harness: Harness, from: Conversation, next: Conversation, forkedAt: number, context: Context) => Promise<void>;
 	/** Called when the read socket (owner-read.ts) cannot be created; the program runs on without it. */
 	onReadsUnavailable?: (reason: string) => void;
 	/** Called once the program has stopped, with its exit code. */
@@ -296,11 +348,14 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 									...(params.whenIdle === undefined ? {} : { whenIdle: params.whenIdle }),
 								}
 					) as SubmissionDraft;
-					const submission = await conversation.submit(draft, context);
+					// Who sent it is stored with the admission, after the images were prepared (the hash is of the text as stored).
+					const submissionId = await admit(conversation, draft, submitSender(params.sender), context);
+					const submission = await opened.submission(submissionId, context);
+					if (submission === undefined) throw new Error("SUBMISSION_NOT_FOUND");
 					// An idle input is placed in its admitting commit: the client learns the turn's user entry, its rewind point,
 					// before any view, so a run cut off by a restart already carries it. Queued input has none yet.
 					const record = await submission.status(context);
-					return { submissionId: submission.id, ...(record.entry === undefined ? {} : { entry: Number(record.entry) }) };
+					return { submissionId, ...(record.entry === undefined ? {} : { entry: Number(record.entry) }) };
 				}
 				case "abort":
 					await conversation.abort(context);
@@ -320,11 +375,20 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				case "fork": {
 					// Wire input: the turn ref ThroughLine recorded for the first turn to cut, verbatim.
 					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to cut in params.before");
-					const forked = await rewind(opened, conversation, params.before, context);
+					const { rewound, forkedAt } = await rewindAt(opened, conversation, params.before, context);
+					const fork = await named({ conversationId: rewound.conversationId });
+					// Live Ledger carries the calling conversation's ledger into the fork and adds its account of the turns that
+					// left the context; a failure there is logged and the rewind stands without it.
+					try {
+						await options.afterRewind?.(opened, conversation, fork, forkedAt, context);
+					} catch (error) {
+						log(`after rewind: ${error instanceof Error ? error.message : String(error)}`);
+					}
+					// The newest entry the fork shows, read after that account was admitted: an idle write is placed at once.
+					const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 					// The client moves its thread to the fork with this answer; reads follow it at once.
-					const fork = await named({ conversationId: forked.conversationId });
 					follow(fork);
-					return forked;
+					return { ...rewound, head: Number(head?.id ?? rewound.head) };
 				}
 				case "watch": {
 					const id = `w${++watchSerial}`;

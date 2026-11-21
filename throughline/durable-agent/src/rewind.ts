@@ -48,6 +48,15 @@ export type Rewound = {
  * readings name two different ones (REWIND_REF_AMBIGUOUS).
  */
 export async function rewind(harness: Harness, from: Conversation, before: string, context: Context): Promise<Rewound> {
+	return (await rewindAt(harness, from, before, context)).rewound;
+}
+
+/**
+ * `rewind`, with the entry the fork was made at as the model sees it: `forkedAt` is the entry just before the cut
+ * message, the newest one the fork's context still holds, or 0 when the cut message is the first (the fork then starts
+ * with an empty context). Live Ledger's rewind account (live-ledger.ts) names it; the wire answer is `rewound` alone.
+ */
+export async function rewindAt(harness: Harness, from: Conversation, before: string, context: Context): Promise<{ rewound: Rewound; forkedAt: number }> {
 	const cut = await resolveUserEntry(harness, from, before, context);
 	const previous = (await from.entries({ order: "descending", maxEntryId: (cut.id - 1) as EntryId }, 1, undefined, context)).items[0];
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
@@ -66,9 +75,12 @@ export async function rewind(harness: Harness, from: Conversation, before: strin
 	const at = previous ?? cut;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {
-		conversationId: Number(fork.id),
-		parent: { conversationId: Number(at.conversationId), at: Number(at.id) },
-		head: Number(head?.id ?? at.id),
+		rewound: {
+			conversationId: Number(fork.id),
+			parent: { conversationId: Number(at.conversationId), at: Number(at.id) },
+			head: Number(head?.id ?? at.id),
+		},
+		forkedAt: Number(previous?.id ?? 0),
 	};
 }
 
