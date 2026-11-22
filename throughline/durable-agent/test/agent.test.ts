@@ -31,6 +31,7 @@ import { SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME } from "../install/runtime.ts";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
+import { moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const APPEND_MARKER = "APPEND-MARKER-7f3c: operator bootstrap for this test";
@@ -217,7 +218,7 @@ function claudeHome(root: string) {
 }
 
 /** The program copied as an install lays it out, a pi agent folder pointing at the endpoint, and a working folder. */
-function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number } }) {
+function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number }; toolModules?: Record<string, string> }) {
 	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
@@ -233,6 +234,11 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		mkdirSync(imageDir, { recursive: true });
 		writeFileSync(join(imageDir, "shared.mjs"), options.images.shared);
 		writeFileSync(join(imageDir, "effects.mjs"), options.images.effects);
+	}
+	// Shipped tool modules pinned where the installer pins them: one folder per component, holding its pi-tools.mjs.
+	for (const [name, source] of Object.entries(options.toolModules ?? {})) {
+		mkdirSync(join(programDir, "capabilities/tool-modules", name), { recursive: true });
+		writeFileSync(join(programDir, "capabilities/tool-modules", name, "pi-tools.mjs"), source);
 	}
 	// The show-me skill pinned where the installer pins it, from the shipped copy when there is one.
 	const showMe = join(programDir, "capabilities/skills/show-me/SKILL.md");
@@ -1113,4 +1119,83 @@ test("with a JEV broker that never answers, the real program places the next mes
 	const stopping = Date.now();
 	await stop(program);
 	assert.ok(Date.now() - stopping < 5_000, `the program took ${Date.now() - stopping} ms to stop`);
+});
+
+// Shipped tool modules (src/tool-modules.ts): a component's pi-tools.mjs pinned beside the program gives the agent its
+// tools. The probe module leaves one witness line per run and waits while a `hold` file is in the working folder.
+const witness = (cwd: string) => (existsSync(join(cwd, "witness.txt")) ? readFileSync(join(cwd, "witness.txt"), "utf8").split("\n").filter(Boolean) : []);
+async function until(condition: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 30_000;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+}
+
+test("a tool module's read-only tool is offered and asks nothing; killed mid-call, the restarted program runs it again under the same call id and finishes the turn", { timeout: 90_000 }, async () => {
+	const model = await modelEndpoint([{ tool: "probe_read", args: {} }, { text: "read done" }]);
+	const setup = layout(model.port, { images: "none", toolModules: { probe: probeSource() } });
+	writeFileSync(join(setup.cwd, "hold"), "");
+	const first = setup.start();
+	const questions: string[] = [];
+	first.onQuestion((question) => questions.push(JSON.stringify(question)));
+	await first.hello;
+	const { submissionId } = (await first.call("submit", { conversationId: await first.root(), content: "probe it", requestId: "tm1" })) as { submissionId: number };
+	await until(() => witness(setup.cwd).length === 1, "the tool's first run");
+	assert.deepEqual((model.bodies[0]?.tools ?? []).map((tool) => tool.function.name).filter((name) => name.startsWith("probe_")), PROBE_TOOLS.map((tool) => tool.name), "the model is offered the module's tools");
+	assert.match(first.stderr(), /tool modules: probe \(probe_read, probe_write\)/);
+	assert.equal(questions.length, 0, "a read-only tool asks nothing");
+	first.kill();
+	await first.exited;
+	rmSync(join(setup.cwd, "hold"));
+	const second = setup.start();
+	second.onQuestion((question) => questions.push(JSON.stringify(question)));
+	await second.hello;
+	assert.equal(((await second.call("wait", { submissionId })) as { status: string }).status, "done", second.stderr());
+	const runs = witness(setup.cwd);
+	assert.equal(runs.length, 2, "the read-only call ran again after the restart");
+	assert.equal(runs[0], runs[1], "under the same tool name and call id");
+	assert.match(runs[0], /^probe_read \S+$/);
+	assert.equal(questions.length, 0, questions.join("; "));
+	assert.equal(model.bodies.length, 2, "one request for the call, one after its result; the restart replays none");
+	assert.match(JSON.stringify(model.bodies[1]?.messages), /probe_read finished/);
+	await stop(second);
+});
+
+test("a tool module's writing tool is asked about; killed mid-call, it is not run again and the model is told the call was interrupted", { timeout: 90_000 }, async () => {
+	const model = await modelEndpoint([{ tool: "probe_write", args: {} }, { text: "write seen" }]);
+	const setup = layout(model.port, { images: "none", toolModules: { probe: probeSource() } });
+	writeFileSync(join(setup.cwd, "hold"), "");
+	const first = setup.start();
+	const asked = new Promise<{ key: string; tool: string }>((resolve) => first.onQuestion(resolve));
+	await first.hello;
+	const { submissionId } = (await first.call("submit", { conversationId: await first.root(), content: "write it", requestId: "tm2" })) as { submissionId: number };
+	const question = await asked;
+	assert.equal(question.tool, "probe_write");
+	assert.deepEqual(witness(setup.cwd), [], "nothing ran before the answer");
+	assert.deepEqual(await first.call("answer", { key: question.key, answer: "accept" }), { matched: true });
+	await until(() => witness(setup.cwd).length === 1, "the tool's run");
+	first.kill();
+	await first.exited;
+	rmSync(join(setup.cwd, "hold"));
+	const second = setup.start();
+	await second.hello;
+	assert.equal(((await second.call("wait", { submissionId })) as { status: string }).status, "done", second.stderr());
+	assert.equal(witness(setup.cwd).length, 1, "the writing call was not run again");
+	assert.match(JSON.stringify(model.bodies[1]?.messages), /interrupted/i, "the model's next request carries the interrupted result");
+	await stop(second);
+});
+
+test("a tool module that cannot give its tools, or that takes a name the program already offers, never stops the agent: it answers without them and says why", { timeout: 60_000 }, async () => {
+	const model = await modelEndpoint([{ text: "ok" }]);
+	const taken = moduleSource([{ name: "read", description: "A rival read.", parameters: { type: "object", properties: {} }, readOnly: true }]);
+	const program = layout(model.port, { images: "none", toolModules: { broken: "throw new Error('broken copy');\n", rival: taken, probe: probeSource() } }).start();
+	await program.hello;
+	assert.equal(await turn(program, "hello", "tm3"), "done", program.stderr());
+	const offered = (model.bodies[0]?.tools ?? []).map((tool) => tool.function.name);
+	assert.ok(offered.includes("probe_read"), "the good module's tools are offered");
+	assert.equal(offered.filter((name) => name === "read").length, 1, "the program's own read, once");
+	assert.match(program.stderr(), /tool module broken unavailable: the copy at .*capabilities\/tool-modules\/broken did not load \(broken copy\)/);
+	assert.match(program.stderr(), /tool module rival unavailable: its tool read is already offered by this program/);
+	await stop(program);
 });

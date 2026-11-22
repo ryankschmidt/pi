@@ -34,6 +34,7 @@ import {
 	ModelRuntime,
 	SettingsManager,
 } from "./setup.ts";
+import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
 import {
 	Approvals,
 	createApprovalsExtension,
@@ -135,6 +136,8 @@ const registryWith = (imageExtension: typeof images.extension) =>
 			createToolSearchExtension(),
 			createHistoryExtension(),
 			imageExtension,
+			// The shipped tool modules' place; their tools are installed under this name once the registry's own are known.
+			NO_TOOL_MODULES,
 			tools.extension,
 			createOrchestrationExtension(process.env),
 			liveLedger.extension,
@@ -149,6 +152,16 @@ try {
 	if (images.missing !== undefined) throw error;
 	log(`image tools unavailable: ${error instanceof Error ? error.message : String(error)}`);
 	registry = registryWith(images.empty);
+}
+// Tools shipped components offer (tool-modules.ts), loaded once this program's own tool names are known: a component
+// that takes one of them is left out and named. Their read-only tools pass approvals like read.
+const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)) });
+for (const line of toolModules.missing) log(line);
+if (toolModules.loaded.length > 0) {
+	registry.install(toolModules.extension);
+	readOnlyTools.push(...toolModules.readOnly);
+	approvals.readOnly = new Set(readOnlyTools);
+	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
 }
 const code = await runProgram({
 	storeDir,

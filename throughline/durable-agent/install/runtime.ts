@@ -11,7 +11,7 @@
 //
 //   node install/runtime.ts install  [--from <pi fork root>] [--runtime <dir>] [--throughline-commit <sha>] [--skip-tests]
 //                                    [--image-module <shipped subscription-images folder>] [--show-me <shipped show-me.md>]
-//                                    [--live-ledger <shipped live-ledger folder>]
+//                                    [--live-ledger <shipped live-ledger folder>] [--tool-modules <shipped tools folder>]
 //   node install/runtime.ts stage    [--from <pi fork root>] [--runtime <dir>] [--throughline-commit <sha>]
 //   node install/runtime.ts promote <id> --pin-sha256 <reviewed pin hash> [--runtime <dir>]
 //   node install/runtime.ts rollback [--runtime <dir>]
@@ -43,6 +43,7 @@ import { parseArgs } from "node:util";
 import { loadSkills, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { imageModuleTools } from "../src/image-tools.ts";
 import { liveLedgerModule } from "../src/live-ledger.ts";
+import { loadToolModules, TOOL_MODULE_FILE, toolModule } from "../src/tool-modules.ts";
 import { copyTree } from "./copy-tree.ts";
 
 export const PIN_SCHEMA = "throughline.pi-durable-agent-pin.v1";
@@ -79,6 +80,14 @@ const LIVE_LEDGER_COPY = `${CAPABILITIES}/live-ledger`;
 /** What Ship Warden ships of the logic module, and what an install pins: the compiled code, the JEV command files, the package file. */
 const LIVE_LEDGER_PARTS = ["dist", "commands", "package.json"];
 const LIVE_LEDGER_TEST = "test/live-ledger.test.ts";
+/**
+ * Where Ship Warden puts shipped tools. A folder there that holds pi-tools.mjs offers tools to Pi Durable agents
+ * (src/tool-modules.ts): each install pins that file and the files it names, so shipping a component with a
+ * pi-tools.mjs is all it takes to add its tools, and no list here has to be kept in step with what has shipped.
+ */
+export const SHIPPED_TOOLS_ROOT = join(HOME, "core-root/src/tools");
+const TOOL_MODULES_COPY = `${CAPABILITIES}/tool-modules`;
+const TOOL_MODULES_TEST = "test/tool-modules.test.ts";
 const IMAGE_FILES = ["shared.mjs", "effects.mjs", "check-image-schemas.mjs"];
 /** The image module's own schema check, shipped with it and bundled with its validator; run on the copied bytes. */
 const IMAGE_CHECKER = "check-image-schemas.mjs";
@@ -125,6 +134,8 @@ export interface Pin {
 	tests_passed?: boolean;
 	/** `pinned` with the module's hash, or why this install runs without Live Ledger. */
 	live_ledger?: { pinned: true; sha256: string } | { pinned: false; reason: string };
+	/** The shipped tool modules this install pins: each one's folder name, pinned files, their hash and its tools. */
+	tool_modules?: { name: string; files: string[]; sha256: string; tools: string[] }[];
 }
 
 /**
@@ -213,7 +224,47 @@ function imageCheckProblem(dir: string): string | undefined {
 	}
 }
 
-export type InstallOptions = { runTests?: boolean; imageModule?: string; showMe?: string; liveLedger?: string };
+export type InstallOptions = { runTests?: boolean; imageModule?: string; showMe?: string; liveLedger?: string; toolModules?: string };
+
+/** The folders of `root` that offer Pi tools, in name order. */
+function shippedToolModules(root: string): string[] {
+	if (!existsSync(root)) return [];
+	return readdirSync(root).filter((name) => existsSync(join(root, name, TOOL_MODULE_FILE))).sort();
+}
+
+/** The hash of a tool module's pinned files as they are in `dir`; a file that is gone changes it. */
+function toolModuleHash(dir: string, files: string[]): string {
+	return treeHash(dir, files.map((file) => join(dir, file))).sha256;
+}
+
+/**
+ * Pins every shipped tool module into the copy at `target` and returns what was pinned. The shipped pi-tools.mjs is
+ * loaded once to learn which of its component's files it needs; those are copied, and the copied bytes then go through
+ * the loader the agent runs at start. A component that offers tools and cannot give them is refused here, by name.
+ */
+async function pinToolModules(root: string, target: string): Promise<NonNullable<Pin["tool_modules"]>> {
+	const refuse = (name: string, problem: string): never => {
+		throw new Error(
+			`refused: the shipped tool module ${name} at ${join(root, name)}: ${problem}; the new copy is left unused at ${target}; current is unchanged.\n` +
+				`An install with it would start every new Pi thread without ${name}'s tools. Ship a working ${name} through Ship Warden, then install again.`,
+		);
+	};
+	const pins: NonNullable<Pin["tool_modules"]> = [];
+	for (const name of shippedToolModules(root)) {
+		const shipped = await toolModule(join(root, name), target);
+		if (typeof shipped === "string") return refuse(name, shipped);
+		const copy = join(target, TOOL_MODULES_COPY, name);
+		for (const file of shipped.files) {
+			mkdirSync(dirname(join(copy, file)), { recursive: true });
+			copyTree(join(root, name, file), join(copy, file));
+		}
+		pins.push({ name, files: shipped.files, sha256: toolModuleHash(copy, shipped.files), tools: shipped.tools.map((tool) => tool.name) });
+	}
+	if (pins.length === 0) return pins;
+	const loaded = await loadToolModules(target, { dir: join(target, TOOL_MODULES_COPY) });
+	for (const { module, reason } of loaded.unavailable) refuse(module, reason);
+	return pins;
+}
 
 /** The hash of a Live Ledger module folder's shipped parts, or undefined when the folder is absent. */
 function liveLedgerHash(dir: string): string | undefined {
@@ -234,6 +285,7 @@ async function stageCopy(
 	const imageModule = options.imageModule ?? SHIPPED_IMAGE_MODULE;
 	const showMe = options.showMe ?? SHIPPED_SHOW_ME;
 	const liveLedger = options.liveLedger ?? SHIPPED_LIVE_LEDGER;
+	const toolModules = options.toolModules ?? SHIPPED_TOOLS_ROOT;
 	const absent = IMAGE_FILES.filter((name) => !existsSync(join(imageModule, name)));
 	if (absent.length > 0) {
 		throw new Error(
@@ -309,11 +361,14 @@ async function stageCopy(
 		}
 		liveLedgerPin = { pinned: true, sha256: liveLedgerHash(join(target, LIVE_LEDGER_COPY))! };
 	}
+	const toolModulePins = await pinToolModules(toolModules, target);
 	if (options.runTests) {
 		// The copy's own tests run inside the copy before anything points at it; a fold or rebuild that breaks the
 		// agent program is refused here and live threads keep the version they have. Live Ledger's add-on test joins them
 		// when its module is pinned, so it runs against the pinned bytes.
-		const tests = liveLedgerPin.pinned && existsSync(join(target, "throughline/durable-agent", LIVE_LEDGER_TEST)) ? [...AGENT_TESTS, LIVE_LEDGER_TEST] : AGENT_TESTS;
+		// The tool-module loader's test joins them too, so the pinned Linear module is loaded from the pinned bytes.
+		const present = (test: string) => existsSync(join(target, "throughline/durable-agent", test));
+		const tests = [...AGENT_TESTS, ...(liveLedgerPin.pinned && present(LIVE_LEDGER_TEST) ? [LIVE_LEDGER_TEST] : []), ...(present(TOOL_MODULES_TEST) ? [TOOL_MODULES_TEST] : [])];
 		try {
 			execFileSync(process.execPath, ["--test", ...tests], { cwd: join(target, "throughline/durable-agent"), stdio: "pipe" });
 		} catch (error) {
@@ -338,6 +393,7 @@ async function stageCopy(
 		previous,
 		tests_passed: options.runTests === true,
 		live_ledger: liveLedgerPin,
+		tool_modules: toolModulePins,
 	};
 	writeFileSync(join(target, "Pin.json"), `${JSON.stringify(pin, null, 2)}\n`);
 	setWritable(target, false);
@@ -425,7 +481,7 @@ function shellValue(file: string, name: string): string | null {
 	return m ? m[1] : null;
 }
 
-export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showMe = SHIPPED_SHOW_ME, liveLedger = SHIPPED_LIVE_LEDGER): CheckResult {
+export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showMe = SHIPPED_SHOW_ME, liveLedger = SHIPPED_LIVE_LEDGER, toolModules = SHIPPED_TOOLS_ROOT): CheckResult {
 	const problems: string[] = [];
 	const notes: string[] = [];
 	const facts: Record<string, unknown> = {};
@@ -461,6 +517,19 @@ export function check(runtime: string, imageModule = SHIPPED_IMAGE_MODULE, showM
 		if (pinnedLedger === undefined && shippedLedger === undefined) notes.push(`installed without Live Ledger: no shipped module at ${liveLedger}; agents run as they do without it`);
 		else if (pinnedLedger === undefined) problems.push("Live Ledger has shipped and this install has none; the next agent install picks it up");
 		else if (shippedLedger !== undefined && shippedLedger !== pinnedLedger) problems.push("live ledger module pinned older than shipped; the next agent install picks it up");
+		// Tool modules: a newer ship of one, or a component that began to offer tools after this install, reaches threads
+		// only through the next install. The shipped side is hashed over the files the pin names; a changed list of files
+		// is a changed pi-tools.mjs, which is one of them.
+		const pinnedModules = pin.tool_modules ?? [];
+		facts.tool_modules = Object.fromEntries(pinnedModules.map((module) => [module.name, module.sha256]));
+		const shippedModules = shippedToolModules(toolModules);
+		for (const module of pinnedModules) {
+			if (!shippedModules.includes(module.name)) problems.push(`tool module ${module.name} is pinned and no longer shipped at ${join(toolModules, module.name)}; the next agent install drops its tools`);
+			else if (toolModuleHash(join(toolModules, module.name), module.files) !== module.sha256) problems.push(`tool module ${module.name} pinned older than shipped; the next agent install picks it up`);
+		}
+		for (const name of shippedModules) {
+			if (!pinnedModules.some((module) => module.name === name)) problems.push(`tool module ${name} has shipped and this install has none; the next agent install picks it up`);
+		}
 		try {
 			git(pin.pi_fork, "merge-base", "--is-ancestor", pin.pi_commit, "main");
 		} catch {
@@ -523,6 +592,7 @@ async function main(): Promise<void> {
 			"image-module": { type: "string", default: SHIPPED_IMAGE_MODULE },
 			"show-me": { type: "string", default: SHIPPED_SHOW_ME },
 			"live-ledger": { type: "string", default: SHIPPED_LIVE_LEDGER },
+			"tool-modules": { type: "string", default: SHIPPED_TOOLS_ROOT },
 			"pin-sha256": { type: "string" },
 		},
 	});
@@ -537,6 +607,7 @@ async function main(): Promise<void> {
 					imageModule: resolve(values["image-module"] as string),
 					showMe: resolve(values["show-me"] as string),
 					liveLedger: resolve(values["live-ledger"] as string),
+					toolModules: resolve(values["tool-modules"] as string),
 				});
 			console.log(JSON.stringify(pin, null, 2));
 			if (pin.live_ledger?.pinned === false) console.error(`installed without Live Ledger: ${pin.live_ledger.reason}`);

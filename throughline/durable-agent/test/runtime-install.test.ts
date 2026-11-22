@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { check, copiedFilesNotInCommit, DURABLE_CLIENT_MARKERS, install, missingClientMarkers, readPin, rollback } from "../install/runtime.ts";
 import * as runtimeInstaller from "../install/runtime.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
+import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
 
 const pinHash = (runtime: string, id: string) => createHash("sha256").update(readFileSync(join(runtime, "versions", id, "Pin.json"))).digest("hex");
 
@@ -375,4 +376,70 @@ test("the Live Ledger module: absent installs without it and says so; present is
 	const noCommand = shipped((dir) => rmSync(join(dir, "commands/own-answer"), { recursive: true }));
 	await assert.rejects(install(fork, runtime, null, { imageModule, showMe, liveLedger: noCommand }), /own-answer: no command file/);
 	assert.equal(readPin(runtime)?.id, withIt.id, "current is the last good install");
+});
+
+const stubTool = (name: string, readOnly = false): StubTool => ({ name, description: `The ${name} tool`, parameters: { type: "object", properties: {} }, readOnly });
+
+test("shipped tool modules: every folder with pi-tools.mjs is pinned with the files it names and loaded by the agent's own loader; a bad one refuses; a newer, new or withdrawn ship is reported", async () => {
+	const fork = fakeFork();
+	const runtime = mkdtempSync(join(tmpdir(), "pi-runtime-"));
+	const imageModule = fakeImageModule();
+	const showMe = fakeShowMe();
+	const tools = mkdtempSync(join(tmpdir(), "pi-shipped-tools-"));
+	const options = { imageModule, showMe, toolModules: tools };
+	// Nothing offers tools yet: the install goes in and pins none.
+	const bare = await install(fork, runtime, null, options);
+	assert.deepEqual(bare.tool_modules, []);
+	assert.ok(!check(runtime, imageModule, showMe, undefined, tools).problems.some((p) => p.includes("tool module")));
+
+	// Two components offer tools, one of them with files of its own; a third folder offers none.
+	writeModule(join(tools, "ask-jev"), [stubTool("ask_jev", true)]);
+	const tracker = join(tools, "tracker");
+	mkdirSync(join(tracker, "dist"), { recursive: true });
+	writeFileSync(join(tracker, "package.json"), '{"type":"commonjs"}');
+	writeFileSync(join(tracker, "dist/logic.js"), "exports.answer = () => 'one';\n");
+	writeFileSync(join(tracker, "dist/not-named.js"), "exports.unused = true;\n");
+	writeFileSync(join(tracker, "pi-tools.mjs"), `${moduleSource([stubTool("tracker_get", true), stubTool("tracker_comment")])}export const piFiles = ["dist/logic.js", "package.json"];\n`);
+	mkdirSync(join(tools, "no-tools"));
+	writeFileSync(join(tools, "no-tools/cli.js"), "console.log(1);\n");
+	assert.ok(check(runtime, imageModule, showMe, undefined, tools).problems.some((p) => p.includes("tool module ask-jev has shipped and this install has none")), "a component that began to offer tools after the install is reported");
+
+	const pin = await install(fork, runtime, null, options);
+	assert.deepEqual(pin.tool_modules?.map((module) => [module.name, module.files, module.tools]), [
+		["ask-jev", ["pi-tools.mjs"], ["ask_jev"]],
+		["tracker", ["pi-tools.mjs", "dist/logic.js", "package.json"], ["tracker_get", "tracker_comment"]],
+	]);
+	const pinned = join(runtime, "versions", pin.id, "throughline/durable-agent/capabilities/tool-modules");
+	assert.equal(statSync(join(pinned, "tracker/dist/logic.js")).mode & 0o222, 0, "the pinned module is read-only");
+	assert.equal(existsSync(join(pinned, "tracker/dist/not-named.js")), false, "only the files the module names are pinned");
+	assert.equal(existsSync(join(pinned, "no-tools")), false);
+	assert.equal(readPin(runtime)?.id, pin.id);
+	assert.ok(!check(runtime, imageModule, showMe, undefined, tools).problems.some((p) => p.includes("tool module")));
+
+	// The pinned module is part of the program's hash: an edit to it is an edit to the install.
+	const pinnedLogic = join(pinned, "tracker/dist/logic.js");
+	chmodSync(pinnedLogic, 0o644);
+	writeFileSync(pinnedLogic, "exports.answer = () => 'tampered';\n");
+	assert.ok(check(runtime, imageModule, showMe, undefined, tools).problems.some((p) => p.includes("changed after install")));
+	writeFileSync(pinnedLogic, "exports.answer = () => 'one';\n");
+
+	// A newer ship of a named file, and a component withdrawn, are each reported by name.
+	writeFileSync(join(tracker, "dist/logic.js"), "exports.answer = () => 'two';\n");
+	rmSync(join(tools, "ask-jev"), { recursive: true });
+	const later = check(runtime, imageModule, showMe, undefined, tools).problems;
+	assert.ok(later.some((p) => p.includes("tool module tracker pinned older than shipped")), later.join("; "));
+	assert.ok(later.some((p) => p.includes("tool module ask-jev is pinned and no longer shipped")), later.join("; "));
+
+	// A component that offers tools and cannot give them refuses the install, by name; current stays.
+	const broken = mkdtempSync(join(tmpdir(), "pi-shipped-tools-broken-"));
+	mkdirSync(join(broken, "half"));
+	writeFileSync(join(broken, "half/pi-tools.mjs"), "export const piTools = [];\n");
+	await assert.rejects(install(fork, runtime, null, { ...options, toolModules: broken }), /refused: the shipped tool module half at .*runPiTool is not a function\); the new copy is left unused at .*; current is unchanged/);
+	assert.equal(readPin(runtime)?.id, pin.id);
+	// Two components declaring one name: the agent would start without the second, so the install is refused.
+	const clashing = mkdtempSync(join(tmpdir(), "pi-shipped-tools-clash-"));
+	writeModule(join(clashing, "a"), [stubTool("same_name")]);
+	writeModule(join(clashing, "b"), [stubTool("same_name")]);
+	await assert.rejects(install(fork, runtime, null, { ...options, toolModules: clashing }), /refused: the shipped tool module b at .*its tool same_name is already offered by a; the new copy/);
+	assert.equal(readPin(runtime)?.id, pin.id);
 });
