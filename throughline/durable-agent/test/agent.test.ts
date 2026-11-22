@@ -695,6 +695,39 @@ test("past pi's compaction threshold the agent compacts, keeps answering, and se
 	await stop(second);
 });
 
+// A rewind forks the conversation and deletes nothing. What the agent said after the rewind point stays in the store, in
+// the branch the rewind left; search_history in the fork reaches it and marks it rewound (Ryan, Nov 22, 2026: "Turns
+// shouldn't be removed from the store just because we rewind you").
+test("after a rewind, search_history in the fork reaches what was said in the branch the rewind left, marked rewound", { timeout: 90_000 }, async () => {
+	const MARKER = "REWOUND-REPLY-7c2a";
+	const text = (content: unknown) => (typeof content === "string" ? content : JSON.stringify(content));
+	const model = await modelEndpoint((body) => {
+		const last = body.messages.at(-1);
+		if (last?.role === "tool") return { text: "found it" };
+		if (body.tools?.length && text(last?.content).includes("SEARCH-NOW")) return { tool: "search_history", args: { query: MARKER } };
+		if (text(last?.content).includes("second question")) return { text: `The answer you will lose is ${MARKER}.` };
+		return { text: "ok" };
+	});
+	const setup = layout(model.port, { images: "none" });
+	const program = setup.start();
+	await program.hello;
+	assert.equal(await turn(program, "first question", "r1"), "done", program.stderr());
+	assert.equal(await turn(program, "second question", "r2"), "done", program.stderr());
+	// Rewind to before "second question": its answer, with the marker, is now only in the branch the rewind left.
+	const cut = (await storedEntries(program)).find((entry) => entry.kind === "pi.user" && text(entry.model).includes("second question"));
+	const fork = (await program.call("fork", { conversationId: await program.root(), before: String(cut?.id) })) as { conversationId: number };
+	assert.equal(await turn(program, "SEARCH-NOW for what you said.", "r3", fork.conversationId), "done", program.stderr());
+	const asked = model.bodies.find((body) => body.tools?.length && text(body.messages.at(-1)?.content).includes("SEARCH-NOW"));
+	assert.ok(asked !== undefined, "the fork's turn reached the model");
+	assert.ok(!asked.messages.some((message) => message.role !== "system" && text(message.content).includes(MARKER)), "the fork's context does not hold the rewound answer");
+	const result = model.bodies.map((body) => body.messages.at(-1)).find((message) => message?.role === "tool");
+	assert.ok(result !== undefined, "search_history answered");
+	const page = JSON.parse(text(result.content)) as { results: { kind: string; context: string; text: string }[] };
+	const hit = page.results.find((entry) => entry.kind === "assistant" && entry.text.includes(MARKER));
+	assert.equal(hit?.context, "rewound", text(result.content));
+	await stop(program);
+});
+
 // The case above runs on an OpenAI-completions endpoint. ThroughLine's main agent is Claude, on Anthropic Messages, where
 // the standard prompt is a section rendered first: the compaction summary is written over the same API, and the turn
 // after it still carries the standard prompt first and the summary in place of the earlier note, and search_history

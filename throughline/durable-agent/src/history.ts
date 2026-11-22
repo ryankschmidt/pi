@@ -58,7 +58,8 @@ export interface HistoryQuery {
 	offset?: number;
 }
 
-export type HistoryContext = "active" | "compacted" | "before reset";
+/** "rewound": the entry is in a branch a rewind left behind; it is stored, and the model's current branch does not hold it. */
+export type HistoryContext = "active" | "compacted" | "before reset" | "rewound";
 
 export interface HistoryHit {
 	entry: number;
@@ -152,18 +153,21 @@ export function lastReset(entries: readonly WireEntry[]): number | undefined {
 }
 
 /**
- * `entries` is every visible entry in any order. `activeFrom` is the first entry of the active context (the latest
- * head marker's head); `lastReset` is the newest `pi.reset` entry.
+ * `entries` is every visible entry in any order, plus, when the caller has them, the entries of branches a rewind left
+ * behind. `activeFrom` is the first entry of the active context (the latest head marker's head); `lastReset` is the
+ * newest `pi.reset` entry; `rewound` is the ids of the entries that are only in a branch a rewind left.
  */
 export function searchHistory(
 	entries: readonly WireEntry[],
 	q: HistoryQuery,
-	marks: { activeFrom?: number; lastReset?: number },
+	marks: { activeFrom?: number; lastReset?: number; rewound?: ReadonlySet<number> },
 ): HistoryPage {
 	const limit = Math.min(Math.max(Math.trunc(q.limit ?? 10), 1), 50);
 	const offset = Math.max(Math.trunc(q.offset ?? 0), 0);
 	const context = (id: number): HistoryContext =>
-		marks.activeFrom === undefined || id >= marks.activeFrom
+		marks.rewound?.has(id)
+			? "rewound"
+			: marks.activeFrom === undefined || id >= marks.activeFrom
 			? "active"
 			: marks.lastReset !== undefined && id < marks.lastReset
 				? "before reset"
