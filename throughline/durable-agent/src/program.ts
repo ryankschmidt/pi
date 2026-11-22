@@ -13,7 +13,6 @@ import {
 	type AgentChange,
 	type Conversation,
 	type ConversationId,
-	type ConversationInit,
 	type ConversationWatch,
 	defineDoc,
 	type EntryId,
@@ -49,7 +48,7 @@ import {
 	viewUpdate,
 	type WireView,
 } from "./protocol.ts";
-import { rewindAt } from "./rewind.ts";
+import { rewind } from "./rewind.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
 
 export const DURABLE_VERSION: string = (() => {
@@ -167,11 +166,6 @@ export type ProgramOptions = {
 	carryFrom?: string;
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
 	reap?: boolean;
-	/**
-	 * What a rewind adds to the commit that creates its fork (live-ledger.ts): `from` is the conversation the client
-	 * named, `forkedAt` the newest entry the fork's context still holds (0 for none).
-	 */
-	rewindInit?: (harness: Harness, from: Conversation, forkedAt: number, context: Context) => Promise<ConversationInit | undefined>;
 	/**
 	 * Writes Live Ledger's file beside the store for the conversation the thread shows when it is missing or behind
 	 * (live-ledger.ts): called once the store is open, before anything resumes, and after each rewind.
@@ -406,11 +400,9 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				case "fork": {
 					// Wire input: the turn ref ThroughLine recorded for the first turn to cut, verbatim.
 					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to cut in params.before");
-					// One transition: the fork, and with Live Ledger its ledger and rewind account, are created in one commit.
-					// A rewind never fails because of Live Ledger: if its part throws, the fork is made without it and one line is logged.
-					const { rewound } = await rewindAt(opened, conversation, params.before, context, options.rewindInit, (error) =>
-						log(`live ledger: the rewind was made without the ledger's account: ${error instanceof Error ? error.message : String(error)}`),
-					);
+					// The fork is the whole rewind: Live Ledger adds nothing to it. Its ledger comes with the fork, as it was stored at
+					// the entry the fork is made at (live-ledger.ts, the ledger document's `fork: "asOf"`).
+					const rewound = await rewind(opened, conversation, params.before, context);
 					// The client moves its thread to the fork with this answer; reads follow it at once.
 					const fork = await named({ conversationId: rewound.conversationId });
 					follow(fork);

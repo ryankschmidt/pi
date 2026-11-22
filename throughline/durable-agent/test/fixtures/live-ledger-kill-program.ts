@@ -39,7 +39,7 @@ function killAt(when: "before" | "after", match: (write: StorageWrite) => boolea
 			},
 		});
 }
-const createsLedger = (write: StorageWrite) => write.type === "document.create" && write.record.kind === "liveledger.ledger";
+const createsLedger = (write: StorageWrite) => write.type === "document.create" && write.record.kind === "liveledger.ledger.rewindable";
 const placesCut = (write: StorageWrite) => write.type === "entry" && write.value.kind === "pi.compaction";
 const createsFork = (write: StorageWrite) => write.type === "conversation" && write.value.parent !== undefined;
 
@@ -72,7 +72,8 @@ if (scenario === "fold") {
 } else if (scenario === "rewind") {
 	await w.say("alpha: list the files.", w.root, OPERATOR);
 	await w.say("beta: name the largest.", w.root, OPERATOR);
-	await w.rewind(w.root, userEntry(await w.entries(), "beta: name the largest."));
+	await w.say("gamma: name the smallest.", w.root, OPERATOR);
+	await w.rewind(w.root, userEntry(await w.entries(), "gamma: name the smallest."));
 }
 // Reached only when the kill point was never hit: the test then fails on the exit code.
 console.log("the scenario ended without the kill");

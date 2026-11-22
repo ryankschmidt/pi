@@ -24,7 +24,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { Binding } from "../../src/binding.ts";
 import { type LiveLedger, loadLiveLedger } from "../../src/live-ledger.ts";
 import { admit } from "../../src/program.ts";
-import { rewindAt } from "../../src/rewind.ts";
+import { rewind as rewindTo } from "../../src/rewind.ts";
 import { harnessSettings } from "../../src/setup.ts";
 import { builtLiveLedgerModule } from "./live-ledger-module.ts";
 
@@ -245,12 +245,12 @@ export async function world(options: WorldOptions = {}) {
 		await base.harness.waitForTask(await conversation.compact(instructions, context), context);
 		await conversation.waitForIdle(context);
 	};
-	/** A rewind as the program makes one: the fork with Live Ledger's part of its creating commit, then the file. */
+	/** A rewind as the program makes one: the fork, then the file. */
 	const rewind = async (from: Conversation, before: number) => {
-		const { rewound, forkedAt } = await rewindAt(base.harness, from, String(before), context, ledger.rewindInit);
+		const rewound = await rewindTo(base.harness, from, String(before), context);
 		const next = (await base.harness.conversation(rewound.conversationId as ConversationId, context))!;
 		await ledger.syncFile?.(base.harness, context);
-		return { next, forkedAt, rewound };
+		return { next, rewound };
 	};
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 	/** A run written straight into the store (a user message and its answer), with no model call: history, or a run whose end is then signalled by `runEnded`. */

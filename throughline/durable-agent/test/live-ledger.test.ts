@@ -12,13 +12,13 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
+import { type Conversation, type ConversationId, defineDoc, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
 import { admit, textSha256 } from "../src/program.ts";
 import { compactionSettings, cutLine, harnessSettings } from "../src/setup.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
-import { rewindAt } from "../src/rewind.ts";
+import { rewind } from "../src/rewind.ts";
 import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
 
 after(cleanup);
@@ -273,7 +273,7 @@ test("(h) with the module folder absent the add-on has no hook and no tool, one 
 	// Its two task names stay defined, as tasks that end at once (a store may still hold one from an earlier start).
 	assert.deepEqual(w.ledger.extension.tasks?.map((task) => task.definition.name), ["liveledger.fold-start", "liveledger.fold"]);
 	assert.equal(w.ledger.cut, undefined);
-	assert.deepEqual([w.ledger.rewindInit, w.ledger.syncFile], [undefined, undefined]);
+	assert.equal(w.ledger.syncFile, undefined);
 	assert.deepEqual(w.ledger.readOnlyTools, []);
 	const settings = SettingsManager.inMemory({});
 	assert.deepEqual(harnessSettings(settings, w.ledger.cut).compaction, compactionSettings(settings));
@@ -288,7 +288,6 @@ test("the settings file: enabled false is the whole off switch; a wrong value ta
 	assert.equal(off.ledger.missing, "live ledger is switched off in its settings file");
 	assert.equal(off.ledger.cut, undefined);
 	assert.equal(off.ledger.extension.hooks, undefined);
-	assert.equal(off.ledger.rewindInit, undefined);
 	const odd = await world({ settings: { cutTokens: 12, cutFraction: 2, autoCut: "yes", keepRecentTokens: 4000 } });
 	assert.deepEqual(odd.ledger.cut, { autoCut: true, cutTokens: 500000, cutFraction: 0.75, keepRecentTokens: 4000 });
 	assert.deepEqual(odd.logs.map((line) => line.replace(/ in .*$/, "")).sort(), [
@@ -336,86 +335,6 @@ test("a fold in a conversation a task owns (a sub-agent) keeps its own document 
 	assert.deepEqual(fileOf(w).open.map((item) => item.words), ["Ask a sub-agent to check the child store."]);
 });
 
-// ─── Build step 6: the rewind ───────────────────────────────────────────────
-
-test("step 6: after two runs, a rewind to before the second run carries the ledger and lists the second run's ask", async () => {
-	const w = await world();
-	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
-	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
-	const before = await w.doc();
-	const rootEntries = await w.entries();
-	const second = userEntry(rootEntries, "Then tell me which is the largest.");
-	const { next, forkedAt, rewound } = await w.rewind(w.root, second);
-	assert.equal(forkedAt, Number(rootEntries.findLast((entry) => Number(entry.id) < second)!.id), "the entry just before the cut message");
-	const fork = await w.entries(next);
-	const newest = fork.at(-1)!;
-	assert.equal(newest.kind, "liveledger.packet");
-	assert.deepEqual(newest.data, { reason: "rewind", forkedAt });
-	const lines = textOf(newest).split("\n");
-	assert.deepEqual(lines.slice(0, 4), [
-		`${MARK} entry ${before.processedThrough} · rewound`,
-		`You were rewound to entry ${forkedAt}.`,
-		"Entries after it are no longer in your context; what was asked, promised and done in them still stands.",
-		"AFTER THE POINT YOU WERE REWOUND TO",
-	]);
-	const a = lines.findIndex((line) => /^[A-M] · /.test(line));
-	assert.ok(lines.slice(4, a).includes(`[entry ${second}] Ryan: Then tell me which is the largest.`), lines.slice(0, a).join("\n"));
-	assert.ok(!lines.slice(4, a).some((line) => line.includes("First, list the files")), "the first run is before the rewind point");
-	// The fork answer's head is the account entry: it was appended in the commit that created the fork.
-	assert.equal(rewound.head, Number(newest.id));
-	// The thread's file describes the fork at once, before any run in it.
-	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), before.runs]);
-	const carried = await w.doc(next);
-	assert.deepEqual([carried.items, carried.runs, carried.processedThrough], [before.items, before.runs, before.processedThrough]);
-	// A third run in the new conversation is folded, and the agent is asked what jumps out first.
-	const asked = w.requests.length;
-	await w.say("Now the smallest.", next, OPERATOR);
-	assert.ok(lastText(w.requests[asked]!).startsWith("[live ledger] Your context was cut."));
-	const after = await w.doc(next);
-	assert.equal(after.runs, 3);
-	assert.deepEqual(after.items.filter((item) => item.kind === "ask").map((item) => item.words), ["First, list the files in the store folder.", "Then tell me which is the largest.", "Now the smallest."]);
-	const boundary = after.boundaries.at(-1)!;
-	assert.deepEqual([boundary.entry, boundary.reason, boundary.byLiveLedger], [Number(newest.id), "rewind", true]);
-	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), 3], "the thread's file follows the conversation that runs");
-});
-
-test("step 6: a rewind from a fork to an entry the root owns carries the fork's ledger, not the root's", async () => {
-	const w = await world();
-	await w.say("alpha: list the files.", w.root, OPERATOR);
-	await w.say("beta: name the largest.", w.root, OPERATOR);
-	await w.say("gamma: name the smallest.", w.root, OPERATOR);
-	const rootEntries = await w.entries();
-	const { next: f1 } = await w.rewind(w.root, userEntry(rootEntries, "gamma: name the smallest."));
-	await w.say("delta: count the lines.", f1, OPERATOR);
-	const inFork = await w.doc(f1);
-	assert.equal(inFork.runs, 4);
-	// From the fork to before beta: the entry before it is the root's, so Pi Durable forks the root, whose own document
-	// stopped at gamma and never heard delta.
-	const { next: f2, rewound, forkedAt } = await w.rewind(f1, userEntry(rootEntries, "beta: name the largest."));
-	assert.equal(rewound.parent.conversationId, Number(w.root.id));
-	const carried = await w.doc(f2);
-	assert.deepEqual([carried.runs, carried.processedThrough], [inFork.runs, inFork.processedThrough]);
-	assert.deepEqual(carried.items.filter((item) => item.kind === "ask").map((item) => item.words), ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest.", "delta: count the lines."]);
-	const packet = (await w.entries(f2)).at(-1)!;
-	assert.equal(packet.kind, "liveledger.packet");
-	const lines = textOf(packet).split("\n");
-	const a = lines.findIndex((line) => /^[A-M] · /.test(line));
-	const listed = lines.slice(4, a).filter((line) => line.includes("] Ryan: "));
-	assert.deepEqual(listed.map((line) => line.replace(/^\[entry \d+\] Ryan: /, "")), ["beta: name the largest.", "gamma: name the smallest.", "delta: count the lines."]);
-	assert.equal(lines[1], `You were rewound to entry ${forkedAt}.`);
-});
-
-test("step 6: a rewind to before the first message starts the new conversation with the whole ledger and forkedAt 0", async () => {
-	const w = await world();
-	await w.say("alpha: list the files.", w.root, OPERATOR);
-	const { next, forkedAt } = await w.rewind(w.root, userEntry(await w.entries(), "alpha: list the files."));
-	assert.equal(forkedAt, 0);
-	const packet = (await w.entries(next)).at(-1)!;
-	assert.equal(packet.kind, "liveledger.packet");
-	assert.ok(textOf(packet).includes("You were rewound to entry 0."));
-	assert.equal((await w.doc(next)).runs, 1);
-});
-
 // Not part of the ordinary run: one fold through the real JEV broker, the way an installed agent sends (the module's
 // own fetch, no injected function). LIVE_JEV=1 runs it; LIVE_LEDGER_OUT names a file for the resulting document.
 test("live: one run folded by the add-on through the real broker (LIVE_JEV=1)", { skip: process.env.LIVE_JEV !== "1" }, async () => {
@@ -431,7 +350,7 @@ test("live: one run folded by the add-on through the real broker (LIVE_JEV=1)", 
 	assert.equal(w.jev.seen.length, 0, "nothing went to the fake");
 });
 
-// ─── Round 6, the lead's ruling 2: a rewind never drops a message from what the agent sees ────────────────────────
+// ─── A run that is aborted before it answers (used by the rewind cases of round 10, at the end of this file) ───────
 
 /** A message whose run is aborted before it answers: no run end, so no fold ever reads it. */
 async function sayAndAbort(w: World, text: string, conversation: Conversation = w.root) {
@@ -456,83 +375,6 @@ async function sayAndAbort(w: World, text: string, conversation: Conversation = 
 	const settled = await (await w.harness.submission(id, context))!.wait(context);
 	assert.notEqual(settled.status, "done", "the run was aborted");
 }
-const packetOf = async (w: World, conversation: Conversation) => {
-	const newest = (await w.entries(conversation)).at(-1)!;
-	return { kind: newest.kind, lines: textOf(newest).split("\n") };
-};
-
-test("ruling 2: a message whose run was aborted before any fold, rewound away, is in the rewind account whole", async () => {
-	const w = await world();
-	const text = "Before anything else: never touch the lock file.\nThen list the store folder.";
-	await sayAndAbort(w, text);
-	assert.equal(await w.doc(), undefined, "no fold has run in this conversation");
-	const { next, forkedAt } = await w.rewind(w.root, userEntry(await w.entries(), text));
-	assert.equal(forkedAt, 0);
-	const packet = await packetOf(w, next);
-	assert.equal(packet.kind, "liveledger.packet");
-	const at = packet.lines.findIndex((line) => line.startsWith("I · NOT YET READ BY JEV — entries "));
-	assert.ok(at > 0, packet.lines.join("\n"));
-	assert.deepEqual(packet.lines.slice(at + 1, at + 3), [`[entry ${userEntry(await w.entries(), text)}] Ryan: Before anything else: never touch the lock file.`, "Then list the store folder."]);
-});
-
-test("ruling 2: after a folded run, a message whose run was aborted, rewound away, is in the rewind account whole", async () => {
-	const w = await world();
-	await w.say("alpha: list the files.", w.root, OPERATOR);
-	const folded = await w.doc();
-	const text = "beta: stop using the cache from now on.";
-	await sayAndAbort(w, text);
-	assert.equal((await w.doc()).processedThrough, folded.processedThrough, "the aborted run was never folded");
-	const before = userEntry(await w.entries(), text);
-	const { next, forkedAt } = await w.rewind(w.root, before);
-	assert.ok(forkedAt >= folded.processedThrough, "nothing folded lies above the rewind point");
-	const packet = await packetOf(w, next);
-	assert.equal(packet.kind, "liveledger.packet", "an account is written although processedThrough is not above the rewind point");
-	assert.equal(packet.lines[1], `You were rewound to entry ${forkedAt}.`);
-	assert.ok(packet.lines.includes(`[entry ${before}] Ryan: ${text}`), packet.lines.join("\n"));
-	assert.equal((await w.doc(next)).runs, 1, "the ledger is carried");
-});
-
-test("ruling 2: a pending run (JEV did not answer), rewound away, is in the rewind account whole and leaves the new document", async () => {
-	const w = await world();
-	await w.say("alpha: list the files.", w.root, OPERATOR);
-	w.jev.refusing = true;
-	const text = "gamma: write the summary to notes.md.";
-	await w.say(text, w.root, OPERATOR);
-	w.jev.refusing = false;
-	const pending = (await w.doc()).pending;
-	assert.equal(pending.length, 1);
-	assert.match(pending[0]!.reason, /^JEV did not answer: broker refused \(down\): the test broker refuses/);
-	const before = userEntry(await w.entries(), text);
-	const { next } = await w.rewind(w.root, before);
-	const packet = await packetOf(w, next);
-	assert.equal(packet.kind, "liveledger.packet");
-	assert.ok(packet.lines.includes(`[entry ${before}] Ryan: ${text}`), packet.lines.join("\n"));
-	assert.deepEqual((await w.doc(next)).pending, [], "a pending run that cannot be retried in the new conversation leaves its document");
-});
-
-test("ruling 3: a rewind account that cannot be rendered still carries the rewound messages, in a plain account from the entries alone", async () => {
-	const w = await world();
-	await w.say("alpha: list the files.", w.root, OPERATOR);
-	const text = "beta: stop using the cache from now on.";
-	await sayAndAbort(w, text);
-	// A document the module cannot render an account from.
-	await w.root.commit(async (tx) => {
-		((await tx.doc(w.ledger.doc!, w.root.id)) as Record<string, unknown>).items = 5;
-	}, context);
-	const before = userEntry(await w.entries(), text);
-	const { next, forkedAt } = await w.rewind(w.root, before);
-	const packet = await packetOf(w, next);
-	assert.equal(packet.kind, "liveledger.packet");
-	assert.deepEqual(packet.lines.slice(0, 3), [
-		`${MARK} entry ${(await w.doc()).processedThrough} · rewound`,
-		`You were rewound to entry ${forkedAt}.`,
-		"Entries after it are no longer in your context; what was asked, promised and done in them still stands.",
-	]);
-	assert.match(packet.lines[3]!, /^The ledger's account could not be written \(.+\); ledger_view shows what the ledger holds\. These messages were sent after that point and JEV has not read them:$/);
-	assert.deepEqual(packet.lines.slice(4), [`[entry ${before}] ${text}`]);
-	assert.ok(w.logs.some((line) => line.startsWith("live ledger: the rewind account was not rendered, the messages are carried plainly: ")));
-});
-
 // ─── Round 6, ruling 1: the fold never holds the thread ───────────────────────────────────────────────────────────
 
 test("ruling 1: with a broker that never answers, the next message is placed at once and answered while the fold still waits", async () => {
@@ -729,7 +571,8 @@ test("ruling 4: an old branch's late fold never overwrites the file of the conve
 	const { next } = await w.rewind(w.root, userEntry(await w.entries(), "beta: name the largest."));
 	assert.ok(Number(next.id) > Number((await w.entries()).at(-1)!.id), "a conversation's id is newer than every entry stored before it");
 	const afterRewind = readFileSync(w.file, "utf8");
-	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), 1]);
+	// The fork was made at the entry before beta, stored before any fold: it has no ledger yet, and the file says so.
+	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), 0]);
 	// The old branch's fold ends late: its document moves on, the file does not.
 	release();
 	w.jev.before = undefined;
@@ -882,39 +725,6 @@ test("ruling 5: a kill in the middle of a cut (the account stored, the cut not p
 	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Your context was cut."));
 });
 
-test("ruling 3: a kill before the commit that creates a rewind's fork leaves no fork; the rewind then works", { timeout: 60_000 }, async () => {
-	const root = await killed("rewind", "before-fork");
-	const w = await world({ root });
-	const conversations = async () => (await w.harness.commit((tx) => tx.scanConversations({}, 100), context)).items.map((conversation) => Number(conversation.id));
-	assert.deepEqual(await conversations(), [Number(w.root.id)], "nothing was created");
-	const rootLedger = await w.doc();
-	assert.equal(rootLedger.runs, 2);
-	const { next } = await w.rewind(w.root, userEntry(await w.entries(), "beta: name the largest."));
-	assert.equal((await w.entries(next)).at(-1)!.kind, "liveledger.packet");
-	assert.equal(ledgerFacts(await w.doc(next)), ledgerFacts(rootLedger));
-});
-
-test("ruling 3: a kill after the commit that creates a rewind's fork leaves a whole fork (its ledger and its account) that nothing follows", { timeout: 60_000 }, async () => {
-	const root = await killed("rewind", "after-fork");
-	const w = await world({ root });
-	const conversations = (await w.harness.commit((tx) => tx.scanConversations({}, 100), context)).items;
-	assert.equal(conversations.length, 2, "the root and the fork");
-	const fork = (await w.harness.conversation(conversations[1]!.id as ConversationId, context))!;
-	// The fork is whole: the calling conversation's ledger and the rewind account, in the commit that made it.
-	assert.equal(ledgerFacts(await w.doc(fork)), ledgerFacts(await w.doc()));
-	const packet = (await w.entries(fork)).at(-1)!;
-	assert.equal(packet.kind, "liveledger.packet");
-	assert.ok(textOf(packet).split("\n").some((line) => line.endsWith("] Ryan: beta: name the largest.")));
-	// No answer left the process, so the client never moved its thread: it goes on in the root, which runs and folds as before.
-	await w.say("gamma: name the smallest.", w.root, OPERATOR);
-	assert.equal((await w.doc()).runs, 3);
-	assert.equal(fileOf(w).conversationId, Number(w.root.id), "the file is the root's: it holds the newest message");
-	// The client's rewind, sent again, makes a second whole fork; the first stays as it is.
-	const again = await w.rewind(w.root, userEntry(await w.entries(), "gamma: name the smallest."));
-	assert.notEqual(Number(again.next.id), Number(fork.id));
-	assert.equal((await w.entries(again.next)).at(-1)!.kind, "liveledger.packet");
-});
-
 // ─── Round 7 (the second outside check): pacing, what a pass reads, a rewind that never fails, a slow broker ────────
 
 test("round 7, change 1: a thread with a history is caught up one pass of rule 16's size per run end, and the run that just ended is read first", async () => {
@@ -1003,103 +813,6 @@ test("round 7, change 1: a pass reads only the entries of the runs it records or
 	const back = await w.doc();
 	assert.deepEqual([back.runs, back.pending], [7, []]);
 	assert.equal(back.items.filter((item) => item.kind === "ask").length, 7);
-});
-
-test("round 7, change 2: a rewind reads no entry for its account when every run above the rewind point is folded, and otherwise only the entries no fold has read", async () => {
-	const messages = ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."];
-	// The same rewind without Live Ledger: what rewind.ts itself reads (the cut message, the entry before it, the fork's head).
-	const plainScans = countingScans();
-	const plain = await world({ dir: join(tmpdir(), "no-such-live-ledger-module"), storage: plainScans.storage });
-	for (const text of messages) await plain.say(text);
-	const plainBefore = userEntry(await plain.entries(), messages[2]!);
-	plainScans.reset();
-	await plain.rewind(plain.root, plainBefore);
-	const baseline = plainScans.entriesRead();
-	assert.ok(baseline > 0 && baseline < 6, `rewind.ts read ${baseline} entries`);
-	// With it, every run folded: the account lists the rewound run from the ledger, and no entry is read for it.
-	const scans = countingScans();
-	const w = await world({ storage: scans.storage });
-	for (const text of messages) await w.say(text, w.root, OPERATOR);
-	const before = userEntry(await w.entries(), messages[2]!);
-	scans.reset();
-	const withIt = await w.rewind(w.root, before);
-	// The rewind itself reads what it reads without Live Ledger. After its commit the page file's rule reads one entry:
-	// the fork's own newest entry, which is the account just written.
-	assert.equal(scans.entriesRead(), baseline + 1);
-	assert.ok(textOf((await w.entries(withIt.next)).at(-1)).includes(`[entry ${before}] Ryan: gamma: name the smallest.`));
-	// A message no fold has read is read for the account, and only it: one aborted run of two entries (its message and
-	// the entry that records who sent it).
-	await sayAndAbort(w, "delta: a message no fold has read.");
-	const unreadBefore = userEntry(await w.entries(), "delta: a message no fold has read.");
-	const unreadCount = (await w.entries()).filter((entry) => Number(entry.id) >= unreadBefore).length;
-	assert.equal(unreadCount, 2);
-	scans.reset();
-	const again = await w.rewind(w.root, unreadBefore);
-	assert.equal(scans.entriesRead(), baseline + 1 + unreadCount, "and the two entries no fold has read");
-	assert.ok(textOf((await w.entries(again.next)).at(-1)).includes(`[entry ${unreadBefore}] Ryan: delta: a message no fold has read.`));
-});
-
-test("round 7, change 2: when Live Ledger cannot read the store, the rewind still happens, answered as without the add-on, with one logged line", async () => {
-	const w = await world();
-	for (const text of ["alpha: list the files.", "beta: name the largest."]) await w.say(text, w.root, OPERATOR);
-	await sayAndAbort(w, "gamma: a message no fold has read.");
-	const before = userEntry(await w.entries(), "beta: name the largest.");
-	// The answer of this rewind without the add-on, in this same store.
-	const without = (await rewindAt(w.harness, w.root, String(before), context)).rewound;
-	const sameAnswer = (rewound: typeof without) => {
-		assert.deepEqual({ parent: rewound.parent, head: rewound.head }, { parent: without.parent, head: without.head });
-		assert.ok(rewound.conversationId > without.conversationId, "a new conversation of its own");
-	};
-	// A conversation whose reads fail for Live Ledger; rewind.ts's own reads of it do not.
-	const failing = (conversation: Conversation, ...reads: string[]): Conversation =>
-		new Proxy(conversation, {
-			get(target, property) {
-				if (reads.includes(String(property))) return () => Promise.reject(new Error("the store cannot be read"));
-				const value = Reflect.get(target, property) as unknown;
-				return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
-			},
-		});
-	const withLiveLedger = async (extend: Parameters<typeof rewindAt>[4]) => {
-		const logged = w.logs.length;
-		const failures: string[] = [];
-		const { rewound } = await rewindAt(w.harness, w.root, String(before), context, extend, (error) => failures.push(String(error)));
-		const fork = (await w.harness.conversation(rewound.conversationId as ConversationId, context))!;
-		return { rewound, fork, lines: [...w.logs.slice(logged), ...failures], account: (await w.entries(fork)).find((entry) => entry.kind === "liveledger.packet") };
-	};
-
-	// 1. The entries cannot be read: no account can be made; the fork still carries the calling conversation's ledger.
-	const unread = await withLiveLedger((harness, from, at, callContext) => w.ledger.rewindInit!(harness, failing(from, "entries", "agent"), at, callContext));
-	sameAnswer(unread.rewound);
-	assert.equal(unread.account, undefined);
-	assert.deepEqual(unread.lines, ["live ledger: the rewind goes on without an account: the store cannot be read"]);
-	assert.equal((await w.doc(unread.fork)).runs, 2);
-	assert.equal((await w.say("delta: carry on.", unread.fork, OPERATOR)).status, "done");
-
-	// 2. The ledger cannot be read: Live Ledger adds nothing, and the rewind is the one made without it.
-	const noLedger = await withLiveLedger((harness, from, at, callContext) =>
-		w.ledger.rewindInit!(new Proxy(harness, { get: (target, property) => (property === "snapshot" ? () => Promise.reject(new Error("the ledger cannot be read")) : Reflect.get(target, property)) }), from, at, callContext),
-	);
-	sameAnswer(noLedger.rewound);
-	assert.equal(noLedger.account, undefined);
-	assert.deepEqual(noLedger.lines, ["live ledger: the rewind goes on without an account: the ledger cannot be read"]);
-
-	// 3. Its part throws before the commit, or makes the creating commit fail: the fork is created without it.
-	const thrown = await withLiveLedger(() => Promise.reject(new Error("thrown before the commit")));
-	sameAnswer(thrown.rewound);
-	assert.deepEqual(thrown.lines, ["Error: thrown before the commit"]);
-	const inCommit = await withLiveLedger(async () => async () => {
-		throw new Error("thrown inside the commit");
-	});
-	sameAnswer(inCommit.rewound);
-	assert.deepEqual(inCommit.lines, ["Error: thrown inside the commit"]);
-	assert.equal((await w.say("epsilon: and on.", inCommit.fork, OPERATOR)).status, "done");
-
-	// With nothing failing the answer differs from the plain one only by the account: the head is the account's entry.
-	const whole = await withLiveLedger(w.ledger.rewindInit);
-	assert.deepEqual(whole.rewound.parent, without.parent);
-	assert.equal(whole.rewound.head, Number(whole.account!.id));
-	assert.ok(textOf(whole.account).includes("gamma: a message no fold has read."));
-	assert.deepEqual(whole.lines, []);
 });
 
 // A cut with a broker that is slow and still answers. The requests go through the module's own post (fetch with a
@@ -1305,11 +1018,9 @@ test("round 8: a cut carries the messages typed before the ledger began, whole, 
 	}
 });
 
-test("round 8: a rewind's account carries the messages typed before the ledger began; ledger_view says where the ledger began and lists none of them", async () => {
+test("round 8: ledger_view says where the ledger began and lists none of the earlier messages; a rewind to before the ledger began leaves the fork with no ledger of the removed work", async () => {
 	const { w, newest } = await loadedLater();
 	await w.say("delta: count the lines.", w.root, OPERATOR);
-	const entries = await w.entries();
-	const earlierLines = EARLIER.map((text) => `[entry ${userEntry(entries, text)}] sender not recorded: ${text}`);
 	// ledger_view, called by the agent in the middle of work: one line, none of those messages.
 	w.script.push(
 		() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }),
@@ -1319,23 +1030,17 @@ test("round 8: a rewind's account carries the messages typed before the ledger b
 	const view = textOf((await w.entries()).find((entry) => entry.kind === "pi.tool" && textOf(entry).startsWith("LIVE LEDGER · as of entry")) ?? (await w.entries()).findLast((entry) => textOf(entry).includes("LIVE LEDGER · as of entry")));
 	assert.ok(view.includes(`BEFORE THE LEDGER BEGAN — what was typed at or before entry ${newest} was typed before the ledger began on this thread and not read by JEV; it is not listed here: the account at a cut carries those messages whole, and search_history finds each by its entry number`), view);
 	for (const text of EARLIER) assert.ok(!view.includes(text), view);
-	// A rewind to before "delta": the account lists what was rewound, and the earlier messages whole.
-	const before = userEntry(await w.entries(), "delta: count the lines.");
-	const { next } = await w.rewind(w.root, before);
-	const packet = textOf((await w.entries(next)).at(-1)).split("\n");
-	assert.equal(packet[1], `You were rewound to entry ${newest}.`);
-	const at = packet.indexOf(BEFORE(newest, earlierLines));
-	assert.ok(at > 0, packet.join("\n"));
-	assert.deepEqual(packet.slice(at + 1, at + 4), earlierLines);
-	assert.ok(packet.includes(`[entry ${before}] Ryan: delta: count the lines.`));
-	assert.equal((await w.doc(next)).began, newest);
-	// A rewind to a point before the ledger began: the messages above that point are still carried, and nothing of them is asked.
+	// A rewind to before "delta" forks at an entry from before the ledger began: the fork has no ledger of the removed
+	// work, nothing is asked at the rewind, and the ledger its first run begins is the store's, from the same entry.
 	const asked = w.jev.seen.length;
-	const early = await w.rewind(w.root, userEntry(await w.entries(), EARLIER[1]!));
-	const earlyPacket = textOf((await w.entries(early.next)).at(-1));
-	for (const line of earlierLines) assert.ok(earlyPacket.includes(line), earlyPacket);
+	const { next } = await w.rewind(w.root, userEntry(await w.entries(), "delta: count the lines."));
 	assert.equal(w.jev.seen.length, asked, "a rewind asks JEV nothing");
-	assert.equal((await w.say("eta: carry on from here.", early.next, OPERATOR)).status, "done");
+	assert.equal(await w.doc(next), undefined);
+	const requests = w.requests.length;
+	assert.equal((await w.say("eta: carry on from here.", next, OPERATOR)).status, "done");
+	assert.ok(!JSON.stringify(w.requests[requests]!).includes("[live ledger]") && !JSON.stringify(w.requests[requests]!).includes("delta"), "no ask, and nothing of the removed run");
+	const ledger = await w.doc(next);
+	assert.deepEqual([ledger.began, ledger.runs, ledger.items.map((item) => item.words)], [newest, 1, ["eta: carry on from here."]]);
 	assert.ok(!mentionsEarlier(w, asked));
 });
 
@@ -1371,4 +1076,254 @@ test("round 8: when the start step did not record it, the first run end does: th
 	const ledger = await w.doc();
 	assert.deepEqual([ledger.began, ledger.runs, ledger.pending], [began, 1, []]);
 	assert.ok(!mentionsEarlier(w));
+});
+
+// ─── Round 10 (the lead's order of Nov 22, 2026): a rewind adds nothing ───────────────────────────────────────────
+// After a rewind the agent's next answer is the answer to the next message, as on a thread with no Live Ledger. Live
+// Ledger has no part in a rewind: Pi Durable gives the fork the ledger document as it was stored at the entry the fork
+// was made at, so the fork's ledger holds nothing from above that entry.
+
+/** The entry just before the cut message: the newest entry the fork still shows. */
+const pointBefore = (entries: EntryRecord[], cut: number) => Number(entries.findLast((entry) => Number(entry.id) < cut)?.id ?? 0);
+/** Every text a request carries, joined: what the model was sent. */
+const sentText = (messages: Parameters<typeof lastText>[0]) => JSON.stringify(messages);
+/** A ledger's asks in the order they were typed. */
+const asks = (ledger: Ledger) => ledger.items.filter((item) => item.kind === "ask").sort((a, b) => a.entry - b.entry);
+/** A broker under which a run's report closes every open ask it is asked about. */
+const closing = (q: string) => (q === "one_task" || q === "own_words" || q === "mentions" || q === "says_done" ? 0.9 : 0.1);
+
+test("round 10: a rewind appends nothing: the fork ends at the entry before the cut message, and the next request ends with the next message", async () => {
+	const w = await world();
+	for (const text of ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."]) await w.say(text, w.root, OPERATOR);
+	const rootEntries = await w.entries();
+	const cut = userEntry(rootEntries, "gamma: name the smallest.");
+	const asked = w.jev.seen.length;
+	const { next, rewound } = await w.rewind(w.root, cut);
+	const fork = await w.entries(next);
+	assert.deepEqual(fork.map((entry) => Number(entry.id)), rootEntries.filter((entry) => Number(entry.id) < cut).map((entry) => Number(entry.id)), "the fork shows the entries before the cut message and no other");
+	assert.equal(rewound.head, pointBefore(rootEntries, cut));
+	assert.equal(w.jev.seen.length, asked, "a rewind asks JEV nothing");
+	assert.deepEqual(w.logs, []);
+	const requests = w.requests.length;
+	await w.say("delta: count the lines.", next, OPERATOR);
+	const request = w.requests[requests]!;
+	assert.equal(lastText(request), "delta: count the lines.", "the request ends with the message, not with an ask");
+	assert.ok(!sentText(request).includes("[live ledger]") && !sentText(request).includes(MARK) && !sentText(request).includes("gamma"), sentText(request));
+	assert.ok(!(await w.entries(next)).some((entry) => entry.kind === "liveledger.packet"));
+});
+
+test("round 10: the fork's ledger is the ledger as it was stored at the rewind point: an ask a later run closed is open again, and nothing from above is in it", async () => {
+	const w = await world();
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	// The ledger as stored while the second run was written: the first run folded, alpha open.
+	const atPoint = await w.doc();
+	assert.deepEqual(atPoint.items.map((item) => [item.words, item.state]), [["alpha: list the files.", "open"]]);
+	await w.say("beta: name the largest.", w.root, OPERATOR);
+	// The third run's report closes alpha.
+	w.jev.score = closing;
+	await w.say("gamma: name the smallest.", w.root, OPERATOR);
+	w.jev.score = fakeJev().score;
+	const rootLedger = await w.doc();
+	assert.equal(rootLedger.items.find((item) => item.words === "alpha: list the files.")!.state, "reported_done", JSON.stringify(rootLedger.items));
+	const rootEntries = await w.entries();
+	const cut = userEntry(rootEntries, "gamma: name the smallest.");
+	const { next } = await w.rewind(w.root, cut);
+	const carried = await w.doc(next);
+	assert.deepEqual(carried, atPoint, "the document stored at the entry before the cut message");
+	assert.ok(carried.processedThrough <= pointBefore(rootEntries, cut));
+	assert.ok(!JSON.stringify(carried).includes("gamma"));
+	assert.deepEqual(await w.doc(), rootLedger, "the conversation that was left keeps its own ledger");
+	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), atPoint.runs], "the thread's file describes the fork");
+	// The fork's first fold reads the run the stored ledger had not reached (beta, below the rewind point) and the new one.
+	await w.say("delta: count the lines.", next, OPERATOR);
+	const after = await w.doc(next);
+	assert.deepEqual([after.runs, after.pending], [3, []]);
+	// The new run is read first, then the run that was waiting: the items are compared in the order they were typed.
+	assert.deepEqual(asks(after).map((item) => [item.words, item.state]), [["alpha: list the files.", "open"], ["beta: name the largest.", "open"], ["delta: count the lines.", "open"]]);
+	assert.ok(!JSON.stringify(after).includes("gamma"), "nothing of the removed run is in the fork's ledger");
+	assert.deepEqual(after.boundaries, []);
+});
+
+test("round 10: a rewind from a fork to an entry the root owns starts from the root's ledger as it was stored at that entry", async () => {
+	const w = await world();
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	const afterAlpha = await w.doc();
+	for (const text of ["beta: name the largest.", "gamma: name the smallest.", "delta: count the lines."]) await w.say(text, w.root, OPERATOR);
+	const rootEntries = await w.entries();
+	const { next: f1 } = await w.rewind(w.root, userEntry(rootEntries, "delta: count the lines."));
+	await w.say("epsilon: sort them.", f1, OPERATOR);
+	assert.equal((await w.doc(f1)).runs, 4);
+	// From the fork to before gamma: the entry before it is the root's, so Pi Durable forks the root at it.
+	const { next: f2, rewound } = await w.rewind(f1, userEntry(rootEntries, "gamma: name the smallest."));
+	assert.equal(rewound.parent.conversationId, Number(w.root.id));
+	const carried = await w.doc(f2);
+	assert.deepEqual(carried, afterAlpha);
+	for (const word of ["gamma", "delta", "epsilon"]) assert.ok(!JSON.stringify(carried).includes(word), word);
+	assert.ok(!(await w.entries(f2)).some((entry) => entry.kind === "liveledger.packet"));
+});
+
+test("round 10: a rewind to before the first message leaves the fork with no ledger of the removed work; its first run begins one", async () => {
+	const w = await world();
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	const { next } = await w.rewind(w.root, userEntry(await w.entries(), "alpha: list the files."));
+	const asked = w.jev.seen.length;
+	// rewind.ts forks at the first message itself and resets the context in the same commit: the entry is in the store's
+	// history of the fork and the model is shown nothing of it. Live Ledger appends nothing.
+	assert.deepEqual((await w.entries(next)).map((entry) => entry.kind), ["pi.user", "pi.reset"]);
+	assert.equal(await w.doc(next), undefined);
+	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs, fileOf(w).open], [Number(next.id), 0, []], "the thread's file no longer describes the conversation that was left");
+	const requests = w.requests.length;
+	await w.say("beta: name the largest.", next, OPERATOR);
+	assert.equal(lastText(w.requests[requests]!), "beta: name the largest.");
+	assert.ok(!sentText(w.requests[requests]!).includes("alpha"));
+	// The fold reads nothing at or below the reset: the removed message is not in the fork's ledger, pending or folded.
+	const ledger = await w.doc(next);
+	assert.deepEqual([ledger.runs, ledger.pending, ledger.items.map((item) => item.words)], [1, [], ["beta: name the largest."]]);
+	assert.ok(!JSON.stringify(ledger).includes("alpha"));
+	assert.ok(!w.jev.seen.slice(asked).some((request) => request.state.includes("alpha")), "and JEV is asked nothing about it");
+	// ledger_view in the fork, before and after: none of it.
+	w.script.push(
+		() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage(LONG),
+	);
+	await w.say("gamma: show me the ledger.", next, OPERATOR);
+	const view = textOf((await w.entries(next)).findLast((entry) => textOf(entry).includes("LIVE LEDGER · as of entry")));
+	assert.ok(view.includes("LIVE LEDGER · as of entry") && !view.includes("alpha"), view);
+});
+
+test("round 10: messages rewound away that no fold had read (an aborted run, a run JEV did not answer) are in nothing the fork holds, and a later cut does not bring them back", async () => {
+	const w = await world({ settings: { keepRecentTokens: 400 } });
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	await w.say("beta: name the largest.", w.root, OPERATOR);
+	w.jev.refusing = true;
+	await w.say("gamma: write the summary to notes.md.", w.root, OPERATOR);
+	w.jev.refusing = false;
+	assert.equal((await w.doc()).pending.length, 1);
+	await sayAndAbort(w, "delta: stop using the cache from now on.");
+	const rootEntries = await w.entries();
+	const { next } = await w.rewind(w.root, userEntry(rootEntries, "gamma: write the summary to notes.md."));
+	const removed = ["gamma", "notes.md", "delta", "stop using the cache"];
+	const carried = await w.doc(next);
+	assert.deepEqual(carried.pending, []);
+	for (const word of removed) assert.ok(!JSON.stringify(carried).includes(word), word);
+	for (const word of removed) assert.ok(!JSON.stringify(await w.entries(next)).includes(word), word);
+	// The thread goes on in the fork and is cut: the account is written from the fork's ledger and the fork's entries.
+	await w.say("epsilon: sort them.", next, OPERATOR);
+	await w.compact(undefined, next);
+	const cut = (await w.entries(next)).findLast((entry) => entry.kind === "pi.compaction")!;
+	const account = textOf(cut);
+	assert.ok(account.includes(MARK), account);
+	for (const word of removed) assert.ok(!account.includes(word), `${word}: ${account}`);
+	for (const word of ["alpha: list the files.", "beta: name the largest.", "epsilon: sort them."]) assert.ok(account.includes(word), `${word}: ${account}`);
+	const requests = w.requests.length;
+	await w.say("zeta: carry on.", next, OPERATOR);
+	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Your context was cut."), "the ask after a cut is unchanged");
+});
+
+test("round 10: a rewind reads the entries it reads without Live Ledger", async () => {
+	const messages = ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."];
+	const plainScans = countingScans();
+	const plain = await world({ dir: join(tmpdir(), "no-such-live-ledger-module"), storage: plainScans.storage });
+	for (const text of messages) await plain.say(text);
+	const plainBefore = userEntry(await plain.entries(), messages[2]!);
+	plainScans.reset();
+	const without = await rewind(plain.harness, plain.root, String(plainBefore), context);
+	const baseline = plainScans.entriesRead();
+	assert.ok(baseline > 0 && baseline < 6, `rewind.ts read ${baseline} entries`);
+	const scans = countingScans();
+	const w = await world({ storage: scans.storage });
+	for (const text of messages) await w.say(text, w.root, OPERATOR);
+	await sayAndAbort(w, "delta: a message no fold has read.");
+	const before = userEntry(await w.entries(), messages[2]!);
+	const asked = w.jev.seen.length;
+	scans.reset();
+	const rewound = await rewind(w.harness, w.root, String(before), context);
+	assert.equal(scans.entriesRead(), baseline, "no entry is read for Live Ledger");
+	assert.equal(w.jev.seen.length, asked);
+	// The same answer as on a thread with no Live Ledger: the fork's head and its parent edge are the entry before the cut message.
+	const plainPoint = pointBefore(await plain.entries(), plainBefore);
+	assert.deepEqual([without.head, without.parent.at], [plainPoint, plainPoint]);
+	const point = pointBefore(await w.entries(), before);
+	assert.deepEqual([rewound.head, rewound.parent.at], [point, point]);
+});
+
+test("round 10: a rewind account an earlier version stored in a thread gets no ask after it", async () => {
+	const w = await world();
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	const text = `${MARK} entry 9 · rewound\nYou were rewound to entry 3.\nEntries after it are no longer in your context; what was asked, promised and done in them still stands.`;
+	await w.harness.commit(async (tx) => {
+		await tx.appendEntry(w.root.id, { kind: "liveledger.packet", model: [{ role: "user", content: [{ type: "text", text }], timestamp: 1 } as never], data: { reason: "rewind", forkedAt: 3 } });
+	}, context);
+	const requests = w.requests.length;
+	await w.say("beta: name the largest.", w.root, OPERATOR);
+	assert.equal(lastText(w.requests[requests]!), "beta: name the largest.");
+	// That the fold does not read such an entry as a cut is the logic module's rule (its Facts test, from 0.5.2).
+});
+
+/** The ledger document as 0.5.0 and 0.5.1 declared it: only its current value kept, copied whole into a fork. */
+const olderLedgerDoc = defineDoc<JsonObject>({ kind: "liveledger.ledger", version: 1, scope: "conversation", history: "latest", fork: "current", checkpointWhen: () => true, initial: () => ({}) });
+
+test("round 10: a store whose ledger was written by 0.5.0 or 0.5.1 keeps it when the store is opened, and a rewind to a point before that begins the fork's ledger from the entries", async () => {
+	const w = await world({ begin: false });
+	const alpha = await w.stored("alpha: list the files.", LONG);
+	const beta = await w.stored("beta: name the largest.", LONG);
+	// What the earlier version left: the store's ledgers begin with the thread, and the root's ledger has read both runs.
+	const older = { schema: "liveledger.v1", began: 0, processedThrough: beta.last, pending: [], unplacedSenders: [], runs: 2, recentAnswerLines: [], items: [{ id: `${beta.first}.0`, kind: "ask", kinds: ["ask"], by: "operator", from: null, words: "beta: name the largest.", entry: beta.first, run: 2, at: 1, state: "open", standing: false, owed: true, lastTouchedRun: 2, events: [] }], filesWritten: [], filesRead: [], threads: [], ownAnswers: {}, lastContext: null, boundaries: [], jev: { calls: 4, questions: 9, failures: 0, inputTokens: 40, outputTokens: 4 } };
+	await w.harness.commit(async (tx) => {
+		(await tx.doc(w.ledger.began)).entry = 0;
+		Object.assign(await tx.doc(olderLedgerDoc, w.root.id), older);
+	}, context);
+	// What the program does once the store is open, before anything resumes.
+	await w.ledger.begin!(w.harness, context);
+	assert.deepEqual(w.logs, []);
+	assert.equal(await w.harness.snapshot(olderLedgerDoc, w.root.id, context), undefined, "the earlier document is retired");
+	assert.deepEqual(await w.doc(), older, "its ledger is the thread's ledger");
+	await w.ledger.begin!(w.harness, context);
+	assert.deepEqual(await w.doc(), older, "a second start changes nothing");
+	await w.say("gamma: name the smallest.", w.root, OPERATOR);
+	assert.deepEqual((await w.doc()).items.map((item) => item.words), ["beta: name the largest.", "gamma: name the smallest."]);
+	// A rewind to before beta: at that entry the store held no ledger this version can fork from.
+	const { next } = await w.rewind(w.root, beta.first);
+	assert.equal(await w.doc(next), undefined);
+	assert.equal(await w.harness.snapshot(olderLedgerDoc, next.id, context), undefined);
+	await w.say("delta: count the lines.", next, OPERATOR);
+	const ledger = await w.doc(next);
+	assert.deepEqual([ledger.began, ledger.runs, ledger.pending], [0, 2, []]);
+	assert.deepEqual(asks(ledger).map((item) => item.words), ["alpha: list the files.", "delta: count the lines."]);
+	assert.ok(!/beta|gamma/.test(JSON.stringify(ledger)));
+	void alpha;
+});
+
+test("round 10: a kill before the commit that creates a rewind's fork leaves no fork; the rewind then works", { timeout: 60_000 }, async () => {
+	const root = await killed("rewind", "before-fork");
+	const w = await world({ root });
+	const conversations = async () => (await w.harness.commit((tx) => tx.scanConversations({}, 100), context)).items.map((conversation) => Number(conversation.id));
+	assert.deepEqual(await conversations(), [Number(w.root.id)], "nothing was created");
+	assert.equal((await w.doc()).runs, 3);
+	const rootEntries = await w.entries();
+	const cut = userEntry(rootEntries, "gamma: name the smallest.");
+	const { next } = await w.rewind(w.root, cut);
+	assert.equal(Number((await w.entries(next)).at(-1)!.id), pointBefore(rootEntries, cut));
+	assert.equal((await w.doc(next)).runs, 1);
+});
+
+test("round 10: a kill after the commit that creates a rewind's fork leaves a whole fork (the entries before the cut message, the ledger stored at that point) that nothing follows", { timeout: 60_000 }, async () => {
+	const root = await killed("rewind", "after-fork");
+	const w = await world({ root });
+	const conversations = (await w.harness.commit((tx) => tx.scanConversations({}, 100), context)).items;
+	assert.equal(conversations.length, 2, "the root and the fork");
+	const fork = (await w.harness.conversation(conversations[1]!.id as ConversationId, context))!;
+	const rootEntries = await w.entries();
+	const cut = userEntry(rootEntries, "gamma: name the smallest.");
+	assert.equal(Number((await w.entries(fork)).at(-1)!.id), pointBefore(rootEntries, cut));
+	const carried = await w.doc(fork);
+	assert.deepEqual([carried.runs, carried.items.map((item) => item.words)], [1, ["alpha: list the files."]]);
+	// No answer left the process, so the client never moved its thread: it goes on in the root, which runs and folds as before.
+	await w.say("delta: count the lines.", w.root, OPERATOR);
+	assert.equal((await w.doc()).runs, 4);
+	assert.equal(fileOf(w).conversationId, Number(w.root.id), "the file is the root's: it holds the newest message");
+	// The client's rewind, sent again, makes a second fork; the first stays as it is.
+	const again = await w.rewind(w.root, userEntry(await w.entries(), "delta: count the lines."));
+	assert.notEqual(Number(again.next.id), Number(fork.id));
+	assert.equal((await w.doc(fork)).runs, 1);
 });

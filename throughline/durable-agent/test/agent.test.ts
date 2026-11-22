@@ -939,7 +939,7 @@ async function jevEndpoint(silent = false) {
 	return { states, port: (server.address() as AddressInfo).port };
 }
 
-test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, cuts with the account, asks what jumps out, and answers a rewind with the account as head", { timeout: 120_000 }, async () => {
+test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, cuts with the account, asks what jumps out, and a rewind adds nothing", { timeout: 120_000 }, async () => {
 	const jev = await jevEndpoint();
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
 	const lastUser = (body: RequestBody) => userTexts(body).at(-1) ?? "";
@@ -999,17 +999,31 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
-	// A rewind to before the last message: the fork answers with the account of the rewound turn as its newest entry,
-	// and the thread's file describes the fork at once.
+	// A rewind to before the last message adds nothing: the fork ends at the entry before that message (here the cut
+	// itself), nothing of the rewound turn is in it, and the thread's file describes the fork at once.
 	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; head: number };
 	assert.equal(file().conversationId, fork.conversationId);
 	const forked = await storedEntries(program, fork.conversationId);
 	const newest = forked.at(-1)!;
-	assert.equal(newest.kind, "liveledger.packet");
+	assert.deepEqual([newest.kind, newest.id], ["pi.compaction", cut!.id]);
 	assert.equal(fork.head, newest.id);
-	assert.ok(JSON.stringify(newest.model?.[0]?.content).includes("Ryan: Carry on from where you left off."));
-	await say("Now name the smallest file.", "l4", fork.conversationId);
+	assert.ok(!forked.some((entry) => entry.kind === "liveledger.packet"));
+	assert.ok(!JSON.stringify(forked).includes("Carry on from where you left off."));
+	// The fork is the thread as it stood just after the cut, before the agent had answered what jumps out: the cut's own
+	// ask is made there, as it was then. That is the cut's rule, not the rewind's.
+	const third = await say("Now name the smallest file.", "l4", fork.conversationId);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was cut\./);
+	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Carry on from where you left off."));
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
+	// A rewind where no cut is waiting for its answer: the next request ends with the next message, as on a thread with
+	// no Live Ledger, and nothing of the rewound turn is sent.
+	const fourth = await say("Then name the newest file.", "l5", fork.conversationId);
+	const again = (await program.call("fork", { conversationId: fork.conversationId, before: String(fourth.entry) })) as { conversationId: number; head: number };
+	assert.ok(again.head < fourth.entry! && again.head > third.entry!);
+	await say("Then count the files.", "l6", again.conversationId);
+	assert.ok(lastUser(model.bodies.at(-1)!).includes("Then count the files.") && !lastUser(model.bodies.at(-1)!).includes("[live ledger]"), lastUser(model.bodies.at(-1)!));
+	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Then name the newest file."));
+	assert.equal(file().conversationId, again.conversationId);
 	assert.doesNotMatch(program.stderr(), /live ledger:|after rewind:/, program.stderr());
 	await stop(program);
 	// A file lost or left behind (a kill between the fold's commit and the write) is written again when the program starts,

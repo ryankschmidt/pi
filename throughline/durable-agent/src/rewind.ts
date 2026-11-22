@@ -9,7 +9,6 @@ import type { Context } from "@earendil-works/chord/context";
 import {
 	type Conversation,
 	type ConversationId,
-	type ConversationInit,
 	defineDoc,
 	type EntryId,
 	type EntryRecord,
@@ -47,79 +46,33 @@ export type Rewound = {
  * Fork `from` just before the user entry `before` names (a Durable entry id, or a stock id the store carried). Refuses,
  * creating nothing, when `before` names no user entry visible from `from` (REWIND_POINT_NOT_IN_THREAD) or when its two
  * readings name two different ones (REWIND_REF_AMBIGUOUS).
+ *
+ * The fork is all a rewind is: nothing is appended to it and nothing is carried into it by hand. Each conversation
+ * document comes with the fork as its definition says (pi-durable spec, section 3.7); Live Ledger's ledger is declared
+ * `fork: "asOf"`, so the fork starts from the ledger as it was stored at the entry it forks at (live-ledger.ts).
  */
 export async function rewind(harness: Harness, from: Conversation, before: string, context: Context): Promise<Rewound> {
-	return (await rewindAt(harness, from, before, context)).rewound;
-}
-
-/**
- * `rewind`, with the entry the fork was made at as the model sees it: `forkedAt` is the entry just before the cut
- * message, the newest one the fork's context still holds, or 0 when the cut message is the first (the fork then starts
- * with an empty context). `extend` may add to the commit that creates the fork: Live Ledger writes the calling
- * conversation's ledger and its rewind account there (live-ledger.ts), so a rewind is one transition: after a kill
- * there is either no fork, or a fork that is whole. The wire answer is `rewound` alone; its `head` is the newest
- * entry the fork shows, an entry `extend` appended included. A rewind never fails because of `extend`: when it
- * throws, the fork is created without it and `extendFailed` is told.
- */
-export async function rewindAt(
-	harness: Harness,
-	from: Conversation,
-	before: string,
-	context: Context,
-	extend?: (harness: Harness, from: Conversation, forkedAt: number, context: Context) => Promise<ConversationInit | undefined>,
-	extendFailed?: (error: unknown) => void,
-): Promise<{ rewound: Rewound; forkedAt: number }> {
 	const cut = await resolveUserEntry(harness, from, before, context);
 	const previous = (await from.entries({ order: "descending", maxEntryId: (cut.id - 1) as EntryId }, 1, undefined, context)).items[0];
-	const forkedAt = Number(previous?.id ?? 0);
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
 	// lose it; the calling conversation's current instructions go into the fork's creating commit.
 	const agent = { instructions: (await from.agent(context)).instructions ?? null };
-	// What `extend` adds never decides whether the rewind happens: if it throws, here or inside the creating commit,
-	// the fork is created without it, exactly as it is when there is no `extend`, and `extendFailed` hears why.
-	let extra: ConversationInit | undefined;
-	try {
-		extra = await extend?.(harness, from, forkedAt, context);
-	} catch (error) {
-		extendFailed?.(error);
-	}
-	const create = async (extra: ConversationInit | undefined) =>
+	const fork =
 		previous === undefined
 			? // The first message: fork at it and start an empty context in the same creating commit, so the fork keeps its
 				// parent edge and no crash can leave it showing the cut message to the model.
 				await (await ownerOf(harness, cut, context)).fork(
 					cut.id,
-					{
-						ownership: { kind: "ownerless" },
-						agent,
-						init: async (tx, id) => {
-							await tx.appendEntry(ResetEntry, id, { head: "self" });
-							await extra?.(tx, id);
-						},
-					},
+					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => tx.appendEntry(ResetEntry, id, { head: "self" }).then(() => undefined) },
 					context,
 				)
-			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent, ...(extra === undefined ? {} : { init: extra }) }, context);
-	let fork: Conversation;
-	if (extra === undefined) fork = await create(undefined);
-	else {
-		try {
-			fork = await create(extra);
-		} catch (error) {
-			// A commit that fails leaves nothing behind. A failure that is not `extend`'s fails again here, as it would without it.
-			fork = await create(undefined);
-			extendFailed?.(error);
-		}
-	}
+			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent }, context);
 	const at = previous ?? cut;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {
-		rewound: {
-			conversationId: Number(fork.id),
-			parent: { conversationId: Number(at.conversationId), at: Number(at.id) },
-			head: Number(head?.id ?? at.id),
-		},
-		forkedAt,
+		conversationId: Number(fork.id),
+		parent: { conversationId: Number(at.conversationId), at: Number(at.id) },
+		head: Number(head?.id ?? at.id),
 	};
 }
 

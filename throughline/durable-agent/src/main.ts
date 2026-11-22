@@ -177,7 +177,6 @@ const code = await runProgram({
 	...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 	...(values["carry-from"] ? { carryFrom: resolve(values["carry-from"]) } : {}),
 	reap: true,
-	...(liveLedger.rewindInit === undefined ? {} : { rewindInit: liveLedger.rewindInit }),
 	...(liveLedger.syncFile === undefined ? {} : { syncThreadFile: liveLedger.syncFile }),
 	...(liveLedger.begin === undefined ? {} : { beginLedger: liveLedger.begin }),
 	onReadsUnavailable: (reason) => {
