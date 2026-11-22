@@ -91,13 +91,13 @@ const toolLink = new ToolLink();
 // Installed empty under its name; the program installs the stored list before it resumes, and each changed list.
 const tools = createThroughLineToolsExtension([], toolLink);
 const storeDir = resolve(values.store);
-// Live Ledger (live-ledger.ts): the ledger of what was asked and promised, the text of every cut, and the note and
+// Live Ledger (live-ledger.ts): the ledger of what was asked and promised, the text of every compaction, and the note and
 // "what jumps out" asks around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
 const liveLedger = await loadLiveLedger({ storeDir, cwd, log });
-if (liveLedger.cut !== undefined) {
-	// Its cut settings take the place of pi's compaction keys (setup.ts, `cutCompaction`); say which set keys that leaves unread.
+if (liveLedger.boundary !== undefined) {
+	// Its boundary settings take the place of pi's compaction keys (setup.ts, `boundaryCompaction`); say which set keys that leaves unread.
 	const ignored = ignoredCompactionKeys(settings);
-	if (ignored.length > 0) log(`live ledger sets where the context is cut; these pi settings are set and not read: ${ignored.join(", ")}`);
+	if (ignored.length > 0) log(`live ledger sets where the context is compacted; these pi settings are set and not read: ${ignored.join(", ")}`);
 }
 // Tools approvals pass like read: the read-only image tools, search_history, and Live Ledger's two, which write nothing
 // but the agent's own ledger document.
@@ -161,7 +161,7 @@ const code = await runProgram({
 	harness: {
 		models: announced.models,
 		registry,
-		settings: harnessSettings(settings, liveLedger.cut === undefined ? undefined : { ...liveLedger.cut, models: () => announced.models.getModels() }),
+		settings: harnessSettings(settings, liveLedger.boundary === undefined ? undefined : { ...liveLedger.boundary, models: () => announced.models.getModels() }),
 		env: envs.env,
 	},
 	approvals,

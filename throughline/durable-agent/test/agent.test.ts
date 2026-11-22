@@ -275,7 +275,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills, compaction: { enabled: false } }));
 	/**
 	 * Live Ledger's logic module pinned where the installer pins it, and its settings file in pi's agent folder: the
-	 * broker is the local one, no corpus is on this host, and little is kept at a cut so a short thread can be cut.
+	 * broker is the local one, no corpus is on this host, and little is kept at a compaction so a short thread can be compacted.
 	 * Called later than the layout, it is an install of Live Ledger on a store that already ran without it.
 	 */
 	const pinLiveLedger = (jevPort: number): void => {
@@ -429,9 +429,9 @@ test("a command's skill body is the read result stored in its run: replayed unch
 	assert.doesNotMatch(resent, /BODY-AFTER-EDIT/);
 	assert.equal(userTexts(model.bodies.at(-1) as RequestBody)[0], "/show-me the plan");
 
-	// A rewind cuts "and now?", so the fork ends at the stored answer before it.
-	const cut = (await storedEntries(second)).find((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("and now?"));
-	const fork = (await second.call("fork", { conversationId: await second.root(), before: String(cut?.id) })) as { conversationId: number };
+	// A rewind removes "and now?", so the fork ends at the stored answer before it.
+	const removed = (await storedEntries(second)).find((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("and now?"));
+	const fork = (await second.call("fork", { conversationId: await second.root(), before: String(removed?.id) })) as { conversationId: number };
 	assert.equal(await turn(second, "in the fork", "k3", fork.conversationId), "done", second.stderr());
 	const forked = JSON.stringify(model.bodies.at(-1)?.messages);
 	assert.match(forked, /BODY-AS-READ/, "the fork resends the stored read result");
@@ -714,8 +714,8 @@ test("after a rewind, search_history in the fork reaches what was said in the br
 	assert.equal(await turn(program, "first question", "r1"), "done", program.stderr());
 	assert.equal(await turn(program, "second question", "r2"), "done", program.stderr());
 	// Rewind to before "second question": its answer, with the marker, is now only in the branch the rewind left.
-	const cut = (await storedEntries(program)).find((entry) => entry.kind === "pi.user" && text(entry.model).includes("second question"));
-	const fork = (await program.call("fork", { conversationId: await program.root(), before: String(cut?.id) })) as { conversationId: number };
+	const removed = (await storedEntries(program)).find((entry) => entry.kind === "pi.user" && text(entry.model).includes("second question"));
+	const fork = (await program.call("fork", { conversationId: await program.root(), before: String(removed?.id) })) as { conversationId: number };
 	assert.equal(await turn(program, "SEARCH-NOW for what you said.", "r3", fork.conversationId), "done", program.stderr());
 	const asked = model.bodies.find((body) => body.tools?.length && text(body.messages.at(-1)?.content).includes("SEARCH-NOW"));
 	assert.ok(asked !== undefined, "the fork's turn reached the model");
@@ -939,7 +939,7 @@ async function jevEndpoint(silent = false) {
 	return { states, port: (server.address() as AddressInfo).port };
 }
 
-test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, cuts with the account, asks what jumps out, and a rewind adds nothing", { timeout: 120_000 }, async () => {
+test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, compacts with the account, asks what jumps out, and a rewind adds nothing", { timeout: 120_000 }, async () => {
 	const jev = await jevEndpoint();
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
 	const lastUser = (body: RequestBody) => userTexts(body).at(-1) ?? "";
@@ -986,36 +986,36 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.deepEqual(questions, []);
 	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · as of entry \d+ · run 1/);
 
-	// /compact with typed text: the cut is Live Ledger's account, and the next request asks what jumps out.
+	// /compact with typed text: the compaction is Live Ledger's account, and the next request asks what jumps out.
 	await program.call("compact", { conversationId: root, wait: true, instructions: "keep the plan" });
 	await idle();
-	const cut = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
-	const account = JSON.stringify(cut?.model?.[0]?.content ?? "");
-	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · cut by \/compact/);
+	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
+	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
+	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
 	assert.ok(account.includes("Ryan typed with this compact: keep the plan"));
 	assert.ok(account.includes("Ryan: List the files in the store folder and say which is the largest."), "his words, exact");
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was cut\. The account above replaced everything before the entries that follow it\./);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
-	// A rewind to before the last message adds nothing: the fork ends at the entry before that message (here the cut
+	// A rewind to before the last message adds nothing: the fork ends at the entry before that message (here the compaction
 	// itself), nothing of the rewound turn is in it, and the thread's file describes the fork at once.
 	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; head: number };
 	assert.equal(file().conversationId, fork.conversationId);
 	const forked = await storedEntries(program, fork.conversationId);
 	const newest = forked.at(-1)!;
-	assert.deepEqual([newest.kind, newest.id], ["pi.compaction", cut!.id]);
+	assert.deepEqual([newest.kind, newest.id], ["pi.compaction", compaction!.id]);
 	assert.equal(fork.head, newest.id);
 	assert.ok(!forked.some((entry) => entry.kind === "liveledger.packet"));
 	assert.ok(!JSON.stringify(forked).includes("Carry on from where you left off."));
-	// The fork is the thread as it stood just after the cut, before the agent had answered what jumps out: the cut's own
-	// ask is made there, as it was then. That is the cut's rule, not the rewind's.
+	// The fork is the thread as it stood just after the compaction, before the agent had answered what jumps out: the compaction's own
+	// ask is made there, as it was then. That is the compaction's rule, not the rewind's.
 	const third = await say("Now name the smallest file.", "l4", fork.conversationId);
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was cut\./);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\./);
 	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Carry on from where you left off."));
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
-	// A rewind where no cut is waiting for its answer: the next request ends with the next message, as on a thread with
+	// A rewind where no compaction is waiting for its answer: the next request ends with the next message, as on a thread with
 	// no Live Ledger, and nothing of the rewound turn is sent.
 	const fourth = await say("Then name the newest file.", "l5", fork.conversationId);
 	const again = (await program.call("fork", { conversationId: fork.conversationId, before: String(fourth.entry) })) as { conversationId: number; head: number };
@@ -1036,7 +1036,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	await stop(restarted);
 });
 
-test("Live Ledger installed on a thread that already ran: the real program asks JEV about nothing typed before it, and a cut carries those messages whole", { timeout: 120_000 }, async () => {
+test("Live Ledger installed on a thread that already ran: the real program asks JEV about nothing typed before it, and a compaction carries those messages whole", { timeout: 120_000 }, async () => {
 	const jev = await jevEndpoint();
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
 	const model = await modelEndpoint(() => ({ text: long }));
@@ -1070,18 +1070,18 @@ test("Live Ledger installed on a thread that already ran: the real program asks 
 	assert.deepEqual(file.open.map((item) => item.words), ["Third, name the smallest file."]);
 	assert.ok(jev.states.length > 0, "the new run was read");
 	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nothing typed before Live Ledger began was sent to the broker");
-	// A cut: the account carries the two earlier messages whole, under their own heading.
+	// A compaction: the account carries the two earlier messages whole, under their own heading.
 	await program.call("compact", { conversationId: root, wait: true });
-	const cut = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
-	const account = JSON.stringify(cut?.model?.[0]?.content ?? "");
-	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · cut by \/compact/);
+	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
+	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
+	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
 	assert.match(account, new RegExp(`BEFORE THE LEDGER BEGAN — entries up to ${newest}; 2 messages, \\d+ characters, typed before the ledger began on this thread and not read by JEV`));
 	// This program stored who sent them even while Live Ledger was absent, so they are named; a store written by a
 	// program that kept no sender record prints "sender not recorded" (test/live-ledger.test.ts).
 	assert.ok(account.includes("] Ryan: First of all, list the files in the store folder.") && account.includes("] Ryan: Second, say which is the largest."), account);
 	assert.ok(account.includes("Ryan: Third, name the smallest file."));
 	await say(program, root, "Carry on.", "e4");
-	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nor after the cut, inside the account an answer is compared with");
+	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nor after the compaction, inside the account an answer is compared with");
 	await stop(program);
 });
 

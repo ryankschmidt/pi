@@ -97,7 +97,7 @@ test("on a real compacted store, entries below the summary's head are found and 
 });
 
 test("an entry in a branch a rewind left is found and marked rewound, whatever its number", () => {
-	const all: WireEntry[] = [user(1, "first"), assistant(2, "kept"), user(3, "asked again after the rewind"), assistant(4, "the reply the rewind left behind"), user(5, "cut message")];
+	const all: WireEntry[] = [user(1, "first"), assistant(2, "kept"), user(3, "asked again after the rewind"), assistant(4, "the reply the rewind left behind"), user(5, "removed message")];
 	const page = searchHistory(all, { query: "reply rewind left" }, { activeFrom: 1, rewound: new Set([4, 5]) });
 	assert.deepEqual(page.results.map((hit) => [hit.entry, hit.context]), [[4, "rewound"]]);
 	assert.equal(searchHistory(all, { entry: 2 }, { activeFrom: 1, rewound: new Set([4, 5]) }).results[0]?.context, "active");

@@ -1,11 +1,11 @@
-// A real process that dies by SIGKILL at a named point of a fold, a cut or a rewind, on a persisted store. The kill
+// A real process that dies by SIGKILL at a named point of a fold, a compaction or a rewind, on a persisted store. The kill
 // tests in test/live-ledger.test.ts start it on a store folder, see it die, and open the same store again.
 //   node live-ledger-kill-program.ts <world folder> <scenario> <kill point>
 // Scenarios and kill points:
 //   fold    broker-answer    the broker has answered a request and the process dies before the answer is stored
 //           before-ledger    the fold's requests are answered and stored; dies before the commit that writes the ledger
 //           after-ledger     dies when that commit is durable, before the file beside the store is written
-//   cut     before-placement the account is stored with the compaction task; dies before the commit that places the cut
+//   compaction     before-placement the account is stored with the compaction task; dies before the commit that places the compaction
 //   rewind  before-fork      dies before the commit that creates the fork
 //           after-fork       dies when that commit is durable, before any answer could leave
 // The kill is the process killing itself at a storage commit (or inside the broker's answer), so the point is exact.
@@ -40,7 +40,7 @@ function killAt(when: "before" | "after", match: (write: StorageWrite) => boolea
 		});
 }
 const createsLedger = (write: StorageWrite) => write.type === "document.create" && write.record.kind === "liveledger.ledger.rewindable";
-const placesCut = (write: StorageWrite) => write.type === "entry" && write.value.kind === "pi.compaction";
+const placesCompaction = (write: StorageWrite) => write.type === "entry" && write.value.kind === "pi.compaction";
 const createsFork = (write: StorageWrite) => write.type === "conversation" && write.value.parent !== undefined;
 
 const jev = fakeJev();
@@ -50,7 +50,7 @@ const storage =
 		: point === "after-ledger"
 			? killAt("after", createsLedger)
 			: point === "before-placement"
-				? killAt("before", placesCut)
+				? killAt("before", placesCompaction)
 				: point === "before-fork"
 					? killAt("before", createsFork)
 					: point === "after-fork"
@@ -62,9 +62,9 @@ if (scenario === "fold") {
 	// The broker's answer to the first request is ready and the process dies before a byte of it is stored.
 	if (point === "broker-answer") jev.answered = () => die();
 	await w.say("Read the store file and tell me what it holds.", w.root, OPERATOR);
-} else if (scenario === "cut") {
+} else if (scenario === "compaction") {
 	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
-	// JEV does not answer for the second run: it stays pending, and its message must cross the cut whole.
+	// JEV does not answer for the second run: it stays pending, and its message must cross the compaction whole.
 	jev.refusing = true;
 	await w.say("Then tell me which is the largest.\nNever delete one.", w.root, OPERATOR);
 	jev.refusing = false;

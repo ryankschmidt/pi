@@ -7,15 +7,15 @@
 //   - history from before Live Ledger first loaded on a store is never sent to JEV (the lead's ruling of Nov 21, 2026,
 //     after the measure of round 7). The first start with Live Ledger records, once, the newest entry the store holds;
 //     every ledger of the store begins there: nothing at or below it is folded or asked about, and the messages typed
-//     before it are carried whole at a cut, under their own heading;
+//     before it are carried whole at a boundary, under their own heading;
 //   - the fold runs in the background. Each run end starts a task whose only act is one commit: it writes the run into
 //     a queue document and, when no fold is live, creates the fold as a background task the conversation owns. A run
 //     end gets one pass: the run that just ended is read first, then runs an earlier pass left unread, oldest first,
 //     until rule 16's size; what is left waits for the next run end. The run and the next message never wait for the
 //     broker;
-//   - `beforeCompact` hands Pi Durable the account as the text of the cut, so no model writes a summary. The account is
+//   - `beforeCompact` hands Pi Durable the account as the text of the compaction, so no model writes a summary. The account is
 //     the committed ledger plus, whole, every message no fold has read yet;
-//   - `beforeRequest` adds one unstored message: for a note before a cut, and "what jumps out" after one;
+//   - `beforeRequest` adds one unstored message: for a note before a boundary, and "what jumps out" after one;
 //   - two tools, `ledger_view` and `ledger_note` (the page's third, search_history, is history-tool.ts);
 //   - a rewind is Pi Durable's fork and nothing else (rewind.ts): this file has no part in it. Nothing is appended to
 //     the fork, nothing is asked on its next request, and its ledger holds nothing from above the rewind point, because
@@ -34,7 +34,7 @@
 // held every next message through its retries.
 //
 // Dan (IndyDevDan), self-compact-pi-agent's self-compact.ts and prompts.ts: the agent's own note returned word for word
-// after a cut, and guidance sent with a model call without being stored — adapt (row 8): a tool that saves the note in
+// after a compaction, and guidance sent with a model call without being stored — adapt (row 8): a tool that saves the note in
 // the agent's ledger document, and Durable's beforeRequest hook, because Durable agents have no Pi event bus and state
 // lives in the store. Dan, durable-pi addons.ts: a JEV verdict stored as a memo of the task that asked — adopt (rows 6
 // and 7).
@@ -73,7 +73,7 @@ import {
 import { isAttachmentNote } from "./attachments.ts";
 import { Binding } from "./binding.ts";
 import type { SubmitSender } from "./protocol.ts";
-import { type CutSettings, cutLine } from "./setup.ts";
+import { type BoundarySettings, boundaryLine } from "./setup.ts";
 
 /** Where the installed copy of the logic module sits, relative to this program. */
 export const LIVE_LEDGER_MODULE_DIR = fileURLToPath(new URL("../capabilities/live-ledger/", import.meta.url));
@@ -87,7 +87,7 @@ const ACCOUNT_MEMO = "liveledger.account";
  * with a long history is caught up over its next run ends and never all at once (specification, section 11).
  */
 const CATCH_UP_CHARS = 1_440_000;
-/** Pi Durable's own blocking line below the window, used when `autoCut` is off (specification 9.3 and 9.4). */
+/** Pi Durable's own blocking line below the window, used when `autoCompact` is off (specification 9.3 and 9.4). */
 const DURABLE_RESERVE = 16384;
 const PAGE = 500;
 /** Why a run is pending when no fold has asked JEV about it yet (the reason of a run JEV failed on is the failure). */
@@ -247,9 +247,9 @@ function commandProblems(module: LedgerModule): string[] {
 
 export type LiveLedgerSettings = {
 	enabled: boolean;
-	autoCut: boolean;
-	cutTokens: number;
-	cutFraction: number;
+	autoCompact: boolean;
+	boundaryTokens: number;
+	boundaryFraction: number;
 	keepRecentTokens: number;
 	noteWindowTokens: number;
 	shapes: string;
@@ -263,9 +263,9 @@ const VAULT = join(homedir(), "core-root/vault");
 const LENSES = join(VAULT, "01_Projects/workbench/infra/workstream/onboarding-packs/packs/lenses");
 export const DEFAULT_SETTINGS: LiveLedgerSettings = {
 	enabled: true,
-	autoCut: true,
-	cutTokens: 500000,
-	cutFraction: 0.75,
+	autoCompact: true,
+	boundaryTokens: 500000,
+	boundaryFraction: 0.75,
 	keepRecentTokens: 20000,
 	noteWindowTokens: 32768,
 	shapes: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/shape-adapter/corpus"),
@@ -278,9 +278,9 @@ export const DEFAULT_SETTINGS: LiveLedgerSettings = {
 const isInteger = (value: unknown, min: number): value is number => typeof value === "number" && Number.isInteger(value) && value >= min;
 const RULES: { [K in keyof LiveLedgerSettings]: { ok: (value: unknown) => boolean; is: string } } = {
 	enabled: { ok: (v) => typeof v === "boolean", is: "a boolean" },
-	autoCut: { ok: (v) => typeof v === "boolean", is: "a boolean" },
-	cutTokens: { ok: (v) => isInteger(v, 1000), is: "an integer of 1,000 or more" },
-	cutFraction: { ok: (v) => typeof v === "number" && v > 0 && v <= 1, is: "a number above 0 and at most 1" },
+	autoCompact: { ok: (v) => typeof v === "boolean", is: "a boolean" },
+	boundaryTokens: { ok: (v) => isInteger(v, 1000), is: "an integer of 1,000 or more" },
+	boundaryFraction: { ok: (v) => typeof v === "number" && v > 0 && v <= 1, is: "a number above 0 and at most 1" },
 	keepRecentTokens: { ok: (v) => isInteger(v, 100), is: "an integer of 100 or more" },
 	noteWindowTokens: { ok: (v) => isInteger(v, 0), is: "an integer of 0 or more" },
 	shapes: { ok: (v) => typeof v === "string", is: "a string" },
@@ -394,8 +394,8 @@ export type LiveLedger = {
 	 * it has no hook and no tool; its two task names are still defined, as tasks that end at once.
 	 */
 	extension: Extension;
-	/** Live Ledger's cut settings for `harnessSettings` (the program adds its model catalog); undefined when it is not running. */
-	cut: Omit<CutSettings, "models"> | undefined;
+	/** Live Ledger's boundary settings for `harnessSettings` (the program adds its model catalog); undefined when it is not running. */
+	boundary: Omit<BoundarySettings, "models"> | undefined;
 	/** Writes `live-ledger.json` for the conversation the thread shows when the file is missing or behind its document. */
 	syncFile: ((harness: Harness, context: Context) => Promise<void>) | undefined;
 	/**
@@ -483,7 +483,7 @@ function assign(holder: Record<string, JsonValue> | JsonValue[], key: string | n
 }
 
 /**
- * The add-on. Absent, switched off or unusable: no hook, no tool, the reason logged, no cut settings; the two task
+ * The add-on. Absent, switched off or unusable: no hook, no tool, the reason logged, no boundary settings; the two task
  * names end at once, so a fold or a starter a store still holds from an earlier start completes instead of waiting
  * for a definition (a waiting starter would hold its run, and the conversation, for good).
  */
@@ -494,7 +494,7 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 		const fold = foldTask(async (_pass, runtime, context) => runtime.commit(() => done, context));
 		return {
 			extension: defineExtension({ name: EXTENSION_NAME, tasks: [start, fold] }),
-			cut: undefined,
+			boundary: undefined,
 			syncFile: undefined,
 			begin: undefined,
 			readOnlyTools: [],
@@ -513,7 +513,7 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 	const parts = build(module, settings, options);
 	return {
 		extension: parts.extension,
-		cut: { autoCut: settings.autoCut, cutTokens: settings.cutTokens, cutFraction: settings.cutFraction, keepRecentTokens: settings.keepRecentTokens },
+		boundary: { autoCompact: settings.autoCompact, boundaryTokens: settings.boundaryTokens, boundaryFraction: settings.boundaryFraction, keepRecentTokens: settings.keepRecentTokens },
 		syncFile: parts.syncFile,
 		begin: parts.begin,
 		readOnlyTools: [LEDGER_VIEW_TOOL, LEDGER_NOTE_TOOL],
@@ -541,7 +541,7 @@ function textBlocks(entry: EntryRecord): string[] {
 	return blocks;
 }
 const entryText = (entry: EntryRecord | undefined): string => (entry === undefined ? "" : textBlocks(entry).join("\n"));
-/** Rule 14 and 9.3: an answer after a cut is an assistant entry whose text blocks total 400 characters or more. */
+/** Rule 14 and 9.3: an answer after a boundary is an assistant entry whose text blocks total 400 characters or more. */
 const isLongAnswer = (entry: EntryRecord): boolean => entry.kind === "pi.assistant" && textBlocks(entry).reduce((sum, text) => sum + text.length, 0) >= 400;
 const isFile = (path: string): boolean => {
 	try {
@@ -649,7 +649,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	};
 	/**
 	 * A conversation's ledger as stored, or an empty one. With `mark` (the store's `liveledger.began`), a ledger that
-	 * has not begun yet begins there: the module raises its `processedThrough`, so the fold and the cut both
+	 * has not begun yet begins there: the module raises its `processedThrough`, so the fold and the compaction both
 	 * start above it, and the first commit that writes the ledger document writes `began` with it.
 	 */
 	const ledgerOf = (stored: Readonly<JsonObject> | undefined, mark?: Readonly<Began> | undefined): Ledger => {
@@ -731,7 +731,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	 * A fork that begins with a reset shows the model nothing it inherited: rewind.ts makes one for a rewind to before
 	 * the first message, because Pi Durable can only fork at an entry, so the fork's history holds that first message
 	 * and then the reset. The ledger of such a fork reads nothing at or below the reset: its `processedThrough` is
-	 * raised to it, so the fold, the cut and ledger_view all start above it. One entry is read, and only while the
+	 * raised to it, so the fold, the compaction and ledger_view all start above it. One entry is read, and only while the
 	 * ledger has not passed the conversation's own beginning (a conversation's own entries all have ids above its id).
 	 */
 	const aboveReset = async (read: Reader, conversationId: number, ledger: Ledger): Promise<Ledger> => {
@@ -753,7 +753,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	type MemoStore = { get: (name: string) => Promise<JsonValue | undefined>; put: (name: string, value: JsonValue) => Promise<JsonValue> };
 	/**
 	 * A JEV answer is stored as a memo of the task that asked, under the module's memo name, so a rerun never asks twice.
-	 * With `endAtFirstFailure` (the reading list at a cut, which the run waits for), the first request that fails after
+	 * With `endAtFirstFailure` (the reading list at a boundary, which the run waits for), the first request that fails after
 	 * the module's own tries ends the asking: requests not yet started are not sent and count as not answered, so the
 	 * wait is one request's tries, not one per batch. No number is added; the tries and their timeout are the module's.
 	 */
@@ -1026,8 +1026,8 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		}, context);
 	});
 
-	// ── 9.2: the cut ───────────────────────────────────────────────────────────
-	const cutHook = hook(CompactionTask, {
+	// ── 9.2: the compaction ───────────────────────────────────────────────────────────
+	const compactionHook = hook(CompactionTask, {
 		beforeCompact: async (compaction, api, context) => {
 			try {
 				const kept = await api.memo<string>(ACCOUNT_MEMO, context);
@@ -1052,13 +1052,13 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 						if (found !== undefined) lastAnswer = entryText(found);
 						max = Number(page.at(-1)!.id) - 1;
 					}
-					// The run may be waiting for this cut, so the asking ends at the first request JEV does not answer.
+					// The run may be waiting for this compaction, so the asking ends at the first request JEV does not answer.
 					const memo = memoWith({ get: (name) => api.memo<JsonValue>(name, context), put: (name, value) => api.memo<JsonValue>(name, value, context) }, true);
 					list = await module.pickReading(ledger, reading, lastAnswer, sender(memo, context.abortSignal));
 				} catch (error) {
 					context.abortSignal?.throwIfAborted();
 					// The account does not depend on the list: what was asked, corrected and promised is carried without it.
-					log(`live ledger: the reading list was not picked for this cut: ${message(error)}`);
+					log(`live ledger: the reading list was not picked for this boundary: ${message(error)}`);
 					list = [`reading list: not picked (${message(error)})`];
 				}
 				const text = module.renderAccount(ledger, {
@@ -1074,7 +1074,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 				});
 				return { summary: await api.memo<string>(ACCOUNT_MEMO, text, context) };
 			} catch (error) {
-				// Pi Durable then writes its own summary, as without Live Ledger; the fold records the cut as not Live Ledger's.
+				// Pi Durable then writes its own summary, as without Live Ledger; the fold records the boundary as not Live Ledger's.
 				log(`live ledger: the account was not written, Pi Durable writes its own summary: ${message(error)}`);
 				return undefined;
 			}
@@ -1082,7 +1082,7 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	});
 
 	// ── 9.3: the two asks ──────────────────────────────────────────────────────
-	const cutAtFor = (window: number): number => (settings.autoCut ? cutLine(window, settings) : window - DURABLE_RESERVE);
+	const boundaryAtFor = (window: number): number => (settings.autoCompact ? boundaryLine(window, settings) : window - DURABLE_RESERVE);
 	const generationHook = hook(GenerationTask, {
 		afterRun: (run) => ({ tasks: [runEndTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
 		beforeRequest: async (request, api, context) => {
@@ -1099,17 +1099,17 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	async function ask(messages: readonly Message[], api: HookApi, context: Context): Promise<string | undefined> {
 		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
 		const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context));
-		// A cut is a compaction whose text is Live Ledger's account. A rewind is not a cut and is followed by no ask.
-		const cut = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
+		// The ask follows a compaction whose text is Live Ledger's account. A rewind is not one and is followed by no ask.
+		const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
-		if (cut !== undefined) {
-			if (!answeredAfter(Number(cut.id))) {
-				return "[live ledger] Your context was cut. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings.";
+		if (compaction !== undefined) {
+			if (!answeredAfter(Number(compaction.id))) {
+				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings.";
 			}
 			const boundary = ledger.boundaries.at(-1);
-			if (boundary !== undefined && boundary.entry === Number(cut.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
+			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
 				const unread = [...new Set(boundary.reading.filter((listed) => !listed.read).map((listed) => listed.path))];
-				return `[live ledger] Your answer after the cut repeated the account, or came before you opened these listed documents: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.`;
+				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.`;
 			}
 		}
 		// For a note: the request's newest assistant message names the model; its usage plus what came after is the context.
@@ -1119,12 +1119,12 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		const window = api.models.getModel(newest.provider, newest.model)?.contextWindow ?? 0;
 		if (!(window > 0)) return undefined;
 		const tokens = calculateContextTokens(newest.usage) + messages.slice(at + 1).reduce((sum, item) => sum + estimateMessageTokens(item), 0);
-		const cutAt = cutAtFor(window);
-		if (tokens < cutAt - settings.noteWindowTokens) return undefined;
+		const boundaryAt = boundaryAtFor(window);
+		if (tokens < boundaryAt - settings.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(cutAt)} it is cut: you keep the last ${numbers(settings.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down what only you know and the account cannot hold: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. Call ledger_note with it. It comes back to you word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(settings.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down what only you know and the account cannot hold: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. Call ledger_note with it. It comes back to you word for word.`;
 		}
-		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The cut comes at ${numbers(cutAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
+		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
 
 	// ── 9.6: the two tools ─────────────────────────────────────────────────────
@@ -1148,15 +1148,15 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			const newest = (await read({ order: "descending" }, 200, undefined as never)).items.map(lite).find((entry) => entry.kind === "pi.assistant" && entry.usage !== undefined);
 			if (newest?.usage !== undefined) contextTokens = newest.usage.input + newest.usage.cacheRead + newest.usage.cacheWrite;
 			const window = agent.model === undefined ? 0 : (api.models.getModel(agent.model.provider, agent.model.modelId)?.contextWindow ?? 0);
-			const cutAt = window > 0 ? cutAtFor(window) : null;
-			const facts = { context_tokens: contextTokens, note_asked_from: cutAt === null ? null : cutAt - settings.noteWindowTokens, cut_at: cutAt, note_saved_chars: ledger.note?.words.length ?? 0 };
+			const boundaryAt = window > 0 ? boundaryAtFor(window) : null;
+			const facts = { context_tokens: contextTokens, note_asked_from: boundaryAt === null ? null : boundaryAt - settings.noteWindowTokens, boundary_at: boundaryAt, note_saved_chars: ledger.note?.words.length ?? 0 };
 			return { output: [{ type: "text", text: `${text}\n${JSON.stringify(facts)}` }] };
 		},
 	});
 	const noteTool = defineTool({
 		name: LEDGER_NOTE_TOOL,
 		description:
-			"Save a note to yourself for after your context is cut: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. The live ledger already keeps what was asked, corrected, promised and written, so do not repeat those.",
+			"Save a note to yourself for after your context is compacted: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. The live ledger already keeps what was asked, corrected, promised and written, so do not repeat those.",
 		parameters: { type: "object", properties: { note: { type: "string", minLength: 1 } }, required: ["note"], additionalProperties: false } as const,
 		replay: "safe",
 		execute: async (input: unknown, api: ToolExecutionApi, context: Context) => {
@@ -1166,10 +1166,10 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			await api.commit(async (tx) => {
 				((await tx.doc(doc, api.conversationId)) as Record<string, JsonValue>).note = { words: note, callId: api.callId, at: api.now(), entry: null, tokens: null };
 			}, context);
-			return { output: [{ type: "text", text: `Note saved (${note.length} characters). It comes back to you word for word after the cut. Keep working; write a new one if your work moves on.` }] };
+			return { output: [{ type: "text", text: `Note saved (${note.length} characters). It comes back to you word for word after the boundary. Keep working; write a new one if your work moves on.` }] };
 		},
 	});
 
-	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, cutHook], tasks: [start, fold] });
+	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook], tasks: [start, fold] });
 	return { extension, syncFile, begin, doc, start, fold };
 }

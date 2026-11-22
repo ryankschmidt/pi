@@ -1,4 +1,4 @@
-// Where a rewind forks. ThroughLine names the first turn to cut by its turn ref, verbatim; the fork is one Durable fork
+// Where a rewind forks. ThroughLine names the first turn to remove by its turn ref, verbatim; the fork is one Durable fork
 // made from the owner of the entry just before that turn's user entry, so every rewind to one message is a sibling with
 // the same parent and fork entry, never a chain. Nothing is deleted: every branch stays in the store with its parent.
 // This file also owns the carried-ids document, because carried threads keep stock-era turn refs that a rewind reads.
@@ -52,22 +52,22 @@ export type Rewound = {
  * `fork: "asOf"`, so the fork starts from the ledger as it was stored at the entry it forks at (live-ledger.ts).
  */
 export async function rewind(harness: Harness, from: Conversation, before: string, context: Context): Promise<Rewound> {
-	const cut = await resolveUserEntry(harness, from, before, context);
-	const previous = (await from.entries({ order: "descending", maxEntryId: (cut.id - 1) as EntryId }, 1, undefined, context)).items[0];
+	const first = await resolveUserEntry(harness, from, before, context);
+	const previous = (await from.entries({ order: "descending", maxEntryId: (first.id - 1) as EntryId }, 1, undefined, context)).items[0];
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
 	// lose it; the calling conversation's current instructions go into the fork's creating commit.
 	const agent = { instructions: (await from.agent(context)).instructions ?? null };
 	const fork =
 		previous === undefined
 			? // The first message: fork at it and start an empty context in the same creating commit, so the fork keeps its
-				// parent edge and no crash can leave it showing the cut message to the model.
-				await (await ownerOf(harness, cut, context)).fork(
-					cut.id,
+				// parent edge and no crash can leave it showing the removed message to the model.
+				await (await ownerOf(harness, first, context)).fork(
+					first.id,
 					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => tx.appendEntry(ResetEntry, id, { head: "self" }).then(() => undefined) },
 					context,
 				)
 			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent }, context);
-	const at = previous ?? cut;
+	const at = previous ?? first;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {
 		conversationId: Number(fork.id),

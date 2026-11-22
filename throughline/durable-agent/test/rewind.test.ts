@@ -1,4 +1,4 @@
-// Where a rewind forks (rewind.ts), on a real Durable store: from the owner of the entry before the cut user entry, so
+// Where a rewind forks (rewind.ts), on a real Durable store: from the owner of the entry before the removed user entry, so
 // many forks start from one turn as siblings; at the first message with a reset in the fork's creating commit; through
 // a carried store's stock ids; refused, creating nothing, when the turn ref is not a visible user entry or is ambiguous.
 import assert from "node:assert/strict";
@@ -236,7 +236,7 @@ test("after many rewinds the store's conversations table is one connected record
 	}
 	assert.deepEqual(byId.get(f1.conversationId)?.parent, byId.get(f2.conversationId)?.parent, "F1 and F2 are siblings from one turn");
 	assert.equal(Number(byId.get(f3.conversationId)?.parent?.conversationId), f2.conversationId, "F3 names F2");
-	assert.equal(Number(byId.get(f3.conversationId)?.parent?.at), delta.answer, "F3 forks at the answer before the cut question");
+	assert.equal(Number(byId.get(f3.conversationId)?.parent?.at), delta.answer, "F3 forks at the answer before the removed question");
 	for (const entry of start.entries) assert.ok(end.entries.includes(entry), `entry ${entry} is still in the store with its owner`);
 	assert.equal(new Set(end.entries).size, end.entries.length, "every entry is stored once");
 });

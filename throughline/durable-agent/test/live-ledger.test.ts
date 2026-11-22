@@ -14,7 +14,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { type Conversation, type ConversationId, defineDoc, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
 import { admit, textSha256 } from "../src/program.ts";
-import { compactionSettings, cutLine, harnessSettings } from "../src/setup.ts";
+import { compactionSettings, boundaryLine, harnessSettings } from "../src/setup.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
@@ -103,60 +103,60 @@ test("(b, widened) a folded run's end, started again after a reopen, sends no re
 	assert.deepEqual(await w.harness.snapshot(w.ledger.queue, w.root.id, context), { runs: [], task: null }, "the queue is empty and names no fold");
 });
 
-test("(c) the compaction getter: each model's cut line, no overrides without autoCut, today's settings without cut settings", () => {
+test("(c) the compaction getter: each model's boundary line, no overrides without autoCompact, today's settings without boundary settings", () => {
 	const settings = SettingsManager.inMemory({ compaction: { reserveTokens: 9000, modelOverrides: { "a/b": { reserveTokens: 7000 } } } });
 	const models = () => [
 		{ provider: "p", id: "big", contextWindow: 872000 },
 		{ provider: "p", id: "small", contextWindow: 200000 },
 		{ provider: "p", id: "unknown", contextWindow: 0 },
 	];
-	const cut = { autoCut: true, cutTokens: 500000, cutFraction: 0.75, keepRecentTokens: 20000, models };
-	assert.equal(cutLine(872000, cut), 500000);
-	assert.equal(cutLine(200000, cut), 150000);
-	assert.deepEqual(harnessSettings(settings, cut).compaction, {
+	const boundary = { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, keepRecentTokens: 20000, models };
+	assert.equal(boundaryLine(872000, boundary), 500000);
+	assert.equal(boundaryLine(200000, boundary), 150000);
+	assert.deepEqual(harnessSettings(settings, boundary).compaction, {
 		enabled: true,
 		backgroundTokens: 0,
 		keepRecentTokens: 20000,
 		reserveTokens: 16384,
 		modelOverrides: { "p/big": { reserveTokens: 372000 }, "p/small": { reserveTokens: 50000 } },
 	});
-	assert.deepEqual(harnessSettings(settings, { ...cut, autoCut: false }).compaction, { enabled: true, backgroundTokens: 0, keepRecentTokens: 20000, reserveTokens: 16384 });
-	// Without cut settings (Live Ledger absent or switched off): exactly what the program does today.
+	assert.deepEqual(harnessSettings(settings, { ...boundary, autoCompact: false }).compaction, { enabled: true, backgroundTokens: 0, keepRecentTokens: 20000, reserveTokens: 16384 });
+	// Without boundary settings (Live Ledger absent or switched off): exactly what the program does today.
 	assert.deepEqual(harnessSettings(settings).compaction, compactionSettings(settings));
 	assert.deepEqual(harnessSettings(settings, undefined).compaction, compactionSettings(settings));
 });
 
-test("(d, e) a cut carries Live Ledger's account, no model writes a summary, and the agent is asked what jumps out until it answers", async () => {
+test("(d, e) a compaction carries Live Ledger's account, no model writes a summary, and the agent is asked what jumps out until it answers", async () => {
 	const w = await world({ settings: { keepRecentTokens: 400 } });
 	await w.say("First, list the files in the store folder.");
 	await w.say("Then tell me which is the largest.");
 	await w.compact("check the tests before anything else");
-	const cut = (await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!;
-	assert.ok(cut, "a pi.compaction entry");
-	const account = textOf(cut);
+	const compaction = (await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!;
+	assert.ok(compaction, "a pi.compaction entry");
+	const account = textOf(compaction);
 	assert.ok(account.includes(MARK), account.slice(0, 200));
 	assert.ok(account.includes("Ryan typed with this compact: check the tests before anything else"));
 	assert.ok(account.includes("sender not recorded: First, list the files in the store folder."), "the ask in the sender's exact words");
-	assert.ok(account.includes("J · You wrote no note before this cut."));
+	assert.ok(account.includes("J · You wrote no note before this boundary."));
 	assert.ok(account.includes("shape statements: not on this host"));
 	assert.equal(w.summaries(), 0, "the faux provider received no request with the summarizer's system prompt");
 
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.ok(lastText(w.requests[asked]!).startsWith("[live ledger] Your context was cut. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings."));
+	assert.ok(lastText(w.requests[asked]!).startsWith("[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings."));
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
 	assert.equal(lastText(w.requests[next]!), "and now the smallest");
 	const ledger = await w.doc();
 	const boundary = ledger.boundaries.at(-1)!;
-	assert.deepEqual([boundary.entry, boundary.reason, boundary.byLiveLedger, boundary.secondAsk], [Number(cut.id), "manual", true, "none"]);
+	assert.deepEqual([boundary.entry, boundary.reason, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), "manual", true, "none"]);
 	assert.equal(boundary.answer?.ownWords, 0.9);
 	assert.equal(fileOf(w).lastAccount, account, "the file beside the store carries the account as the agent received it");
 });
 
-test("an answer after a cut that JEV reads as a repeat is asked for once more, and never a third time", async () => {
+test("an answer after a compaction that JEV reads as a repeat is asked for once more, and never a third time", async () => {
 	const w = await world({ settings: { keepRecentTokens: 400 }, jev: fakeJev((q) => (q === "one_task" ? 0.9 : q === "own_words" ? 0.2 : 0.1)) });
 	await w.say("First, list the files in the store folder.");
 	await w.say("Then tell me which is the largest.");
@@ -165,15 +165,15 @@ test("an answer after a cut that JEV reads as a repeat is asked for once more, a
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
 	const second = w.requests.length;
 	await w.say("go on");
-	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the cut repeated the account, or came before you opened these listed documents: none. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.");
+	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: none. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.");
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
 	const third = w.requests.length;
 	await w.say("and again");
 	assert.equal(lastText(w.requests[third]!), "and again");
 });
 
-test("(f) the agent is asked for a note near the cut line, ledger_note saves it, and it is in the next account byte for byte", async () => {
-	// Asked from 2,200 tokens before the cut line of 2,250 (75 percent of 3,000): from a context of 50 tokens.
+test("(f) the agent is asked for a note near the boundary line, ledger_note saves it, and it is in the next account byte for byte", async () => {
+	// Asked from 2,200 tokens before the boundary line of 2,250 (75 percent of 3,000): from a context of 50 tokens.
 	const w = await world({ settings: { keepRecentTokens: 400, noteWindowTokens: 2200 } });
 	const note = "I am halfway through entry 7.\n  Check the lock file first — it was stale twice.";
 	await w.say("First, list the files in the store folder.");
@@ -185,18 +185,18 @@ test("(f) the agent is asked for a note near the cut line, ledger_note saves it,
 	const asked = w.requests.length;
 	await w.say("Keep going.");
 	const ask = lastText(w.requests[asked]!);
-	assert.match(ask, /^\[live ledger\] Your context is at [\d,]+ tokens\. At 2,250 it is cut: you keep the last 400 tokens word for word and get the ledger's account of everything before them\. /);
+	assert.match(ask, /^\[live ledger\] Your context is at [\d,]+ tokens\. At 2,250 it is compacted: you keep the last 400 tokens word for word and get the ledger's account of everything before them\. /);
 	assert.ok(ask.endsWith("Call ledger_note with it. It comes back to you word for word."));
 	const results = (await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
 	const view = results.find((text) => text.startsWith("LIVE LEDGER · as of entry "))!;
 	assert.ok(view, results.join("\n---\n").slice(0, 400));
 	assert.ok(view.includes("A · STILL OPEN — asked for and not reported done"));
-	const facts = JSON.parse(view.split("\n").at(-1)!) as { context_tokens: number; note_asked_from: number; cut_at: number; note_saved_chars: number };
-	assert.deepEqual([facts.note_asked_from, facts.cut_at, facts.note_saved_chars], [50, 2250, 0]);
+	const facts = JSON.parse(view.split("\n").at(-1)!) as { context_tokens: number; note_asked_from: number; boundary_at: number; note_saved_chars: number };
+	assert.deepEqual([facts.note_asked_from, facts.boundary_at, facts.note_saved_chars], [50, 2250, 0]);
 	assert.ok(facts.context_tokens > 0);
-	assert.ok(results.includes(`Note saved (${note.length} characters). It comes back to you word for word after the cut. Keep working; write a new one if your work moves on.`));
+	assert.ok(results.includes(`Note saved (${note.length} characters). It comes back to you word for word after the boundary. Keep working; write a new one if your work moves on.`));
 	// The request after the note carries the second form.
-	assert.ok(lastText(w.requests.at(-1)!).startsWith(`[live ledger] Your note is saved (${note.length} characters). The cut comes at 2,250 tokens.`));
+	assert.ok(lastText(w.requests.at(-1)!).startsWith(`[live ledger] Your note is saved (${note.length} characters). The boundary comes at 2,250 tokens.`));
 	assert.equal((await w.doc()).note?.words, note);
 	await w.compact();
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction" && textOf(entry).includes(MARK)));
@@ -272,11 +272,11 @@ test("(h) with the module folder absent the add-on has no hook and no tool, one 
 	assert.deepEqual([w.ledger.extension.tools, w.ledger.extension.hooks], [undefined, undefined]);
 	// Its two task names stay defined, as tasks that end at once (a store may still hold one from an earlier start).
 	assert.deepEqual(w.ledger.extension.tasks?.map((task) => task.definition.name), ["liveledger.fold-start", "liveledger.fold"]);
-	assert.equal(w.ledger.cut, undefined);
+	assert.equal(w.ledger.boundary, undefined);
 	assert.equal(w.ledger.syncFile, undefined);
 	assert.deepEqual(w.ledger.readOnlyTools, []);
 	const settings = SettingsManager.inMemory({});
-	assert.deepEqual(harnessSettings(settings, w.ledger.cut).compaction, compactionSettings(settings));
+	assert.deepEqual(harnessSettings(settings, w.ledger.boundary).compaction, compactionSettings(settings));
 	// The agent runs as it does today: an answer, no document, no file.
 	assert.equal((await w.say("hello")).status, "done");
 	assert.ok(!existsSync(w.file));
@@ -286,18 +286,18 @@ test("(h) with the module folder absent the add-on has no hook and no tool, one 
 test("the settings file: enabled false is the whole off switch; a wrong value takes its default with one line", async () => {
 	const off = await world({ settings: { enabled: false } });
 	assert.equal(off.ledger.missing, "live ledger is switched off in its settings file");
-	assert.equal(off.ledger.cut, undefined);
+	assert.equal(off.ledger.boundary, undefined);
 	assert.equal(off.ledger.extension.hooks, undefined);
-	const odd = await world({ settings: { cutTokens: 12, cutFraction: 2, autoCut: "yes", keepRecentTokens: 4000 } });
-	assert.deepEqual(odd.ledger.cut, { autoCut: true, cutTokens: 500000, cutFraction: 0.75, keepRecentTokens: 4000 });
+	const odd = await world({ settings: { boundaryTokens: 12, boundaryFraction: 2, autoCompact: "yes", keepRecentTokens: 4000 } });
+	assert.deepEqual(odd.ledger.boundary, { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, keepRecentTokens: 4000 });
 	assert.deepEqual(odd.logs.map((line) => line.replace(/ in .*$/, "")).sort(), [
-		"live ledger settings: autoCut is not a boolean; its default is used",
-		"live ledger settings: cutFraction is not a number above 0 and at most 1; its default is used",
-		"live ledger settings: cutTokens is not an integer of 1,000 or more; its default is used",
+		"live ledger settings: autoCompact is not a boolean; its default is used",
+		"live ledger settings: boundaryFraction is not a number above 0 and at most 1; its default is used",
+		"live ledger settings: boundaryTokens is not an integer of 1,000 or more; its default is used",
 	]);
 });
 
-test("(i) a beforeCompact that throws leaves the model's own summary, and the fold records the cut as not Live Ledger's", async () => {
+test("(i) a beforeCompact that throws leaves the model's own summary, and the fold records the compaction as not Live Ledger's", async () => {
 	const w = await world({ settings: { keepRecentTokens: 400 } });
 	await w.say("First, list the files in the store folder.");
 	await w.say("Then tell me which is the largest.");
@@ -306,9 +306,9 @@ test("(i) a beforeCompact that throws leaves the model's own summary, and the fo
 		((await tx.doc(w.ledger.doc!, w.root.id)) as Record<string, unknown>).items = 5;
 	}, context);
 	await w.compact();
-	const cut = (await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!;
-	assert.ok(textOf(cut).includes("A summary the model wrote."));
-	assert.ok(!textOf(cut).includes(MARK));
+	const compaction = (await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!;
+	assert.ok(textOf(compaction).includes("A summary the model wrote."));
+	assert.ok(!textOf(compaction).includes(MARK));
 	assert.equal(w.summaries(), 1);
 	assert.ok(w.logs.some((line) => line.startsWith("live ledger: the account was not written, Pi Durable writes its own summary: ")), w.logs.join("\n"));
 	await w.root.commit(async (tx) => {
@@ -316,8 +316,8 @@ test("(i) a beforeCompact that throws leaves the model's own summary, and the fo
 	}, context);
 	await w.say("carry on");
 	const boundary = (await w.doc()).boundaries.at(-1)!;
-	assert.deepEqual([boundary.entry, boundary.byLiveLedger], [Number(cut.id), false]);
-	assert.equal(lastText(w.requests.at(-1)!), "carry on", "no ask after a cut that is not Live Ledger's");
+	assert.deepEqual([boundary.entry, boundary.byLiveLedger], [Number(compaction.id), false]);
+	assert.equal(lastText(w.requests.at(-1)!), "carry on", "no ask after a compaction that is not Live Ledger's");
 });
 
 test("a fold in a conversation a task owns (a sub-agent) keeps its own document and never writes the thread's file", async () => {
@@ -398,11 +398,11 @@ test("ruling 1: with a broker that never answers, the next message is placed at 
 	assert.equal(await w.foldOf(), fold, "the same fold is still waiting; the second run is queued behind it");
 	assert.deepEqual((await w.harness.snapshot(w.ledger.queue, w.root.id, context))?.runs.length, 2);
 	assert.equal(await w.doc(), undefined, "nothing was folded");
-	// A cut does not wait on it either: the account carries both messages whole, as not yet read by JEV.
+	// A compaction does not wait on it either: the account carries both messages whole, as not yet read by JEV.
 	await w.say("gamma: and the smallest.", w.root, OPERATOR, { fold: false });
-	const cutStart = Date.now();
+	const compactStart = Date.now();
 	await w.compact();
-	assert.ok(Date.now() - cutStart < 1000, "the cut did not wait for the fold");
+	assert.ok(Date.now() - compactStart < 1000, "the compaction did not wait for the fold");
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 	assert.ok(account.includes(MARK));
 	const lines = account.split("\n");
@@ -469,7 +469,7 @@ test("ruling 1: when JEV does not answer for a run, the runs queued behind it in
 	assert.ok(!w.jev.seen.some((request) => request.state.includes("beta:") || request.state.includes("gamma:")), "the runs behind it were not asked about");
 	const queue = await w.harness.snapshot(w.ledger.queue, w.root.id, context);
 	assert.deepEqual([queue?.runs.length, queue?.task], [2, null], "they stay queued, and no fold is left asking");
-	// A cut now carries all three messages whole: one pending, two not yet read.
+	// A compaction now carries all three messages whole: one pending, two not yet read.
 	// The broker is back; the next run end's fold reads the new run first, then the three before it, oldest first.
 	w.jev.refusing = false;
 	w.jev.before = undefined;
@@ -504,9 +504,9 @@ test("ruling 7: an explicit abort ends the fold as aborted; its runs stay queued
 	assert.deepEqual(ledger.pending, []);
 });
 
-// ─── Round 6: the cut ─────────────────────────────────────────────────────────────────────────────────────────────
+// ─── Round 6: the compaction ─────────────────────────────────────────────────────────────────────────────────────────────
 
-test("a cut's reading list ends its asking at the first request JEV does not answer: one request's tries, not one per batch", { timeout: 60_000 }, async () => {
+test("a compaction's reading list ends its asking at the first request JEV does not answer: one request's tries, not one per batch", { timeout: 60_000 }, async () => {
 	// 281 shape statements are eight requests of 40; six go out at once.
 	const shapes = mkdtempSync(join(tmpdir(), "live-ledger-shapes-"));
 	for (let n = 0; n < 281; n++) writeFileSync(join(shapes, `SHAPE-2026-01-01-ryan-rule-${String(n).padStart(3, "0")}.yaml`), `status: shape statement\nstatement: |\n  Rule ${n}: keep the exact words.\n`);
@@ -523,9 +523,9 @@ test("a cut's reading list ends its asking at the first request JEV does not ans
 		// Six requests were sent, each tried three times (the module's tries, with its one- and two-second waits); the
 		// other two were never sent.
 		assert.equal(w.jev.seen.length - before, 18);
-		assert.ok(took < 6000, `the cut took ${took} ms`);
+		assert.ok(took < 6000, `the compaction took ${took} ms`);
 		const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
-		assert.ok(account.includes(MARK), "the cut is still Live Ledger's account");
+		assert.ok(account.includes(MARK), "the compaction is still Live Ledger's account");
 		assert.ok(account.includes("shape statements: JEV did not answer"));
 		assert.ok(account.includes("Ryan: First, list the files in the store folder."));
 		assert.equal(w.summaries(), 0);
@@ -540,7 +540,7 @@ test("a reading list that cannot be picked does not cost the account", async () 
 	writeFileSync(named, "the plan\n");
 	await w.say(`First, read ${named} in full.`, w.root, OPERATOR);
 	await w.say("Then tell me which step is the largest.", w.root, OPERATOR);
-	// The named document can no longer be read when the cut comes.
+	// The named document can no longer be read when the compaction comes.
 	chmodSync(named, 0o000);
 	try {
 		await w.compact();
@@ -552,7 +552,7 @@ test("a reading list that cannot be picked does not cost the account", async () 
 	assert.match(account, /\nreading list: not picked \(EACCES[^\n]*\)\n/);
 	assert.ok(account.includes(`Ryan: First, read ${named} in full.`));
 	assert.equal(w.summaries(), 0, "no model wrote a summary");
-	assert.ok(w.logs.some((line) => line.startsWith("live ledger: the reading list was not picked for this cut: ")));
+	assert.ok(w.logs.some((line) => line.startsWith("live ledger: the reading list was not picked for this boundary: ")));
 });
 
 // ─── Round 6, ruling 4: the thread's file ─────────────────────────────────────────────────────────────────────────
@@ -694,18 +694,18 @@ test("ruling 4: a kill after the fold's commit leaves no file; the next start wr
 	assert.equal(readFileSync(w.file, "utf8"), written);
 });
 
-test("ruling 5: a kill in the middle of a cut (the account stored, the cut not placed) resumes to one cut that carries the pending message whole", { timeout: 60_000 }, async () => {
-	const root = await killed("cut", "before-placement");
+test("ruling 5: a kill in the middle of a compaction (the account stored, the compaction not placed) resumes to one compaction that carries the pending message whole", { timeout: 60_000 }, async () => {
+	const root = await killed("compaction", "before-placement");
 	const w = await world({ root });
 	const before = await w.entries();
-	assert.equal(before.filter((entry) => entry.kind === "pi.compaction").length, 0, "the cut was not placed");
+	assert.equal(before.filter((entry) => entry.kind === "pi.compaction").length, 0, "the compaction was not placed");
 	const pending = (await w.doc()).pending;
 	assert.equal(pending.length, 1);
 	w.harness.resume();
 	await w.root.waitForIdle(context);
-	const cuts = (await w.entries()).filter((entry) => entry.kind === "pi.compaction");
-	assert.equal(cuts.length, 1, "one cut");
-	const account = textOf(cuts[0]);
+	const compactions = (await w.entries()).filter((entry) => entry.kind === "pi.compaction");
+	assert.equal(compactions.length, 1, "one compaction");
+	const account = textOf(compactions[0]);
 	assert.equal(account.split(MARK).length - 1, 1);
 	assert.equal(w.summaries(), 0, "no model wrote a summary");
 	const lines = account.split("\n");
@@ -717,12 +717,12 @@ test("ruling 5: a kill in the middle of a cut (the account stored, the cut not p
 	assert.deepEqual(lines.slice(at + 1, at + 3), [`[entry ${second}] Ryan: Then tell me which is the largest.`, "Never delete one."]);
 	// The resumed context: the account first, then the entries kept word for word.
 	const view = await w.root.context(context);
-	assert.equal(Number(view.head?.id), Number(cuts[0]!.id));
+	assert.equal(Number(view.head?.id), Number(compactions[0]!.id));
 	const first = view.messages[0] as { role: string; content: { text: string }[] };
 	assert.deepEqual([first.role, first.content[0]!.text], ["user", account]);
 	// And the agent is asked what jumps out on its next request.
 	await w.say("carry on", w.root, OPERATOR);
-	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Your context was cut."));
+	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Your context was compacted."));
 });
 
 // ─── Round 7 (the second outside check): pacing, what a pass reads, a rewind that never fails, a slow broker ────────
@@ -815,7 +815,7 @@ test("round 7, change 1: a pass reads only the entries of the runs it records or
 	assert.equal(back.items.filter((item) => item.kind === "ask").length, 7);
 });
 
-// A cut with a broker that is slow and still answers. The requests go through the module's own post (fetch with a
+// A compaction with a broker that is slow and still answers. The requests go through the module's own post (fetch with a
 // timeout a try) to a real endpoint; only the timeout is scaled, 400 ms for the module's 30,000, so "just under the
 // timeout" is 300 ms. The tries, the 1 and 2 second waits between them and the six at once are the module's own.
 async function slowBroker() {
@@ -857,8 +857,8 @@ async function slowBroker() {
 	return broker;
 }
 
-/** One cut whose reading list is `shapes` shape statements (40 a request), asked of `broker` through the module's post. */
-async function slowCut(shapes: number, broker: Awaited<ReturnType<typeof slowBroker>>): Promise<{ took: number; account: string }> {
+/** One compaction whose reading list is `shapes` shape statements (40 a request), asked of `broker` through the module's post. */
+async function slowCompaction(shapes: number, broker: Awaited<ReturnType<typeof slowBroker>>): Promise<{ took: number; account: string }> {
 	const dir = mkdtempSync(join(tmpdir(), "live-ledger-shapes-"));
 	for (let n = 0; n < shapes; n++) writeFileSync(join(dir, `SHAPE-2026-01-01-ryan-rule-${String(n).padStart(3, "0")}.yaml`), `status: shape statement\nstatement: |\n  Rule ${n}: keep the exact words.\n`);
 	try {
@@ -877,42 +877,42 @@ async function slowCut(shapes: number, broker: Awaited<ReturnType<typeof slowBro
 }
 const READ_SHAPE = /\nREAD [^\n]*SHAPE-2026-01-01-ryan-rule-\d+\.yaml \| shape statement, JEV scored 1\.0 of 4 for this work \|/;
 
-test("round 7, change 3: a broker that answers each request just under the timeout: the six requests of a cut's reading list are asked at once and the cut waits one answer", { timeout: 60_000 }, async () => {
+test("round 7, change 3: a broker that answers each request just under the timeout: the six requests of a compaction's reading list are asked at once and the compaction waits one answer", { timeout: 60_000 }, async () => {
 	const broker = await slowBroker();
 	try {
 		// 240 shape statements are six requests of 40: as many as the reading list makes from the corpora on this Mac today.
-		const cut = await slowCut(240, broker);
+		const compaction = await slowCompaction(240, broker);
 		assert.equal(broker.received, 6);
 		assert.equal(broker.heldAtFirstAnswer, 6, "all six were with the broker before its first answer");
-		assert.ok(cut.took >= 300 && cut.took < 600, `the cut took ${cut.took} ms: one answer's time`);
-		assert.match(cut.account, READ_SHAPE);
+		assert.ok(compaction.took >= 300 && compaction.took < 600, `the compaction took ${compaction.took} ms: one answer's time`);
+		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
 	}
 });
 
-test("round 7, change 3: the longest a cut can wait for one request: two tries time out and the third is answered just under the timeout", { timeout: 60_000 }, async () => {
+test("round 7, change 3: the longest a compaction can wait for one request: two tries time out and the third is answered just under the timeout", { timeout: 60_000 }, async () => {
 	const broker = await slowBroker();
 	broker.unanswered = 2;
 	try {
-		const cut = await slowCut(240, broker);
+		const compaction = await slowCompaction(240, broker);
 		// 400 + 1,000 + 400 + 2,000 + 300 ms: with the module's 30-second timeout that is 30 + 1 + 30 + 2 + 30 = 93 seconds.
-		assert.ok(cut.took >= 4100 && cut.took < 4700, `the cut took ${cut.took} ms: one request's tries`);
-		assert.match(cut.account, READ_SHAPE);
+		assert.ok(compaction.took >= 4100 && compaction.took < 4700, `the compaction took ${compaction.took} ms: one request's tries`);
+		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
 	}
 });
 
-test("round 7, change 3: a seventh request waits for a second round, because the page sends six at once: the cut then waits two answers", { timeout: 60_000 }, async () => {
+test("round 7, change 3: a seventh request waits for a second round, because the page sends six at once: the compaction then waits two answers", { timeout: 60_000 }, async () => {
 	const broker = await slowBroker();
 	try {
 		// 241 shape statements are seven requests.
-		const cut = await slowCut(241, broker);
+		const compaction = await slowCompaction(241, broker);
 		assert.equal(broker.received, 7);
 		assert.equal(broker.heldAtFirstAnswer, 6);
-		assert.ok(cut.took >= 600 && cut.took < 900, `the cut took ${cut.took} ms: two answers' time`);
-		assert.match(cut.account, READ_SHAPE);
+		assert.ok(compaction.took >= 600 && compaction.took < 900, `the compaction took ${compaction.took} ms: two answers' time`);
+		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
 	}
@@ -975,14 +975,14 @@ test("round 8: a store with no entry at first load: the ledger begins with the t
 	assert.ok(account.includes("your first answer of this session [entry "));
 });
 
-test("round 8: a cut carries the messages typed before the ledger began, whole, under their own heading, and asks JEV nothing about them", async () => {
+test("round 8: a compaction carries the messages typed before the ledger began, whole, under their own heading, and asks JEV nothing about them", async () => {
 	// A shape corpus on this host, so a reading list would be asked for if there were anything to score it against.
 	const shapes = mkdtempSync(join(tmpdir(), "live-ledger-shapes-"));
 	writeFileSync(join(shapes, "SHAPE-2026-01-01-ryan-rule-000.yaml"), "status: shape statement\nstatement: |\n  Keep the exact words.\n");
 	try {
 		const { w, newest } = await loadedLater({ settings: { keepRecentTokens: 400, shapes } });
 		const entries = await w.entries();
-		// A cut before any run has ended since: the ledger holds nothing yet.
+		// A compaction before any run has ended since: the ledger holds nothing yet.
 		await w.compact();
 		const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 		assert.ok(account.includes(MARK), account);
@@ -996,7 +996,7 @@ test("round 8: a cut carries the messages typed before the ledger began, whole, 
 		assert.equal(w.jev.seen.length, 0);
 		assert.ok(account.includes("no open work to score against"));
 		assert.equal(w.summaries(), 0);
-		// After a run, the next cut carries them again, with the new run's ask from the ledger.
+		// After a run, the next compaction carries them again, with the new run's ask from the ledger.
 		await w.say("delta: count the lines.", w.root, OPERATOR);
 		const asked = w.jev.seen.length;
 		await w.compact();
@@ -1028,7 +1028,7 @@ test("round 8: ledger_view says where the ledger began and lists none of the ear
 	);
 	await w.say("epsilon: show me the ledger.", w.root, OPERATOR);
 	const view = textOf((await w.entries()).find((entry) => entry.kind === "pi.tool" && textOf(entry).startsWith("LIVE LEDGER · as of entry")) ?? (await w.entries()).findLast((entry) => textOf(entry).includes("LIVE LEDGER · as of entry")));
-	assert.ok(view.includes(`BEFORE THE LEDGER BEGAN — what was typed at or before entry ${newest} was typed before the ledger began on this thread and not read by JEV; it is not listed here: the account at a cut carries those messages whole, and search_history finds each by its entry number`), view);
+	assert.ok(view.includes(`BEFORE THE LEDGER BEGAN — what was typed at or before entry ${newest} was typed before the ledger began on this thread and not read by JEV; it is not listed here: the account at a boundary carries those messages whole, and search_history finds each by its entry number`), view);
 	for (const text of EARLIER) assert.ok(!view.includes(text), view);
 	// A rewind to before "delta" forks at an entry from before the ledger began: the fork has no ledger of the removed
 	// work, nothing is asked at the rewind, and the ledger its first run begins is the store's, from the same entry.
@@ -1083,8 +1083,8 @@ test("round 8: when the start step did not record it, the first run end does: th
 // Ledger has no part in a rewind: Pi Durable gives the fork the ledger document as it was stored at the entry the fork
 // was made at, so the fork's ledger holds nothing from above that entry.
 
-/** The entry just before the cut message: the newest entry the fork still shows. */
-const pointBefore = (entries: EntryRecord[], cut: number) => Number(entries.findLast((entry) => Number(entry.id) < cut)?.id ?? 0);
+/** The entry just before the removed message: the newest entry the fork still shows. */
+const pointBefore = (entries: EntryRecord[], removed: number) => Number(entries.findLast((entry) => Number(entry.id) < removed)?.id ?? 0);
 /** Every text a request carries, joined: what the model was sent. */
 const sentText = (messages: Parameters<typeof lastText>[0]) => JSON.stringify(messages);
 /** A ledger's asks in the order they were typed. */
@@ -1092,16 +1092,16 @@ const asks = (ledger: Ledger) => ledger.items.filter((item) => item.kind === "as
 /** A broker under which a run's report closes every open ask it is asked about. */
 const closing = (q: string) => (q === "one_task" || q === "own_words" || q === "mentions" || q === "says_done" ? 0.9 : 0.1);
 
-test("round 10: a rewind appends nothing: the fork ends at the entry before the cut message, and the next request ends with the next message", async () => {
+test("round 10: a rewind appends nothing: the fork ends at the entry before the removed message, and the next request ends with the next message", async () => {
 	const w = await world();
 	for (const text of ["alpha: list the files.", "beta: name the largest.", "gamma: name the smallest."]) await w.say(text, w.root, OPERATOR);
 	const rootEntries = await w.entries();
-	const cut = userEntry(rootEntries, "gamma: name the smallest.");
+	const removed = userEntry(rootEntries, "gamma: name the smallest.");
 	const asked = w.jev.seen.length;
-	const { next, rewound } = await w.rewind(w.root, cut);
+	const { next, rewound } = await w.rewind(w.root, removed);
 	const fork = await w.entries(next);
-	assert.deepEqual(fork.map((entry) => Number(entry.id)), rootEntries.filter((entry) => Number(entry.id) < cut).map((entry) => Number(entry.id)), "the fork shows the entries before the cut message and no other");
-	assert.equal(rewound.head, pointBefore(rootEntries, cut));
+	assert.deepEqual(fork.map((entry) => Number(entry.id)), rootEntries.filter((entry) => Number(entry.id) < removed).map((entry) => Number(entry.id)), "the fork shows the entries before the removed message and no other");
+	assert.equal(rewound.head, pointBefore(rootEntries, removed));
 	assert.equal(w.jev.seen.length, asked, "a rewind asks JEV nothing");
 	assert.deepEqual(w.logs, []);
 	const requests = w.requests.length;
@@ -1126,11 +1126,11 @@ test("round 10: the fork's ledger is the ledger as it was stored at the rewind p
 	const rootLedger = await w.doc();
 	assert.equal(rootLedger.items.find((item) => item.words === "alpha: list the files.")!.state, "reported_done", JSON.stringify(rootLedger.items));
 	const rootEntries = await w.entries();
-	const cut = userEntry(rootEntries, "gamma: name the smallest.");
-	const { next } = await w.rewind(w.root, cut);
+	const removed = userEntry(rootEntries, "gamma: name the smallest.");
+	const { next } = await w.rewind(w.root, removed);
 	const carried = await w.doc(next);
-	assert.deepEqual(carried, atPoint, "the document stored at the entry before the cut message");
-	assert.ok(carried.processedThrough <= pointBefore(rootEntries, cut));
+	assert.deepEqual(carried, atPoint, "the document stored at the entry before the removed message");
+	assert.ok(carried.processedThrough <= pointBefore(rootEntries, removed));
 	assert.ok(!JSON.stringify(carried).includes("gamma"));
 	assert.deepEqual(await w.doc(), rootLedger, "the conversation that was left keeps its own ledger");
 	assert.deepEqual([fileOf(w).conversationId, fileOf(w).runs], [Number(next.id), atPoint.runs], "the thread's file describes the fork");
@@ -1191,7 +1191,7 @@ test("round 10: a rewind to before the first message leaves the fork with no led
 	assert.ok(view.includes("LIVE LEDGER · as of entry") && !view.includes("alpha"), view);
 });
 
-test("round 10: messages rewound away that no fold had read (an aborted run, a run JEV did not answer) are in nothing the fork holds, and a later cut does not bring them back", async () => {
+test("round 10: messages rewound away that no fold had read (an aborted run, a run JEV did not answer) are in nothing the fork holds, and a later compaction does not bring them back", async () => {
 	const w = await world({ settings: { keepRecentTokens: 400 } });
 	await w.say("alpha: list the files.", w.root, OPERATOR);
 	await w.say("beta: name the largest.", w.root, OPERATOR);
@@ -1207,17 +1207,17 @@ test("round 10: messages rewound away that no fold had read (an aborted run, a r
 	assert.deepEqual(carried.pending, []);
 	for (const word of removed) assert.ok(!JSON.stringify(carried).includes(word), word);
 	for (const word of removed) assert.ok(!JSON.stringify(await w.entries(next)).includes(word), word);
-	// The thread goes on in the fork and is cut: the account is written from the fork's ledger and the fork's entries.
+	// The thread goes on in the fork and is compacted: the account is written from the fork's ledger and the fork's entries.
 	await w.say("epsilon: sort them.", next, OPERATOR);
 	await w.compact(undefined, next);
-	const cut = (await w.entries(next)).findLast((entry) => entry.kind === "pi.compaction")!;
-	const account = textOf(cut);
+	const compaction = (await w.entries(next)).findLast((entry) => entry.kind === "pi.compaction")!;
+	const account = textOf(compaction);
 	assert.ok(account.includes(MARK), account);
 	for (const word of removed) assert.ok(!account.includes(word), `${word}: ${account}`);
 	for (const word of ["alpha: list the files.", "beta: name the largest.", "epsilon: sort them."]) assert.ok(account.includes(word), `${word}: ${account}`);
 	const requests = w.requests.length;
 	await w.say("zeta: carry on.", next, OPERATOR);
-	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Your context was cut."), "the ask after a cut is unchanged");
+	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Your context was compacted."), "the ask after a compaction is unchanged");
 });
 
 test("round 10: a rewind reads the entries it reads without Live Ledger", async () => {
@@ -1240,7 +1240,7 @@ test("round 10: a rewind reads the entries it reads without Live Ledger", async 
 	const rewound = await rewind(w.harness, w.root, String(before), context);
 	assert.equal(scans.entriesRead(), baseline, "no entry is read for Live Ledger");
 	assert.equal(w.jev.seen.length, asked);
-	// The same answer as on a thread with no Live Ledger: the fork's head and its parent edge are the entry before the cut message.
+	// The same answer as on a thread with no Live Ledger: the fork's head and its parent edge are the entry before the removed message.
 	const plainPoint = pointBefore(await plain.entries(), plainBefore);
 	assert.deepEqual([without.head, without.parent.at], [plainPoint, plainPoint]);
 	const point = pointBefore(await w.entries(), before);
@@ -1257,7 +1257,7 @@ test("round 10: a rewind account an earlier version stored in a thread gets no a
 	const requests = w.requests.length;
 	await w.say("beta: name the largest.", w.root, OPERATOR);
 	assert.equal(lastText(w.requests[requests]!), "beta: name the largest.");
-	// That the fold does not read such an entry as a cut is the logic module's rule (its Facts test, from 0.5.2).
+	// That the fold does not read such an entry as a compaction is the logic module's rule (its Facts test, from 0.5.2).
 });
 
 /** The ledger document as 0.5.0 and 0.5.1 declared it: only its current value kept, copied whole into a fork. */
@@ -1301,21 +1301,21 @@ test("round 10: a kill before the commit that creates a rewind's fork leaves no 
 	assert.deepEqual(await conversations(), [Number(w.root.id)], "nothing was created");
 	assert.equal((await w.doc()).runs, 3);
 	const rootEntries = await w.entries();
-	const cut = userEntry(rootEntries, "gamma: name the smallest.");
-	const { next } = await w.rewind(w.root, cut);
-	assert.equal(Number((await w.entries(next)).at(-1)!.id), pointBefore(rootEntries, cut));
+	const removed = userEntry(rootEntries, "gamma: name the smallest.");
+	const { next } = await w.rewind(w.root, removed);
+	assert.equal(Number((await w.entries(next)).at(-1)!.id), pointBefore(rootEntries, removed));
 	assert.equal((await w.doc(next)).runs, 1);
 });
 
-test("round 10: a kill after the commit that creates a rewind's fork leaves a whole fork (the entries before the cut message, the ledger stored at that point) that nothing follows", { timeout: 60_000 }, async () => {
+test("round 10: a kill after the commit that creates a rewind's fork leaves a whole fork (the entries before the removed message, the ledger stored at that point) that nothing follows", { timeout: 60_000 }, async () => {
 	const root = await killed("rewind", "after-fork");
 	const w = await world({ root });
 	const conversations = (await w.harness.commit((tx) => tx.scanConversations({}, 100), context)).items;
 	assert.equal(conversations.length, 2, "the root and the fork");
 	const fork = (await w.harness.conversation(conversations[1]!.id as ConversationId, context))!;
 	const rootEntries = await w.entries();
-	const cut = userEntry(rootEntries, "gamma: name the smallest.");
-	assert.equal(Number((await w.entries(fork)).at(-1)!.id), pointBefore(rootEntries, cut));
+	const removed = userEntry(rootEntries, "gamma: name the smallest.");
+	assert.equal(Number((await w.entries(fork)).at(-1)!.id), pointBefore(rootEntries, removed));
 	const carried = await w.doc(fork);
 	assert.deepEqual([carried.runs, carried.items.map((item) => item.words)], [1, ["alpha: list the files."]]);
 	// No answer left the process, so the client never moved its thread: it goes on in the root, which runs and folds as before.
@@ -1326,4 +1326,55 @@ test("round 10: a kill after the commit that creates a rewind's fork leaves a wh
 	const again = await w.rewind(w.root, userEntry(await w.entries(), "delta: count the lines."));
 	assert.notEqual(Number(again.next.id), Number(fork.id));
 	assert.equal((await w.doc(fork)).runs, 1);
+});
+
+// ─── Round 11 (Nov 22, 2026): the word ────────────────────────────────────────────────────────────────────────────
+// Ryan ordered one word out of everything Live Ledger shows an agent or a reader: the three-letter word the add-on had
+// used for a compaction. His words for the thing are "boundary", "compacting", "compaction" and "crossing the
+// boundary". The word is spelled in pieces here so that this file does not carry it.
+const WORD = ["c", "u", "t"].join("");
+const WORD_SHOWN = new RegExp(`\\b${WORD}(s|ting)?\\b`, "i");
+const WORD_NAMED = new RegExp(`\\b${WORD}(s|ting)?\\b|${WORD.toUpperCase()}|[a-z]C${WORD.slice(1)}|[Cc]${WORD.slice(1)}[A-Z]`);
+const withWord = (text: string, pattern: RegExp): string[] => text.split("\n").filter((line) => pattern.test(line)).map((line) => line.slice(0, 180));
+
+test("round 11: nothing the add-on puts in front of a model carries the word Ryan ordered out: the asks, the two tools, the account, the logged lines", async () => {
+	const w = await world({ settings: { keepRecentTokens: 400, noteWindowTokens: 2200 }, jev: fakeJev((q) => (q === "one_task" ? 0.9 : q === "own_words" ? 0.2 : 0.1)) });
+	const note = "Halfway through the importer.";
+	await w.say("First, list the files in the store folder.");
+	// The ask for a note, ledger_view, ledger_note and the ask's second form.
+	w.script.push(
+		() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage(fauxToolCall("ledger_note", { note }), { stopReason: "toolUse" }),
+	);
+	await w.say("Then tell me which is the largest.");
+	// A compaction, the ask after it, and the ask made once more.
+	await w.compact();
+	await w.say("carry on");
+	await w.say("go on");
+	const asks = [...new Set(w.requests.map(lastText).filter((text) => text.startsWith("[live ledger]")))];
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context is at ")), "the ask for a note was made");
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your note is saved")), "its second form was made");
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context was ")), "the ask after the compaction was made");
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your answer after ")), "the ask was made once more");
+	const entries = await w.entries();
+	const results = entries.filter((entry) => entry.kind === "pi.tool-result").map(textOf);
+	assert.ok(results.some((text) => text.startsWith("LIVE LEDGER · as of entry ")) && results.some((text) => text.startsWith("Note saved")), "both tools answered");
+	const account = textOf(entries.findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.ok(account.includes(MARK));
+	const tools = (w.ledger.extension.tools ?? []).map((tool) => `${tool.name}: ${tool.description}`);
+	assert.equal(tools.length, 2);
+	const shown = [...asks, ...results, account, ...tools, ...w.logs];
+	assert.deepEqual(shown.flatMap((text) => withWord(text, WORD_SHOWN)), []);
+	// The numbers ledger_view ends with: no key carries the word.
+	const facts = results.find((text) => text.startsWith("LIVE LEDGER · as of entry "))!.split("\n").at(-1)!;
+	assert.deepEqual(withWord(facts, WORD_NAMED), []);
+});
+
+test("round 11: no source file of the add-on carries the word, as a word or inside a name; its settings are autoCompact, boundaryTokens and boundaryFraction", async () => {
+	const root = fileURLToPath(new URL("..", import.meta.url));
+	const files = ["src/live-ledger.ts", "src/setup.ts", "src/rewind.ts", "src/main.ts", "test/live-ledger.test.ts", "test/fixtures/live-ledger-world.ts", "test/fixtures/live-ledger-kill-program.ts", "test/rewind.test.ts"];
+	assert.deepEqual(files.flatMap((file) => withWord(readFileSync(join(root, file), "utf8"), WORD_NAMED).map((line) => `${file}: ${line}`)), []);
+	const set = await world({ settings: { boundaryTokens: 4000, boundaryFraction: 0.5, autoCompact: false } });
+	assert.deepEqual(set.ledger.boundary, { autoCompact: false, boundaryTokens: 4000, boundaryFraction: 0.5, keepRecentTokens: 20000 });
+	assert.deepEqual(set.logs.filter((line) => line.startsWith("live ledger settings:")), []);
 });

@@ -377,7 +377,7 @@ test("submit returns the placed user entry, equal to its settled record's, and s
 	assert.ok(second);
 	const fork = (await first.call("fork", { conversationId: root, before: String(second.id) })) as { conversationId: number; parent: { conversationId: number; at: number }; head: number };
 	assert.equal(fork.parent.conversationId, root);
-	assert.ok(fork.parent.at < second.id && fork.head === fork.parent.at, "the fork ends just before the cut message");
+	assert.ok(fork.parent.at < second.id && fork.head === fork.parent.at, "the fork ends just before the removed message");
 	first.kill();
 	await first.exited;
 	const restarted = start(store, cwd);
@@ -386,7 +386,7 @@ test("submit returns the placed user entry, equal to its settled record's, and s
 	assert.deepEqual(
 		(await storedEntries(restarted, fork.conversationId)).filter((entry) => entry.kind === "pi.user").map(userText),
 		["one", "three"],
-		"the fork serves after a restart, with the cut message gone",
+		"the fork serves after a restart, with the removed message gone",
 	);
 	assert.deepEqual((await storedEntries(restarted)).map((entry) => entry.id), rootIds, "the root is untouched");
 	await restarted.call("drain");

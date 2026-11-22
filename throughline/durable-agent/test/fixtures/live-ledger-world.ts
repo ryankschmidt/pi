@@ -141,7 +141,7 @@ export async function world(options: WorldOptions = {}) {
 	const storeDir = join(tmp, "store");
 	mkdirSync(storeDir, { recursive: true });
 	const settingsFile = join(tmp, "live-ledger.json");
-	// No corpus on this host: the reading list asks JEV nothing. The note is asked for only at the cut line itself.
+	// No corpus on this host: the reading list asks JEV nothing. The note is asked for only at the boundary line itself.
 	const none = join(tmp, "none");
 	if (options.settings !== undefined || !existsSync(settingsFile)) {
 		writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), ...options.settings }));
@@ -207,7 +207,7 @@ export async function world(options: WorldOptions = {}) {
 		const registry = createRegistry();
 		registry.install(extras);
 		registry.install(ledger.extension);
-		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.cut === undefined ? undefined : { ...ledger.cut, models: () => models.getModels() });
+		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.boundary === undefined ? undefined : { ...ledger.boundary, models: () => models.getModels() });
 		const storage = await openNodeSqliteStorage(join(storeDir, "store.sqlite"));
 		base.harness = await Harness.open(options.storage === undefined ? storage : options.storage(storage), { models, registry, settings, onReport: (report) => reports.push(report) }, context);
 		opened.push(base.harness);

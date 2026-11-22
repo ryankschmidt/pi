@@ -398,8 +398,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return { taskId };
 				}
 				case "fork": {
-					// Wire input: the turn ref ThroughLine recorded for the first turn to cut, verbatim.
-					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to cut in params.before");
+					// Wire input: the turn ref ThroughLine recorded for the first turn to remove, verbatim.
+					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to remove in params.before");
 					// The fork is the whole rewind: Live Ledger adds nothing to it. Its ledger comes with the fork, as it was stored at
 					// the entry the fork is made at (live-ledger.ts, the ledger document's `fork: "asOf"`).
 					const rewound = await rewind(opened, conversation, params.before, context);

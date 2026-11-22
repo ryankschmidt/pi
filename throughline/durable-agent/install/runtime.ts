@@ -304,7 +304,7 @@ async function stageCopy(
 		if (typeof checked === "string") {
 			throw new Error(
 				`refused: ${checked}; the new copy is left unused at ${target}; current is unchanged.\n` +
-					"An install with it would start every new Pi thread without Live Ledger: no ledger, and a model-written summary at every cut. Ship a working live-ledger through Ship Warden, then install again.",
+					"An install with it would start every new Pi thread without Live Ledger: no ledger, and a model-written summary at every compaction. Ship a working live-ledger through Ship Warden, then install again.",
 			);
 		}
 		liveLedgerPin = { pinned: true, sha256: liveLedgerHash(join(target, LIVE_LEDGER_COPY))! };
