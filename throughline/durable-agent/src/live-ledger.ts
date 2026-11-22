@@ -250,6 +250,7 @@ export type LiveLedgerSettings = {
 	autoCompact: boolean;
 	boundaryTokens: number;
 	boundaryFraction: number;
+	modelBoundaryTokens: Record<string, number>;
 	keepRecentTokens: number;
 	noteWindowTokens: number;
 	shapes: string;
@@ -266,6 +267,7 @@ export const DEFAULT_SETTINGS: LiveLedgerSettings = {
 	autoCompact: true,
 	boundaryTokens: 500000,
 	boundaryFraction: 0.75,
+	modelBoundaryTokens: {},
 	keepRecentTokens: 20000,
 	noteWindowTokens: 32768,
 	shapes: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/shape-adapter/corpus"),
@@ -281,6 +283,10 @@ const RULES: { [K in keyof LiveLedgerSettings]: { ok: (value: unknown) => boolea
 	autoCompact: { ok: (v) => typeof v === "boolean", is: "a boolean" },
 	boundaryTokens: { ok: (v) => isInteger(v, 1000), is: "an integer of 1,000 or more" },
 	boundaryFraction: { ok: (v) => typeof v === "number" && v > 0 && v <= 1, is: "a number above 0 and at most 1" },
+	modelBoundaryTokens: {
+		ok: (v) => typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every(([key, n]) => key.length > 0 && isInteger(n, 1000)),
+		is: "an object of model names to integers of 1,000 or more",
+	},
 	keepRecentTokens: { ok: (v) => isInteger(v, 100), is: "an integer of 100 or more" },
 	noteWindowTokens: { ok: (v) => isInteger(v, 0), is: "an integer of 0 or more" },
 	shapes: { ok: (v) => typeof v === "string", is: "a string" },
@@ -291,8 +297,8 @@ const RULES: { [K in keyof LiveLedgerSettings]: { ok: (value: unknown) => boolea
 };
 
 /**
- * The settings file, read once when the program starts. A missing file or key means the default; a file that is not
- * valid JSON means every default and one line; a value of the wrong type or out of range takes its default with one line.
+ * The settings file as it is now. A missing file or key means the default; a file that is not valid JSON means every
+ * default and one line; a value of the wrong type or out of range takes its default with one line.
  */
 export function readLiveLedgerSettings(file: string, log: (line: string) => void): LiveLedgerSettings {
 	const settings = { ...DEFAULT_SETTINGS };
@@ -315,6 +321,40 @@ export function readLiveLedgerSettings(file: string, log: (line: string) => void
 		else log(`live ledger settings: ${key} is not ${RULES[key].is}; its default is used in ${file}`);
 	}
 	return settings;
+}
+
+/**
+ * The settings file, read again whenever it changes: each call compares the file's modification time, size and inode
+ * with the last read and reads it only when one differs, so an edit applies at the next request or threshold check of
+ * every running agent, with no restart. A changed file that reads the same says nothing; one that changes a value
+ * says so in one line. `enabled` and `jevBroker` decide what the program builds at start, so a change to them waits
+ * for the next start, and the line says that too.
+ */
+export function watchLiveLedgerSettings(file: string, log: (line: string) => void): () => LiveLedgerSettings {
+	const stamp = (): string => {
+		try {
+			const stat = statSync(file);
+			return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+		} catch {
+			return "absent";
+		}
+	};
+	let seen = stamp();
+	let current = readLiveLedgerSettings(file, log);
+	const atStart = { enabled: current.enabled, jevBroker: current.jevBroker };
+	return () => {
+		const now = stamp();
+		if (now === seen) return current;
+		seen = now;
+		const next = readLiveLedgerSettings(file, log);
+		const changed = (Object.keys(next) as (keyof LiveLedgerSettings)[]).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(current[key]));
+		if (changed.length > 0) {
+			const atNextStart = changed.filter((key) => key in atStart);
+			log(`live ledger settings: ${file} changed ${changed.join(", ")}; in effect now${atNextStart.length > 0 ? `, except ${atNextStart.join(", ")}, which take effect at the next start` : ""}`);
+		}
+		current = { ...next, ...atStart };
+		return current;
+	};
 }
 
 // ─── What the add-on gives the program ──────────────────────────────────────
@@ -394,8 +434,11 @@ export type LiveLedger = {
 	 * it has no hook and no tool; its two task names are still defined, as tasks that end at once.
 	 */
 	extension: Extension;
-	/** Live Ledger's boundary settings for `harnessSettings` (the program adds its model catalog); undefined when it is not running. */
-	boundary: Omit<BoundarySettings, "models"> | undefined;
+	/**
+	 * Live Ledger's boundary settings as the settings file says now, for `harnessSettings` (the program adds its model
+	 * catalog); undefined when it is not running.
+	 */
+	boundary: (() => Omit<BoundarySettings, "models">) | undefined;
 	/** Writes `live-ledger.json` for the conversation the thread shows when the file is missing or behind its document. */
 	syncFile: ((harness: Harness, context: Context) => Promise<void>) | undefined;
 	/**
@@ -506,14 +549,23 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 			foldTask: fold,
 		};
 	};
-	const settings = readLiveLedgerSettings(options.settingsFile ?? join(getAgentDir(), "live-ledger.json"), options.log);
-	if (!settings.enabled) return off("live ledger is switched off in its settings file");
+	const current = watchLiveLedgerSettings(options.settingsFile ?? join(getAgentDir(), "live-ledger.json"), options.log);
+	if (!current().enabled) return off("live ledger is switched off in its settings file");
 	const module = await liveLedgerModule(options.dir ?? LIVE_LEDGER_MODULE_DIR);
 	if (typeof module === "string") return off(module);
-	const parts = build(module, settings, options);
+	const parts = build(module, current, options);
 	return {
 		extension: parts.extension,
-		boundary: { autoCompact: settings.autoCompact, boundaryTokens: settings.boundaryTokens, boundaryFraction: settings.boundaryFraction, keepRecentTokens: settings.keepRecentTokens },
+		boundary: () => {
+			const settings = current();
+			return {
+				autoCompact: settings.autoCompact,
+				boundaryTokens: settings.boundaryTokens,
+				boundaryFraction: settings.boundaryFraction,
+				modelBoundaryTokens: settings.modelBoundaryTokens,
+				keepRecentTokens: settings.keepRecentTokens,
+			};
+		},
 		syncFile: parts.syncFile,
 		begin: parts.begin,
 		readOnlyTools: [LEDGER_VIEW_TOOL, LEDGER_NOTE_TOOL],
@@ -635,8 +687,10 @@ async function newestOwnUserEntry(tx: Tx, conversationId: ConversationId): Promi
 	}
 }
 
-function build(module: LedgerModule, settings: LiveLedgerSettings, options: LiveLedgerOptions) {
+function build(module: LedgerModule, current: () => LiveLedgerSettings, options: LiveLedgerOptions) {
 	const { log, storeDir } = options;
+	// The broker and the reading list are fixed at start; the boundary numbers below read `current()` at each use.
+	const settings = current();
 	const post = options.post ?? module.fetchPost(settings.jevBroker);
 	const doc = ledgerDoc(module);
 	const reading: ReadingSettings = { shapes: settings.shapes, corrections: settings.corrections, lenses: settings.lenses, designDocument: settings.designDocument };
@@ -1082,7 +1136,10 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 	});
 
 	// ── 9.3: the two asks ──────────────────────────────────────────────────────
-	const boundaryAtFor = (window: number): number => (settings.autoCompact ? boundaryLine(window, settings) : window - DURABLE_RESERVE);
+	const boundaryAtFor = (model: { provider: string; id: string; contextWindow: number }): number => {
+		const now = current();
+		return now.autoCompact ? boundaryLine(model, now) : model.contextWindow - DURABLE_RESERVE;
+	};
 	const generationHook = hook(GenerationTask, {
 		afterRun: (run) => ({ tasks: [runEndTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
 		beforeRequest: async (request, api, context) => {
@@ -1119,10 +1176,11 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 		const window = api.models.getModel(newest.provider, newest.model)?.contextWindow ?? 0;
 		if (!(window > 0)) return undefined;
 		const tokens = calculateContextTokens(newest.usage) + messages.slice(at + 1).reduce((sum, item) => sum + estimateMessageTokens(item), 0);
-		const boundaryAt = boundaryAtFor(window);
-		if (tokens < boundaryAt - settings.noteWindowTokens) return undefined;
+		const boundaryAt = boundaryAtFor({ provider: newest.provider, id: newest.model, contextWindow: window });
+		const now = current();
+		if (tokens < boundaryAt - now.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(settings.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down what only you know and the account cannot hold: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. Call ledger_note with it. It comes back to you word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down what only you know and the account cannot hold: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. Call ledger_note with it. It comes back to you word for word.`;
 		}
 		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
@@ -1148,8 +1206,8 @@ function build(module: LedgerModule, settings: LiveLedgerSettings, options: Live
 			const newest = (await read({ order: "descending" }, 200, undefined as never)).items.map(lite).find((entry) => entry.kind === "pi.assistant" && entry.usage !== undefined);
 			if (newest?.usage !== undefined) contextTokens = newest.usage.input + newest.usage.cacheRead + newest.usage.cacheWrite;
 			const window = agent.model === undefined ? 0 : (api.models.getModel(agent.model.provider, agent.model.modelId)?.contextWindow ?? 0);
-			const boundaryAt = window > 0 ? boundaryAtFor(window) : null;
-			const facts = { context_tokens: contextTokens, note_asked_from: boundaryAt === null ? null : boundaryAt - settings.noteWindowTokens, boundary_at: boundaryAt, note_saved_chars: ledger.note?.words.length ?? 0 };
+			const boundaryAt = window > 0 && agent.model !== undefined ? boundaryAtFor({ provider: agent.model.provider, id: agent.model.modelId, contextWindow: window }) : null;
+			const facts = { context_tokens: contextTokens, note_asked_from: boundaryAt === null ? null : boundaryAt - current().noteWindowTokens, boundary_at: boundaryAt, note_saved_chars: ledger.note?.words.length ?? 0 };
 			return { output: [{ type: "text", text: `${text}\n${JSON.stringify(facts)}` }] };
 		},
 	});

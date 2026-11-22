@@ -14,7 +14,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { type Conversation, type ConversationId, defineDoc, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
 import { admit, textSha256 } from "../src/program.ts";
-import { compactionSettings, boundaryLine, harnessSettings } from "../src/setup.ts";
+import { ANSWER_ROOM_TOKENS, compactionSettings, boundaryLine, harnessSettings, modelBoundary } from "../src/setup.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
@@ -110,9 +110,9 @@ test("(c) the compaction getter: each model's boundary line, no overrides withou
 		{ provider: "p", id: "small", contextWindow: 200000 },
 		{ provider: "p", id: "unknown", contextWindow: 0 },
 	];
-	const boundary = { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, keepRecentTokens: 20000, models };
-	assert.equal(boundaryLine(872000, boundary), 500000);
-	assert.equal(boundaryLine(200000, boundary), 150000);
+	const boundary = { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, modelBoundaryTokens: {}, keepRecentTokens: 20000, models };
+	assert.equal(boundaryLine({ provider: "p", id: "big", contextWindow: 872000 }, boundary), 500000);
+	assert.equal(boundaryLine({ provider: "p", id: "small", contextWindow: 200000 }, boundary), 150000);
 	assert.deepEqual(harnessSettings(settings, boundary).compaction, {
 		enabled: true,
 		backgroundTokens: 0,
@@ -283,13 +283,57 @@ test("(h) with the module folder absent the add-on has no hook and no tool, one 
 	assert.deepEqual(w.reports, []);
 });
 
+test("a line per model: modelBoundaryTokens names Fable's line while every other model keeps the shared one", () => {
+	const models = () => [
+		{ provider: "anthropic", id: "claude-fable-5-2", contextWindow: 1000000 },
+		{ provider: "openrouter", id: "anthropic/claude-fable-5.2", contextWindow: 1000000 },
+		{ provider: "anthropic", id: "claude-opus-5-5", contextWindow: 1000000 },
+		{ provider: "openai-codex", id: "gpt-6-sol", contextWindow: 872000 },
+		{ provider: "local", id: "tiny", contextWindow: 32000 },
+	];
+	const named = { "claude-fable-*": 800000, "openrouter/anthropic/claude-fable-*": 700000, "anthropic/claude-opus-5-5": 900000, tiny: 30000 };
+	const boundary = { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, modelBoundaryTokens: named, keepRecentTokens: 20000, models };
+	// A bare id with a star matches on every provider; a longer provider/id star wins over it; an exact key over both.
+	assert.equal(modelBoundary({ provider: "anthropic", id: "claude-fable-5-2" }, named), 800000);
+	assert.equal(modelBoundary({ provider: "openrouter", id: "anthropic/claude-fable-5.2" }, named), 700000);
+	assert.equal(modelBoundary({ provider: "openai-codex", id: "gpt-6-sol" }, named), undefined);
+	assert.equal(modelBoundary({ provider: "anthropic", id: "claude-fable-5-2" }, { ...named, "claude-fable-5-2": 850000 }), 850000);
+	assert.equal(modelBoundary({ provider: "anthropic", id: "claude-fable-5-2" }, { ...named, "claude-fable-5-2": 850000, "anthropic/claude-fable-5-2": 810000 }), 810000);
+	// A named line keeps room for the answer below the window.
+	assert.equal(boundaryLine({ provider: "local", id: "tiny", contextWindow: 32000 }, boundary), 32000 - ANSWER_ROOM_TOKENS);
+	assert.deepEqual(harnessSettings(SettingsManager.inMemory({}), () => boundary).compaction!.modelOverrides, {
+		"anthropic/claude-fable-5-2": { reserveTokens: 200000 },
+		"openrouter/anthropic/claude-fable-5.2": { reserveTokens: 300000 },
+		"anthropic/claude-opus-5-5": { reserveTokens: 100000 },
+		"openai-codex/gpt-6-sol": { reserveTokens: 372000 },
+		"local/tiny": { reserveTokens: ANSWER_ROOM_TOKENS },
+	});
+});
+
+test("the settings file is read again when it changes: a running agent's next threshold check uses the new line, with no restart", async () => {
+	const w = await world({ settings: { keepRecentTokens: 4000 } });
+	const file = join(w.tmp, "live-ledger.json");
+	const fable = { provider: "anthropic", id: "claude-fable-5-2", contextWindow: 1000000 };
+	const reserve = (settings: ReturnType<typeof harnessSettings>) => settings.compaction!.modelOverrides!["anthropic/claude-fable-5-2"]!.reserveTokens;
+	const read = harnessSettings(SettingsManager.inMemory({}), () => ({ ...w.ledger.boundary!(), models: () => [fable] }));
+	assert.equal(reserve(read), 500000, "the shared line before the edit");
+	const stored = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify({ ...stored, modelBoundaryTokens: { "claude-fable-*": 800000 }, keepRecentTokens: 30000, jevBroker: "http://elsewhere/" }));
+	assert.equal(reserve(read), 200000, "the named line after the edit");
+	assert.equal(read.compaction!.keepRecentTokens, 30000);
+	assert.ok(w.logs.some((line) => /changed .*modelBoundaryTokens.*in effect now, except jevBroker, which take effect at the next start/.test(line)), w.logs.join("\n"));
+	writeFileSync(file, JSON.stringify({ ...stored, modelBoundaryTokens: { "claude-fable-*": 12 } }));
+	assert.equal(reserve(read), 500000, "a wrong value takes its default");
+	assert.ok(w.logs.some((line) => line.startsWith("live ledger settings: modelBoundaryTokens is not an object of model names to integers of 1,000 or more")));
+});
+
 test("the settings file: enabled false is the whole off switch; a wrong value takes its default with one line", async () => {
 	const off = await world({ settings: { enabled: false } });
 	assert.equal(off.ledger.missing, "live ledger is switched off in its settings file");
 	assert.equal(off.ledger.boundary, undefined);
 	assert.equal(off.ledger.extension.hooks, undefined);
 	const odd = await world({ settings: { boundaryTokens: 12, boundaryFraction: 2, autoCompact: "yes", keepRecentTokens: 4000 } });
-	assert.deepEqual(odd.ledger.boundary, { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, keepRecentTokens: 4000 });
+	assert.deepEqual(odd.ledger.boundary!(), { autoCompact: true, boundaryTokens: 500000, boundaryFraction: 0.75, modelBoundaryTokens: {}, keepRecentTokens: 4000 });
 	assert.deepEqual(odd.logs.map((line) => line.replace(/ in .*$/, "")).sort(), [
 		"live ledger settings: autoCompact is not a boolean; its default is used",
 		"live ledger settings: boundaryFraction is not a number above 0 and at most 1; its default is used",
@@ -1375,6 +1419,6 @@ test("round 11: no source file of the add-on carries the word, as a word or insi
 	const files = ["src/live-ledger.ts", "src/setup.ts", "src/rewind.ts", "src/main.ts", "test/live-ledger.test.ts", "test/fixtures/live-ledger-world.ts", "test/fixtures/live-ledger-kill-program.ts", "test/rewind.test.ts"];
 	assert.deepEqual(files.flatMap((file) => withWord(readFileSync(join(root, file), "utf8"), WORD_NAMED).map((line) => `${file}: ${line}`)), []);
 	const set = await world({ settings: { boundaryTokens: 4000, boundaryFraction: 0.5, autoCompact: false } });
-	assert.deepEqual(set.ledger.boundary, { autoCompact: false, boundaryTokens: 4000, boundaryFraction: 0.5, keepRecentTokens: 20000 });
+	assert.deepEqual(set.ledger.boundary!(), { autoCompact: false, boundaryTokens: 4000, boundaryFraction: 0.5, modelBoundaryTokens: {}, keepRecentTokens: 20000 });
 	assert.deepEqual(set.logs.filter((line) => line.startsWith("live ledger settings:")), []);
 });

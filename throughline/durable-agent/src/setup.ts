@@ -76,19 +76,51 @@ export function compactionSettings(settings: SettingsManager): NonNullable<Harne
 
 /**
  * Where Live Ledger compacts (its specification, sections 9.4 and 10). `models` is the program's model catalog, read at
- * each use, so a model that appears later gets its line too.
+ * each use, so a model that appears later gets its line too. `modelBoundaryTokens` names a line for one model or a
+ * family of models (Ryan, Nov 22, 2026: Fable agents compact near 800,000 tokens while GPT keeps 500,000); see
+ * `modelBoundary` for how a key matches.
  */
 export type BoundarySettings = {
 	autoCompact: boolean;
 	boundaryTokens: number;
 	boundaryFraction: number;
+	modelBoundaryTokens: Readonly<Record<string, number>>;
 	keepRecentTokens: number;
 	models: () => readonly { provider: string; id: string; contextWindow: number }[];
 };
 
-/** The context size at which a model with `window` tokens is compacted: `boundaryTokens`, or `boundaryFraction` of a smaller window. */
-export const boundaryLine = (window: number, boundary: Pick<BoundarySettings, "boundaryTokens" | "boundaryFraction">): number =>
-	Math.min(boundary.boundaryTokens, Math.floor(window * boundary.boundaryFraction));
+/** Room a model-named line always leaves below the window for the answer: Pi Durable's own blocking reserve. */
+export const ANSWER_ROOM_TOKENS = 16384;
+
+const keyMatches = (key: string, name: string): boolean => (key.endsWith("*") ? name.startsWith(key.slice(0, -1)) : name === key);
+
+/**
+ * The `modelBoundaryTokens` value for a model, or undefined. A key is `provider/modelId`, or a bare `modelId` that
+ * matches the model on every provider; a key ending in `*` matches every name that begins with what comes before it.
+ * The first that applies wins, in this order: exact `provider/modelId`, exact `modelId`, then the longest `*` key.
+ */
+export function modelBoundary(model: { provider: string; id: string }, named: Readonly<Record<string, number>>): number | undefined {
+	const full = `${model.provider}/${model.id}`;
+	if (named[full] !== undefined) return named[full];
+	if (named[model.id] !== undefined) return named[model.id];
+	const wild = Object.keys(named)
+		.filter((key) => key.endsWith("*") && (keyMatches(key, full) || keyMatches(key, model.id)))
+		.sort((a, b) => b.length - a.length);
+	return wild.length > 0 ? named[wild[0]!] : undefined;
+}
+
+/**
+ * The context size at which a model is compacted: its `modelBoundaryTokens` line, held at least `ANSWER_ROOM_TOKENS`
+ * below its window; otherwise `boundaryTokens`, or `boundaryFraction` of a smaller window.
+ */
+export function boundaryLine(
+	model: { provider: string; id: string; contextWindow: number },
+	boundary: Pick<BoundarySettings, "boundaryTokens" | "boundaryFraction" | "modelBoundaryTokens">,
+): number {
+	const named = modelBoundary(model, boundary.modelBoundaryTokens);
+	if (named !== undefined) return Math.max(0, Math.min(named, model.contextWindow - ANSWER_ROOM_TOKENS));
+	return Math.min(boundary.boundaryTokens, Math.floor(model.contextWindow * boundary.boundaryFraction));
+}
 
 /**
  * Durable's compaction settings when Live Ledger supplies the text of every compaction. Pi Durable compacts when the context
@@ -106,7 +138,7 @@ export function boundaryCompaction(boundary: BoundarySettings): NonNullable<Harn
 			boundary
 				.models()
 				.filter((model) => model.contextWindow > 0)
-				.map((model) => [`${model.provider}/${model.id}`, { reserveTokens: model.contextWindow - boundaryLine(model.contextWindow, boundary) }]),
+				.map((model) => [`${model.provider}/${model.id}`, { reserveTokens: model.contextWindow - boundaryLine(model, boundary) }]),
 		),
 	};
 }
@@ -128,7 +160,9 @@ export function ignoredCompactionKeys(settings: SettingsManager): string[] {
  * pi's compaction token keys (`compactionSettings`), as before Live Ledger. Everything else follows pi's own settings
  * file.
  */
-export function harnessSettings(settings: SettingsManager, boundary?: BoundarySettings): HarnessSettings {
+export function harnessSettings(settings: SettingsManager, boundary?: BoundarySettings | (() => BoundarySettings)): HarnessSettings {
+	// A function is called at every read, so Live Ledger's settings file is read again when it changes (no restart).
+	const currentBoundary = typeof boundary === "function" ? boundary : boundary === undefined ? undefined : () => boundary;
 	return {
 		get stream() {
 			const provider = settings.getProviderRetrySettings();
@@ -140,7 +174,7 @@ export function harnessSettings(settings: SettingsManager, boundary?: BoundarySe
 			};
 		},
 		get compaction() {
-			return boundary === undefined ? compactionSettings(settings) : boundaryCompaction(boundary);
+			return currentBoundary === undefined ? compactionSettings(settings) : boundaryCompaction(currentBoundary());
 		},
 		get retry() {
 			return settings.getRetrySettings();

@@ -207,7 +207,7 @@ export async function world(options: WorldOptions = {}) {
 		const registry = createRegistry();
 		registry.install(extras);
 		registry.install(ledger.extension);
-		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.boundary === undefined ? undefined : { ...ledger.boundary, models: () => models.getModels() });
+		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.boundary === undefined ? undefined : (boundary => () => ({ ...boundary(), models: () => models.getModels() }))(ledger.boundary));
 		const storage = await openNodeSqliteStorage(join(storeDir, "store.sqlite"));
 		base.harness = await Harness.open(options.storage === undefined ? storage : options.storage(storage), { models, registry, settings, onReport: (report) => reports.push(report) }, context);
 		opened.push(base.harness);

@@ -174,7 +174,7 @@ const code = await runProgram({
 	harness: {
 		models: announced.models,
 		registry,
-		settings: harnessSettings(settings, liveLedger.boundary === undefined ? undefined : { ...liveLedger.boundary, models: () => announced.models.getModels() }),
+		settings: harnessSettings(settings, liveLedger.boundary === undefined ? undefined : (boundary => () => ({ ...boundary(), models: () => announced.models.getModels() }))(liveLedger.boundary)),
 		env: envs.env,
 	},
 	approvals,
