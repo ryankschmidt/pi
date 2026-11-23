@@ -1,0 +1,107 @@
+{
+  "schema": "throughline.upstream-tax-approval.v1",
+  "requested_by": "Order B fourth seat, Claude Opus 5.5, session 44facdf5-b981-4c5b-9267-2e8acfd65c32, for lead thread a9a2d0c3",
+  "approved_by": "jev-gate",
+  "approved_at": "2026-11-23T20:50:14.270Z",
+  "request_reason": "Purpose: a fix Ryan asked for on Nov 23, 2026: a Pi Durable thread's conversation must be readable as a transcript file, by a reader that opens the thread's store read-only and writes nothing to it. Today that open fails with 'attempt to write a readonly database', because SqliteStorage.open in storage.ts always runs the schema migration step, and that step writes even when the schema is already current. SqliteStorage's constructor is private, so no caller can skip the step without a change to storage.ts. This request edits exactly one stock file, storage.ts, and only with a mount: an optional option that hands the schema step to code in the fork's own namespace.",
+  "approval_reason": "JEV gate decision: code checks passed; jev: all three answers inside the approve band",
+  "source": "/Users/Admin/.local/state/throughline-ship/jev-gate/pi/2026-11-23T20-50-14-270Z-growth.json",
+  "baseline_fork": "5e93992c8ec0b4789f6467db6a0a560b440b30c2",
+  "pinned_upstream": "b4afdddf44e059c67ccf5097e5317d913521b470",
+  "baseline_count": 0,
+  "max_count": 1,
+  "paths": [
+    "packages/durable/src/storage/sqlite/storage.ts"
+  ],
+  "jev_decision": {
+    "schema": "throughline.jev-gate-decision.v1",
+    "gate": "jev-gate",
+    "question_version": "tax-jev-gate.q1",
+    "facts": {
+      "repository": "pi",
+      "head": "5e93992c8ec0b4789f6467db6a0a560b440b30c2",
+      "staged_tree": "d1873af0c6813ae1c2defdde5985ca138550e3c4",
+      "requested_by": "Order B fourth seat, Claude Opus 5.5, session 44facdf5-b981-4c5b-9267-2e8acfd65c32, for lead thread a9a2d0c3",
+      "reason": "Purpose: a fix Ryan asked for on Nov 23, 2026: a Pi Durable thread's conversation must be readable as a transcript file, by a reader that opens the thread's store read-only and writes nothing to it. Today that open fails with 'attempt to write a readonly database', because SqliteStorage.open in storage.ts always runs the schema migration step, and that step writes even when the schema is already current. SqliteStorage's constructor is private, so no caller can skip the step without a change to storage.ts. This request edits exactly one stock file, storage.ts, and only with a mount: an optional option that hands the schema step to code in the fork's own namespace.",
+      "kind": "growth",
+      "paths": [
+        "packages/durable/src/storage/sqlite/storage.ts"
+      ],
+      "pinned_upstream": "b4afdddf44e059c67ccf5097e5317d913521b470",
+      "baseline_fork": "5e93992c8ec0b4789f6467db6a0a560b440b30c2",
+      "baseline_count": 0,
+      "max_count": 1,
+      "plan": "A mount only, two lines in storage.ts: SqliteStorageOptions gains an optional 'schemaStep' (a function of the database and the rendered schema), and SqliteStorage.open calls 'options.schemaStep ?? applySqliteMigrationsForSchema' where it now calls applySqliteMigrationsForSchema. Without the option nothing changes. The fork's logic lives in the namespace file throughline/durable-agent/src/store-read.ts: the read-only schema step (one SELECT of the recorded version; refuses any version but the current one; writes nothing) and the reader, which opens the database with the exported openNodeSqliteDatabase in read-only mode and passes that step to the exported SqliteStorage.open. node.ts is not edited.",
+      "change": {
+        "entries": [],
+        "plan": "A mount only, two lines in storage.ts: SqliteStorageOptions gains an optional 'schemaStep' (a function of the database and the rendered schema), and SqliteStorage.open calls 'options.schemaStep ?? applySqliteMigrationsForSchema' where it now calls applySqliteMigrationsForSchema. Without the option nothing changes. The fork's logic lives in the namespace file throughline/durable-agent/src/store-read.ts: the read-only schema step (one SELECT of the recorded version; refuses any version but the current one; writes nothing) and the reader, which opens the database with the exported openNodeSqliteDatabase in read-only mode and passes that step to the exported SqliteStorage.open. node.ts is not edited."
+      },
+      "seam_check": {
+        "ok": true,
+        "violations": []
+      },
+      "code_checks": [
+        {
+          "id": "requester-named",
+          "ok": true,
+          "detail": "requested_by is named and is not the gate"
+        },
+        {
+          "id": "reason-present",
+          "ok": true,
+          "detail": "a reason is written"
+        },
+        {
+          "id": "seam-check",
+          "ok": true,
+          "detail": "seam check with mounts passed"
+        },
+        {
+          "id": "paths-named",
+          "ok": true,
+          "detail": "one or more distinct stock paths are named"
+        },
+        {
+          "id": "stock-file packages/durable/src/storage/sqlite/storage.ts",
+          "ok": true,
+          "detail": "the path is a file in the pinned upstream tree"
+        },
+        {
+          "id": "not-yet-edited packages/durable/src/storage/sqlite/storage.ts",
+          "ok": true,
+          "detail": "the path is not already edited at HEAD"
+        },
+        {
+          "id": "plan-present",
+          "ok": true,
+          "detail": "the planned mount is described"
+        }
+      ]
+    },
+    "facts_sha256": "c740af19aada21e0418369fe7acb0e47470436c23731868f742f8389a3c8752b",
+    "jev": {
+      "request_id": "tax-jev-gate-da795692-181c-4620-9aed-7456d705977b",
+      "model": "jev-1.14.0",
+      "answers": {
+        "reason_states_purpose": 0.92,
+        "change_puts_logic_in_stock_file": 0.05,
+        "reason_contradicts_facts": 0.15
+      },
+      "usage": {
+        "input_tokens": 1425,
+        "output_tokens": 67
+      }
+    },
+    "jev_refusal": null,
+    "verdict": "approve",
+    "reasons": [
+      "code checks passed",
+      "jev: all three answers inside the approve band"
+    ],
+    "route": "approval-written",
+    "reasoning_seat_reason": null,
+    "decided_at": "2026-11-23T20:50:14.270Z",
+    "refusal_meaning": [],
+    "next_step": null
+  }
+}
