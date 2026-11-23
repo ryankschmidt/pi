@@ -80,6 +80,8 @@ function describe(entries: Json[]) {
 		const message = (entry.model ?? [])[0] as Json | undefined;
 		const content = message?.content ?? [];
 		const text = (typeof content === "string" ? [{ type: "text", text: content }] : (content as Json[]))
+			// Thinking is never shown to the user and is not what the model said: it is left out, so a reply reads as the reply.
+			.filter((c) => c.type !== "thinking")
 			.map((c) => (c.type === "text" ? c.text : c.type === "toolCall" ? `[toolCall ${c.name} ${JSON.stringify(c.arguments)}]` : `[${c.type}]`))
 			.join(" ");
 		return {
