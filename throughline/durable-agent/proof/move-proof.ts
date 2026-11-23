@@ -14,6 +14,7 @@
 //   inTurn       an agent in a turn finishes it uncut, then closes; its next turn runs on the new build
 //   approval     an agent waiting on an approval keeps it pending and answerable; after the answer it finishes and closes
 //   noHandler    a program built before the handler is ended by the signal, started again once, and resumes its turn
+//   noHandlerApproval  the same, while it waits on an approval: asked again after the restart, answerable, runs once
 //   manyShips    seven ships in a row: an attached agent never stops non-zero, so it never nears the restart limit
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -225,6 +226,30 @@ if (oldEntry !== "-") {
 	const reasons = stopReasons(await t.entries());
 	results.noHandler = { status, stopReasons: reasons, exits: [...t.exits], restarts: t.restarts, after: await t.build(), failed: t.failed ?? null };
 	note(`no handler: exits ${JSON.stringify(t.exits)}, turn ${status}, restarts ${t.restarts}, now on ${results.noHandler.after}`);
+	await t.drain();
+}
+
+// ── a program built before the handler, waiting on an approval (the first switch, Nov 23, 2026) ──────────
+// The signal ends it; it is started again on the shipped build on the same store; Pi Durable resumes the turn, the
+// approval is asked again and still answerable, and the tool runs exactly once.
+if (oldEntry !== "-") {
+	ship(v2);
+	const t = new Thread("move-no-handler-approval", join(runDir, "old-approval-store"), join(runDir, "old-approval-cwd"), oldEntry, "approval-required");
+	await t.start();
+	const submissionId = await t.submit("Use the bash tool exactly once to run: echo APPROVED >> approval.txt\nThen reply with the single word: done", "old-approval-1");
+	await until("the approval question", () => t.questions.length > 0);
+	const askedBefore = t.questions.length;
+	t.entry = SHIPPED_ENTRY; // the launcher starts the shipped build from now on
+	t.signal();
+	await until("the program to be started again", () => t.restarts > 0 && t.program !== null, 60_000);
+	await until("the approval to be asked again by the restarted program", () => t.questions.length > askedBefore, 120_000);
+	const waiting = ((await t.status())?.waiting ?? []) as Json[];
+	const question = t.questions.at(-1)!;
+	const answered = await t.program!.call("answer", { key: question.key, answer: "accept" });
+	const status = await t.settle(submissionId);
+	const file = existsSync(join(t.cwd, "approval.txt")) ? readFileSync(join(t.cwd, "approval.txt"), "utf8").split("\n").filter(Boolean) : [];
+	results.noHandlerApproval = { askedBefore, askedAfter: t.questions.length - askedBefore, waiting, answered, status, file, exits: [...t.exits], restarts: t.restarts, after: await t.build(), failed: t.failed ?? null };
+	note(`no handler, approval: exits ${JSON.stringify(t.exits)}, asked again ${results.noHandlerApproval.askedAfter}, waiting ${waiting.length}, turn ${status}, file ${JSON.stringify(file)}, now on ${results.noHandlerApproval.after}`);
 	await t.drain();
 }
 
