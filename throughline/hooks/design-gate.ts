@@ -65,7 +65,8 @@ const decide = (answers: Record<string, {type: string; noul: number}> | null) =>
 
 async function checkAlternative(messagePath: string): Promise<void> {
   const paths = stagedPaths('ACMRD').filter(p => p.startsWith('throughline/durable-agent/'));
-  if (!paths.length) return;
+  // Prose carries no design choice to name an alternative to; a change made only of markdown files is not judged (Ryan, Nov 23, 2026: "do not allow stupid handwaving tests to hold up or bog down work").
+  if (!paths.some(p => !p.endsWith('.md'))) return;
   const message = readFileSync(messagePath, 'utf8');
   const parsed = git('interpret-trailers', '--parse', messagePath);
   const trailers = [...parsed.matchAll(/^Strongest-alternative:\s*(.+)$/gim)].map(m => m[1].trim());
