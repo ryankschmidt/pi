@@ -6,9 +6,11 @@
 // list no show-me skill. Each program runs with a temporary HOME holding an FCCL config that pins a fake Claude Code and
 // a cached standard prompt for it, so Claude Code's standard prompt resolves at start without Ryan's live cache.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	copyFileSync,
 	cpSync,
 	existsSync,
 	mkdirSync,
@@ -219,7 +221,7 @@ function claudeHome(root: string) {
 }
 
 /** The program copied as an install lays it out, a pi agent folder pointing at the endpoint, and a working folder. */
-function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number }; toolModules?: Record<string, string> }) {
+function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number }; toolModules?: Record<string, string>; entry?: string }) {
 	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
@@ -228,7 +230,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		cpSync(join(AGENT_DIR, "src"), join(programDir, "src"), { recursive: true });
 		cpSync(join(AGENT_DIR, "package.json"), join(programDir, "package.json"));
 	}
-	const entry = built ?? join(programDir, "src/main.ts");
+	const entry = options.entry ?? built ?? join(programDir, "src/main.ts");
 	// The program's HOME (claudeHome below) holds the stand-in for Ship Warden's tools folder.
 	const shipped = join(root, "home/core-root/src/tools");
 	const imageDir = join(shipped, "subscription-images");
@@ -883,7 +885,8 @@ test("Durable bash receives the bound agent ID, clears stale Pi session files an
 	await run(second, "pi-second-agent", "second");
 });
 
-test("an attached image over the model's limits is stored at the size the model takes: the real program, a 3000 by 1500 PNG, stored 2000 by 1000", { timeout: 60_000 }, async () => {
+/** A 3000 by 1500 grey PNG: over every model's image limits, so the program prepares it before it is stored. */
+async function largePng(): Promise<Buffer> {
 	const { crc32, deflateSync } = await import("node:zlib");
 	const chunk = (type: string, data: Buffer) => {
 		const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
@@ -899,12 +902,16 @@ test("an attached image over the model's limits is stored at the size the model 
 	header.set([8, 2, 0, 0, 0], 8);
 	const row = Buffer.alloc(1 + 3000 * 3, 0x7f);
 	row[0] = 0;
-	const png = Buffer.concat([
+	return Buffer.concat([
 		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 		chunk("IHDR", header),
 		chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 1500 }, () => row)))),
 		chunk("IEND", Buffer.alloc(0)),
 	]);
+}
+
+test("an attached image over the model's limits is stored at the size the model takes: the real program, a 3000 by 1500 PNG, stored 2000 by 1000", { timeout: 60_000 }, async () => {
+	const png = await largePng();
 	const model = await modelEndpoint([{ text: "seen" }]);
 	const program = layout(model.port, { images: "none" }).start();
 	const conversationId = await program.root();
@@ -918,6 +925,43 @@ test("an attached image over the model's limits is stored at the size the model 
 	assert.deepEqual({ width: stored.readUInt32BE(16), height: stored.readUInt32BE(20) }, { width: 2000, height: 1000 });
 	assert.match(parts[2]!.text!, /original 3000x1500, shown at 2000x1000/);
 	await stop(program);
+});
+
+// Ship Warden replaces a shipped file by copying over it (its window's copyFileSync), not by rename. A running built
+// program read all it needs when it started: it keeps answering, prepares images from the WebAssembly built into it, and
+// its watcher, started from source held in memory, still sees it die. Only a built program can show this.
+test("a built program whose file is copied over while it runs keeps answering, prepares an image, and its watcher still sees it die", { timeout: 90_000, skip: process.env.DURABLE_AGENT_TEST_ENTRY === undefined ? "runs against a built program (DURABLE_AGENT_TEST_ENTRY)" : false }, async () => {
+	const shipped = mkdtempSync(join(tmpdir(), "pi-durable-agent-tier2-"));
+	roots.push(shipped);
+	cpSync(dirname(process.env.DURABLE_AGENT_TEST_ENTRY!), shipped, { recursive: true });
+	const model = await modelEndpoint([{ text: "first" }, { text: "second" }]);
+	const program = layout(model.port, { images: "none", entry: join(shipped, "main.mjs") }).start();
+	assert.equal(await turn(program, "hello", "before"), "done", program.stderr());
+	const pid = program.child.pid!;
+	const watcher = execFileSync("ps", ["-axo", "pid=,args="], { encoding: "utf8" }).split("\n").find((line) => line.includes(`--watch ${pid} `));
+	assert.ok(watcher !== undefined, "the watcher runs");
+	assert.match(watcher, / -e /, "the watcher runs from source held in memory, not from a file");
+	const watcherPid = Number(watcher.trim().split(/\s+/)[0]);
+	writeFileSync(join(shipped, "next.mjs"), 'throw new Error("a later build");\n');
+	copyFileSync(join(shipped, "next.mjs"), join(shipped, "main.mjs"));
+	const content = [{ type: "text", text: "look" }, { type: "image", data: (await largePng()).toString("base64"), mimeType: "image/png" }];
+	const { submissionId } = (await program.call("submit", { conversationId: await program.root(), content, requestId: "after" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done", program.stderr());
+	const user = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.user");
+	const parts = user?.model?.[0]?.content as { type: string; data?: string }[];
+	const stored = Buffer.from(parts.find((part) => part.type === "image")!.data!, "base64");
+	assert.equal(stored.readUInt32BE(16), 2000, "the image was prepared after the file was replaced");
+	program.child.kill("SIGKILL");
+	const alive = () => {
+		try {
+			process.kill(watcherPid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	for (let waited = 0; alive() && waited < 5_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(alive(), false, "the watcher saw the program die and exited");
 });
 
 /**
