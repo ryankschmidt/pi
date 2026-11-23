@@ -8,7 +8,7 @@
 //   main.mjs            the program in one file: this folder's src/main.ts with the workspace packages' built dist and
 //                       node_modules, Photon's WebAssembly, and the reaper's own built source, which it starts with
 //                       `node -e`. A running program reads nothing from this folder after it starts.
-//   pi/                 the coding agent's package.json, README.md, docs/ and examples/ (the prompt names them, and the
+//   pi/                 the coding agent's package.json, README.md and docs/ (the prompt names them, and the
 //                       coding agent reads its package.json as it loads; built-env.ts points it here)
 //   pi-durable/         Pi Durable's package.json, README.md and docs/ (the prompt names them)
 //   Pi-Features-Manifest.json  the Pi features manifest (infra/pi-harness in Workbench, or PI_DURABLE_FEATURES): the
@@ -72,7 +72,9 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 		define: { PI_DURABLE_BUILD: JSON.stringify(value) },
 	});
 	const codingAgent = join(FORK, "packages/coding-agent");
-	for (const part of ["package.json", "README.md", "docs", "examples"]) cpSync(join(codingAgent, part), join(out, "pi", part), { recursive: true });
+	// Not examples/: its TypeScript sources may not ship to a runtime folder (Ryan, Aug 10, 2026: "we never ship raw source
+	// like .ts"), and Ship Warden's contract validator refuses them; a built program's prompt names no examples folder.
+	for (const part of ["package.json", "README.md", "docs"]) cpSync(join(codingAgent, part), join(out, "pi", part), { recursive: true });
 	for (const part of ["package.json", "README.md", "docs"]) cpSync(join(FORK, "packages/durable", part), join(out, "pi-durable", part), { recursive: true });
 	// The manifest the program will read: refused here, before it ships, when it is not one the loader can read.
 	const manifest = process.env.PI_DURABLE_FEATURES ?? TIER1_MANIFEST;

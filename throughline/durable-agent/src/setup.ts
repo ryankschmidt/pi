@@ -285,7 +285,7 @@ const DURABLE_PACKAGE_DIR = packageFilesDir("pi-durable", () => {
 	return directory;
 });
 const DOCS = `Pi and Pi Durable documentation (read when working on the Pi harness, Pi Durable, their SDKs, extensions, skills, models or providers):
-- Pi: ${getReadmePath()}; additional docs ${getDocsPath()}; examples ${getExamplesPath()} (extensions, custom tools, SDK)
+- Pi: ${getReadmePath()}; additional docs ${getDocsPath()}${existsSync(getExamplesPath()) ? `; examples ${getExamplesPath()} (extensions, custom tools, SDK)` : ""}
 - Pi Durable: ${join(DURABLE_PACKAGE_DIR, "README.md")}; specification and docs ${join(DURABLE_PACKAGE_DIR, "docs")}
 - Resolve docs/... and examples/... under these folders, not the current working directory.
 - Before changing the harness or Pi Durable, read the relevant docs and examples in full, following related cross-references.
