@@ -307,6 +307,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			return {
 				status: await statusNow(),
 				live,
+				waiting: options.approvals?.waiting() ?? [],
 				program: { pid: process.pid, started_at: startedAt, build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion } },
 				loaded: options.loaded ?? [],
 			};

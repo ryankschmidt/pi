@@ -104,6 +104,14 @@ export class Approvals {
 		});
 	}
 
+	/**
+	 * What the agent waits on now: each approval question still unanswered, with the tool, its call id (the question's
+	 * key) and the title and message ThroughLine shows. Read only; the read socket's status reports it.
+	 */
+	waiting(): { tool: string; call_id: string; title: string; message: string }[] {
+		return [...this.#pending.values()].map(({ question }) => ({ tool: question.tool, call_id: question.key, title: question.title, message: question.message }));
+	}
+
 	/** The client's answer: true only once the decision is stored with its call; false when nothing asks that key. */
 	async answer(key: string, answer: ApprovalAnswer): Promise<boolean> {
 		const entry = this.#pending.get(key);

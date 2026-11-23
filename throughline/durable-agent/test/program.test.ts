@@ -154,14 +154,14 @@ type Reply = { kind: string; code?: string; message?: string; value?: { store: s
 type OwnerRecord = { pid: number; reads?: { state: string; socket?: string; reason?: string } };
 const ownerRecord = async (store: string) => JSON.parse(await readFile(join(store, "owner.lock"), "utf8")) as OwnerRecord;
 /** One request on one connection to the socket the store's owner record names (as show-me asks it). */
-async function ask(store: string, params: Record<string, unknown> = {}): Promise<Reply> {
+async function ask(store: string, params: Record<string, unknown> = {}, method = "entries"): Promise<Reply> {
 	const socket = (await ownerRecord(store)).reads?.socket;
 	assert.ok(socket, "the owner record names a ready read socket");
 	return await new Promise<Reply>((resolve, reject) => {
 		const client = connect(socket);
 		let data = "";
 		client.setEncoding("utf8");
-		client.on("connect", () => client.write(`${JSON.stringify({ kind: "call", id: "1", method: "entries", params })}\n`));
+		client.on("connect", () => client.write(`${JSON.stringify({ kind: "call", id: "1", method, params })}\n`));
 		client.on("data", (chunk: string) => (data += chunk));
 		client.on("error", reject);
 		client.on("close", () => resolve(JSON.parse(data.split("\n")[0] ?? "null") as Reply));
@@ -428,6 +428,10 @@ test("(a) closing the input while an approval waits stops the program at once; t
 	await first.hello;
 	const submissionId = await submitOnly(first, "bash call-a: echo once >> witness.txt", "a");
 	assert.equal((await asked).key, "call-a");
+	// The read socket's status says what the agent waits on, as ryan session show reads it.
+	const waiting = ((await ask(store, {}, "status")).value as unknown as { waiting: { tool: string; call_id: string; title: string }[] }).waiting;
+	assert.deepEqual(waiting.map(({ tool, call_id }) => ({ tool, call_id })), [{ tool: "bash", call_id: "call-a" }]);
+	assert.equal(typeof waiting[0]!.title, "string");
 	first.child.stdin?.end();
 	assert.equal(await first.exited, 0, first.stderr());
 	assert.deepEqual(toolTasks(store), [{ status: "pending", restarts: 0 }], "a close puts the call back without a restart");
