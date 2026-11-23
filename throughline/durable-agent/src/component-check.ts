@@ -23,6 +23,8 @@ export type ComponentState = {
 	problem?: string;
 	/** A true statement that is not a fault, such as Live Ledger not shipped. */
 	note?: string;
+	/** The version its package.json declares, when it has one. */
+	version?: string;
 	/** sha256 over the files the loader reads, as sorted "path\0hash" lines. */
 	sha256?: string;
 	tools?: string[];
@@ -37,8 +39,42 @@ const SHOW_ME_TRANSCRIPT = { field: "pi-durable-transcript", value: "owner-2" };
 
 /** Checks every shipped component the program loads at start. */
 export async function checkComponents(cwd: string): Promise<ComponentCheck> {
-	const components = [await imageState(), showMeState(cwd), await liveLedgerState(), ...(await toolModuleStates(cwd))];
+	const components = [await imageState(), showMeState(cwd), await liveLedgerState(), ...(await toolModuleStates(cwd))].map((state) => ({ ...state, ...versionOf(state.kind === "show-me" ? SHIPPED_SHOW_ME : state.path) }));
 	return { ok: components.every((component) => component.ok), components };
+}
+
+/** One shipped component as this program loaded it at start: whether it loaded, its version and the hash of its files then. */
+export type LoadedComponent = { name: string; loaded: boolean; reason?: string; version?: string; sha256?: string; tools?: string[] };
+
+/**
+ * What the program loaded at start, for the read socket's `status`: each component's version and the hash of the files the
+ * loader read, taken when it read them, so a later ship does not change what a running agent reports.
+ */
+export function loadedAtStart(start: { images: string | undefined; showMe: boolean; liveLedger: string | undefined; toolModules: { module: string; tools: string[] }[]; unavailableTools: { module: string; reason: string }[] }): LoadedComponent[] {
+	const one = (name: string, dir: string, parts: string[], missing: string | undefined, tools?: string[]): LoadedComponent => ({
+		name,
+		loaded: missing === undefined,
+		...(missing === undefined ? { sha256: filesHash(dir, parts) } : { reason: missing }),
+		...versionOf(dir),
+		...(tools === undefined ? {} : { tools }),
+	});
+	return [
+		one("subscription-images", SHIPPED_IMAGE_MODULE, IMAGE_FILES, start.images),
+		one("show-me", SHIPPED_SHOW_ME, ["show-me.md", "dist", "references"], start.showMe ? undefined : "not shipped"),
+		one("live-ledger", SHIPPED_LIVE_LEDGER, LIVE_LEDGER_PARTS, start.liveLedger),
+		...start.toolModules.map((entry) => one(entry.module, join(SHIPPED_TOOLS, entry.module), ["pi-tools.mjs"], undefined, entry.tools)),
+		...start.unavailableTools.map((entry) => one(entry.module, join(SHIPPED_TOOLS, entry.module), [], entry.reason)),
+	];
+}
+
+/** The version in a component folder's package.json, when there is one. */
+function versionOf(dir: string): { version?: string } {
+	try {
+		const version = (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version?: unknown }).version;
+		return typeof version === "string" ? { version } : {};
+	} catch {
+		return {};
+	}
 }
 
 async function imageState(): Promise<ComponentState> {

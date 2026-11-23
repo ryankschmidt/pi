@@ -29,7 +29,7 @@ import { imageLimits, isAttachmentNote, prepareAttachedImages } from "./attachme
 import { Binding } from "./binding.ts";
 import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
-import { type AddressedNow, type OwnerReads, serveOwnerReads } from "./owner-read.ts";
+import { type AddressedNow, type OwnerReads, type OwnerStatus, serveOwnerReads } from "./owner-read.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import {
 	type Call,
@@ -152,6 +152,8 @@ export type ProgramOptions = {
 	output: Writable;
 	/** Diagnostics; never the client's channel. */
 	log?: (line: string) => void;
+	/** What the program loaded at its start (component-check.ts, `loadedAtStart`); the read socket's status reports it. */
+	loaded?: readonly unknown[];
 	/** ThroughLine approvals: the beforeTool hook asks through this object; the program carries its questions. */
 	approvals?: Approvals;
 	/**
@@ -187,6 +189,7 @@ export type ProgramOptions = {
 export const EXIT = { ok: 0, failed: 1, alreadyOwned: 3, protocol: 4, promptUnavailable: 5 } as const;
 
 export async function runProgram(options: ProgramOptions): Promise<number> {
+	const startedAt = new Date().toISOString();
 	const context: Context = BACKGROUND_CONTEXT;
 	const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 	const send = (message: ProgramMessage) => {
@@ -238,10 +241,10 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 	 * The read socket is an add-on: if it cannot be created the agent runs on, the owner record says reads are unavailable
 	 * and why (show-me refuses with that reason instead of reading anything), the thread's prompt says so, and it is logged.
 	 */
-	async function startReads(addressed: AddressedNow): Promise<OwnerReads | undefined> {
+	async function startReads(addressed: AddressedNow, status: OwnerStatus): Promise<OwnerReads | undefined> {
 		let started: OwnerReads | undefined;
 		try {
-			started = await serveOwnerReads(options.storeDir, addressed, context);
+			started = await serveOwnerReads(options.storeDir, addressed, status, context);
 			await lock.setReads({ state: "ready", socket: started.socket });
 			return started;
 		} catch (error) {
@@ -284,8 +287,32 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			reads?.abandon();
 			followed = next;
 		};
+		/** The program's status: the stdin `status` call and the read socket's `status` give these same fields. */
+		const statusNow = async () => {
+			const inspection = await opened.inspect(context);
+			return {
+				wake: opened.wake(),
+				rootConversationId: Number(root.id),
+				scheduling: inspection.scheduling,
+				liveTasks: inspection.tasks.length,
+				openSubmissions: inspection.submissions.length,
+			};
+		};
+		// The read socket's `status` (Interface-Owner-Status.md): the status above, the named conversation's live document
+		// as a watch shows it (read once, the watch stopped at once), and what this program is and loaded at its start.
+		const ownerStatus: OwnerStatus = async (conversation, readContext) => {
+			const watch = await conversation.watch(readContext);
+			const live = (watch.value as unknown as WireView).docs["pi.live"] ?? null;
+			await watch.stop();
+			return {
+				status: await statusNow(),
+				live,
+				program: { pid: process.pid, started_at: startedAt, build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion } },
+				loaded: options.loaded ?? [],
+			};
+		};
 		// Before resume and before carrying: the socket is serving (or recorded unavailable) before anything else can fail late.
-		reads = await startReads({ generation: () => generation, conversation: () => followed });
+		reads = await startReads({ generation: () => generation, conversation: () => followed }, ownerStatus);
 		if (options.carryFrom !== undefined) {
 			const summary = await carrySession(opened, root, options.carryFrom, options.storeDir, context);
 			log(`carried ${JSON.stringify(summary.carried)} from ${summary.path} (${summary.alreadyCarried} already carried)`);
@@ -478,16 +505,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				}
 				case "abortTask":
 					return { state: await opened.abortTask(params.taskId as TaskId, context) };
-				case "status": {
-					const inspection = await opened.inspect(context);
-					return {
-						wake: opened.wake(),
-						rootConversationId: Number(root.id),
-						scheduling: inspection.scheduling,
-						liveTasks: inspection.tasks.length,
-						openSubmissions: inspection.submissions.length,
-					};
-				}
+				case "status":
+					return statusNow();
 				case "drain":
 					return { draining: true };
 				case "answer": {

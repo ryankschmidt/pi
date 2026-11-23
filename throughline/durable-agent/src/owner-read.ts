@@ -1,6 +1,6 @@
-// The agent's read socket: a reader on this host (show-me) asks the running program for its thread's live branch. The
-// socket's path is written in the store's owner.lock, so it belongs to the live owner. Each connection carries exactly
-// one `entries` request and one reply, then closes; both are counted in bytes before anything is parsed or sent, and
+// The agent's read socket: a reader on this host (show-me, `ryan session show`) asks the running program for its
+// thread's live branch, or for its status. The socket's path is written in the store's owner.lock, so it belongs to the
+// live owner. Each connection carries exactly one `entries` or `status` request and one reply, then closes; both are counted in bytes before anything is parsed or sent, and
 // each phase has an absolute deadline, so a reader can neither hold the agent's memory or database nor keep a slot. A
 // read is a page of the conversation ThroughLine last named to the program (the one its thread shows) up to a fixed last
 // entry: the first page fixes it, later pages name the same conversation and last entry. A rewind never waits on a read:
@@ -18,6 +18,13 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, EntryId } from "@earendil-works/pi-durable";
 import { encode, type ProgramMessage } from "./protocol.ts";
 
+/**
+ * The reply to `status` (since Nov 23, 2026): the store, the conversation ThroughLine named, and what the program reports
+ * of itself (program.ts, `ownerStatus`). Its fields are written in Interface-Owner-Status.md for `ryan session show`.
+ */
+export type StatusReply = { store: string; conversationId: number } & Record<string, unknown>;
+/** What the program reports for the named conversation; read only. */
+export type OwnerStatus = (conversation: Conversation, context: Context) => Promise<Record<string, unknown>>;
 /** One page of a read: the conversation and last entry it is fixed to, the entries after `after`, and whether more follow. */
 export type ReadPage = { store: string; conversationId: number; lastEntryId: number; items: unknown[]; more: boolean };
 /** `abandon` ends every read in flight with REWOUND; the program calls it when the named conversation changes. */
@@ -45,10 +52,10 @@ export const READ_LIMITS: ReadLimits = {
 
 /**
  * Listen on a socket in a new private folder under the per-user temporary folder (store folders reach 149 characters,
- * past the macOS socket path limit, so the path lives in the owner record) and answer one `entries` request per
- * connection. Throws if the socket cannot be created; the program then runs without it (program.ts).
+ * past the macOS socket path limit, so the path lives in the owner record) and answer one `entries` or `status` request
+ * per connection. Throws if the socket cannot be created; the program then runs without it (program.ts).
  */
-export async function serveOwnerReads(store: string, addressed: AddressedNow, context: Context, limits: ReadLimits = READ_LIMITS): Promise<OwnerReads> {
+export async function serveOwnerReads(store: string, addressed: AddressedNow, status: OwnerStatus, context: Context, limits: ReadLimits = READ_LIMITS): Promise<OwnerReads> {
 	// mkdtemp makes the folder 0700 before the socket exists, so no other user can reach the socket at any moment.
 	const folder = mkdtempSync(join(tmpdir(), "pi-durable-"));
 	const socketPath = join(folder, "read.sock");
@@ -57,7 +64,7 @@ export async function serveOwnerReads(store: string, addressed: AddressedNow, co
 	const server = createServer((socket) => {
 		open.add(socket);
 		socket.on("close", () => open.delete(socket));
-		answerOne(socket, store, addressed, inFlight, context, limits);
+		answerOne(socket, store, addressed, status, inFlight, context, limits);
 	});
 	server.maxConnections = limits.connections;
 	try {
@@ -85,7 +92,7 @@ export async function serveOwnerReads(store: string, addressed: AddressedNow, co
 }
 
 /** Read one request line within the byte limit and deadline, answer it within the reply deadline, and close. */
-function answerOne(socket: Socket, store: string, addressed: AddressedNow, inFlight: Set<() => void>, context: Context, limits: ReadLimits): void {
+function answerOne(socket: Socket, store: string, addressed: AddressedNow, status: OwnerStatus, inFlight: Set<() => void>, context: Context, limits: ReadLimits): void {
 	const chunks: Buffer[] = [];
 	let received = 0;
 	let answered = false;
@@ -121,7 +128,9 @@ function answerOne(socket: Socket, store: string, addressed: AddressedNow, inFli
 		// Abandoned at a change of the named conversation, or by a reader that left: the read's own work is not awaited by anything.
 		inFlight.add(rewound);
 		socket.on("close", () => inFlight.delete(rewound));
-		readPage(store, addressed.conversation(), request.params, context, limits, request.id).then(
+		const read: Promise<unknown> =
+			request.method === "status" ? readStatus(store, addressed.conversation(), request.params, status, context) : readPage(store, addressed.conversation(), request.params, context, limits, request.id);
+		read.then(
 			(page) => (addressed.generation() === began ? reply({ kind: "result", id: request.id, value: page }) : rewound()),
 			(error: unknown) =>
 				reply({
@@ -136,8 +145,11 @@ function answerOne(socket: Socket, store: string, addressed: AddressedNow, inFli
 
 type Params = { conversationId?: number; lastEntryId?: number; after: number };
 
-/** The one request a connection may carry: `{kind:"call", id, method:"entries", params:{conversationId?, lastEntryId?, after?}}`. */
-function parseRequest(line: string): { id: string; params: Params } | { error: string } {
+/**
+ * The one request a connection may carry: `{kind:"call", id, method:"entries", params:{conversationId?, lastEntryId?, after?}}`
+ * or `{kind:"call", id, method:"status", params:{conversationId?}}`.
+ */
+function parseRequest(line: string): { id: string; method: "entries" | "status"; params: Params } | { error: string } {
 	let message: unknown;
 	try {
 		message = JSON.parse(line);
@@ -147,12 +159,13 @@ function parseRequest(line: string): { id: string; params: Params } | { error: s
 	if (typeof message !== "object" || message === null) return { error: "the request was not an object" };
 	const { kind, id, method, params } = message as { kind?: unknown; id?: unknown; method?: unknown; params?: Record<string, unknown> };
 	if (kind !== "call" || typeof id !== "string" || id.length > 128) return { error: "send one call with an id of at most 128 characters" };
-	if (method !== "entries") return { error: "this socket answers only entries" };
+	if (method !== "entries" && method !== "status") return { error: "this socket answers entries and status" };
 	const number = (value: unknown) => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
 	const conversationId = number(params?.conversationId);
+	if (method === "status") return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId }), after: 0 } };
 	const lastEntryId = number(params?.lastEntryId);
 	if ((conversationId === undefined) !== (lastEntryId === undefined)) return { error: "conversationId and lastEntryId go together" };
-	return { id, params: { ...(conversationId === undefined ? {} : { conversationId, lastEntryId }), after: number(params?.after) ?? 0 } };
+	return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId, lastEntryId }), after: number(params?.after) ?? 0 } };
 }
 
 class ReadRefused extends Error {
@@ -163,13 +176,26 @@ class ReadRefused extends Error {
 	}
 }
 
-/** One page of the named conversation up to its last entry (fixed by the first page), trimmed so the whole reply fits. */
-async function readPage(store: string, bound: Conversation | undefined, params: Params, context: Context, limits: ReadLimits, id: string): Promise<ReadPage> {
+/** The named conversation's id, refused as an `entries` read is: none named yet, or not the one the reader named. */
+function namedConversation(bound: Conversation | undefined, params: Params): number {
 	if (bound === undefined) throw new ReadRefused("NOT_ADDRESSED", "ThroughLine has not named this thread's conversation since the agent started; read it again once a turn starts");
 	const conversationId = Number(bound.id);
 	if (params.conversationId !== undefined && params.conversationId !== conversationId) {
 		throw new ReadRefused("REWOUND", "the thread was rewound during the read; read it again");
 	}
+	return conversationId;
+}
+
+/** The program's status for the named conversation, with the same refusals as a page. */
+async function readStatus(store: string, bound: Conversation | undefined, params: Params, status: OwnerStatus, context: Context): Promise<StatusReply> {
+	const conversationId = namedConversation(bound, params);
+	return { store, conversationId, ...(await status(bound!, context)) };
+}
+
+/** One page of the named conversation up to its last entry (fixed by the first page), trimmed so the whole reply fits. */
+async function readPage(store: string, bound: Conversation | undefined, params: Params, context: Context, limits: ReadLimits, id: string): Promise<ReadPage> {
+	const conversationId = namedConversation(bound, params);
+	bound = bound!;
 	const lastEntryId = params.lastEntryId ?? Number((await bound.entries({ order: "descending" }, 1, undefined, context)).items[0]?.id ?? 0);
 	if (lastEntryId === 0) return { store, conversationId, lastEntryId, items: [], more: false };
 	const page = await bound.entries(

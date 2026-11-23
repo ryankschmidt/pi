@@ -38,7 +38,9 @@ The program is built in this folder into one file and shipped by Ship Warden to 
 - `ryan ship status durable`: what the Tier 2 folder holds against the Tier 1 build, the last Ship Warden verdict, each shipped component as the program loads it, and which processes run from where.
 - `ryan ship run durable --undo <receipt>`: Ship Warden's own rollback of that ship.
 
-What a build holds and how it is made: `build.ts` (header). The built packages must match the folded source and validated release model data (next section).
+What a build holds and how it is made: `build.ts` (header).
+
+**Emergency route, until `ryan ship durable` works end to end.** Every Pi thread on the Mac still starts from `~/.local/share/pi-durable-agent/current` until the launcher moves to the shipped folder. For an urgent repair of `current` only, the old installer lives on the branch `emergency-install-route` (commit `f0cffc6af`: `71cb38221`, the build `current` runs, plus one test fix), never on main. Install from a separate clone of that branch whose `main` is it, with the fork's git-ignored build inputs copied in, then run `node install/runtime.ts install` in the clone's `throughline/durable-agent`. The exact steps, and the proof that they run as far as the installer's stage without switching `current` (Nov 23, 2026): `/Users/Admin/core-root/vault/01_Projects/workbench/infra/first-class-command-layer/_meta/pi-durable-commands-program-2026-11-23/order-b/Emergency-Install-Route.md`. This paragraph and the branch are removed once `ryan ship durable` has shipped the program and the launcher starts it. The built packages must match the folded source and validated release model data (next section).
 
 ### Build trap: generated model-data timestamp can hide cached Codex models
 

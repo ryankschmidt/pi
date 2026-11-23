@@ -23,7 +23,7 @@ import { withPinnedClaudeCodeVersion } from "./claude-code-version.ts";
 import { claudeStandardPromptAtStart } from "./claude-standard-prompt.ts";
 import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
-import { checkComponents } from "./component-check.ts";
+import { checkComponents, loadedAtStart } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
 import { loadLiveLedger } from "./live-ledger.ts";
@@ -179,7 +179,16 @@ if (toolModules.loaded.length > 0) {
 	approvals.readOnly = new Set(readOnlyTools);
 	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
 }
+// What this program loaded, as it loaded it: the read socket's status reports it (Interface-Owner-Status.md).
+const loaded = loadedAtStart({
+	images: images.missing,
+	showMe: existsSync(SHIPPED_SHOW_ME_SKILL),
+	liveLedger: liveLedger.missing,
+	toolModules: toolModules.loaded,
+	unavailableTools: toolModules.unavailable,
+});
 const code = await runProgram({
+	loaded,
 	storeDir,
 	agentId: values.agent,
 	initialAgent: {

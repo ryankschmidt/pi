@@ -1,15 +1,20 @@
-// Build 1's proof, with a real model: kill the agent program mid-answer and mid-bash, start it again on the same
-// store, and record what Pi Durable did. Map v3 section 9-5 says what should happen.
-//   PI_CODING_AGENT_DIR=<agent dir> node proof/kill-proof.ts <run dir> <evidence dir> [model]
+// The agent program's proof with a real model: kill it mid-answer and mid-bash, start it again on the same store, steer
+// it while busy, and drive the calls ThroughLine's Pi adapter sends (configure with its tool list and approvals, a
+// ThroughLine tool call, an image, entries, status, compaction and a rewind), recording what Pi Durable did in
+// results.json. Map v3 section 9-5 says what should happen in scenarios 1 to 3. `ryan ship test run durable` runs it
+// against the built main.mjs (PI_DURABLE_AGENT_ENTRY) and decides it with code and JEV; nobody pastes answers in.
+//   node proof/kill-proof.ts <run dir> <evidence dir> [model]
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 
 const [runDir, evidenceDir, model = "anthropic/claude-opus-5-5"] = process.argv.slice(2) as [string, string, string?];
-const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const main = process.env.PI_DURABLE_AGENT_ENTRY ?? fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const log: string[] = [];
 const note = (line: string) => {
 	const stamped = `${new Date().toISOString()} ${line}`;
@@ -18,7 +23,7 @@ const note = (line: string) => {
 };
 
 type Json = Record<string, any>;
-type Program = AgentProgram & { view: Json | undefined; views: number; name: string };
+type Program = AgentProgram & { view: Json | undefined; views: number; name: string; watch: string };
 
 async function launch(name: string, store: string, cwd: string): Promise<Program> {
 	await mkdir(cwd, { recursive: true });
@@ -35,7 +40,10 @@ async function launch(name: string, store: string, cwd: string): Promise<Program
 		program.view = view.value as Json;
 		program.views++;
 	});
-	await program.call("watch", { conversationId: await program.root() });
+	program.watch = ((await program.call("watch", { conversationId: await program.root() })) as { watch: string }).watch;
+	// ThroughLine configures the run mode before each turn (adapter.ts, applySelection); the program starts in
+	// approval-required, and scenarios 1 to 3 answer no approval. Scenario 4 sets approval-required and answers them.
+	await program.call("configure", { conversationId: await program.root(), runtimeMode: "full-access" });
 	return program;
 }
 
@@ -87,7 +95,27 @@ function describe(entries: Json[]) {
 	});
 }
 
-const results: Json = { model, startedAt: new Date().toISOString() };
+const results: Json = { model, entry: main, startedAt: new Date().toISOString() };
+
+/** A PNG of one colour, large enough that the program prepares it to the model's limits before it is stored. */
+function solidPng(width: number, height: number, [r, g, b]: [number, number, number]): Buffer {
+	const chunk = (type: string, data: Buffer) => {
+		const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+		const length = Buffer.alloc(4);
+		length.writeUInt32BE(data.length);
+		const sum = Buffer.alloc(4);
+		sum.writeUInt32BE(crc32(body) >>> 0);
+		return Buffer.concat([length, body, sum]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(width, 0);
+	header.writeUInt32BE(height, 4);
+	header.set([8, 2, 0, 0, 0], 8);
+	const row = Buffer.alloc(1 + width * 3);
+	for (let x = 0; x < width; x++) row.set([r, g, b], 1 + x * 3);
+	const rows = Buffer.concat(Array.from({ length: height }, () => row));
+	return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
 
 // ── 1. Kill mid-answer, after bash finished ───────────────────────────────────────────────────────────
 {
@@ -224,6 +252,91 @@ const results: Json = { model, startedAt: new Date().toISOString() };
 		inboxWhileBusy,
 		entries,
 	};
+}
+
+// ── 4. What ThroughLine's Pi adapter sends (apps/server/src/throughline/pi/durable/adapter.ts) ─────────────────────
+{
+	const store = join(runDir, "s4-store");
+	const cwd = join(runDir, "s4-cwd");
+	const program = await launch("proof-throughline", store, cwd);
+	const toolCalls: Json[] = [];
+	program.onToolCall((call) => {
+		toolCalls.push(call);
+		program.answerTool(call.id, { content: [{ type: "text", text: `receipt: ${JSON.stringify(call.arguments)} recorded` }] });
+	});
+	const questions: Json[] = [];
+	const answered: Json[] = [];
+	program.onQuestion((question) => {
+		questions.push(question);
+		void program.call("answer", { key: question.key, answer: "accept" }).then((reply) => answered.push({ key: question.key, reply }));
+	});
+	// As the adapter does before a turn: the run mode it maps "auto" to, and ThroughLine's tool list.
+	const configured = await program.call("configure", {
+		conversationId: await program.root(),
+		runtimeMode: "approval-required",
+		tools: [{ name: "note_marker", description: "Records one marker word for this test and returns a receipt.", inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] } }],
+	});
+	const turn = async (conversationId: number, requestId: string, content: unknown) => {
+		const { submissionId } = (await program.call("submit", { conversationId, requestId, content })) as { submissionId: number };
+		return String(((await program.call("wait", { submissionId })) as Json).status);
+	};
+	const root = await program.root();
+	const toolTurn = await turn(root, "s4-tool", "Find the ThroughLine tool named note_marker with tool search and call it once with the word OSPREY. Then use the bash tool once to run: echo HERON > s4.txt\nThen reply with one sentence naming both words.");
+	note(`s4: tool turn ${toolTurn}; ${toolCalls.length} ThroughLine tool call(s), ${questions.length} approval question(s)`);
+	const imageTurn = await turn(root, "s4-image", [
+		{ type: "text", text: "What single colour fills the attached image? Answer in one short sentence." },
+		{ type: "image", data: solidPng(1600, 900, [200, 30, 30]).toString("base64"), mimeType: "image/png" },
+	]);
+	note(`s4: image turn ${imageTurn}`);
+	// The read socket's status (Interface-Owner-Status.md), asked as `ryan session show` asks it: one connection, one call.
+	const owner = JSON.parse(await readFile(join(store, "owner.lock"), "utf8")) as { reads: { socket?: string } };
+	const socketStatus = await new Promise<Json>((resolve, reject) => {
+		const client = connect(owner.reads.socket!);
+		let data = "";
+		client.setEncoding("utf8");
+		client.on("connect", () => client.write(`${JSON.stringify({ kind: "call", id: "s4", method: "status", params: {} })}\n`));
+		client.on("data", (chunk: string) => (data += chunk));
+		client.on("error", reject);
+		client.on("close", () => resolve(JSON.parse(data.trim()) as Json));
+	});
+	note(`s4: read socket status ${socketStatus.kind}`);
+	// The adapter sends the model and thinking level when the thread's selection changes, and abort when the user stops a turn.
+	const reconfigured = await program.call("configure", { conversationId: root, model: model, thinkingLevel: "high" });
+	const { submissionId: stopped } = (await program.call("submit", { conversationId: root, requestId: "s4-abort", content: "Without using any tool, count from 1 to 300, one number per line, each followed by one English word." })) as { submissionId: number };
+	await until(program, "the answer to stop streaming", (v) => partialText(v).length > 200);
+	const aborted = await program.call("abort", { conversationId: root });
+	const abortTurn = String(((await program.call("wait", { submissionId: stopped })) as Json).status);
+	note(`s4: reconfigured; aborted turn settled ${abortTurn}`);
+	const status = await program.call("status", { conversationId: root });
+	const beforeRewind = describe(await allEntries(program));
+	// A rewind to just before the image turn, as the adapter names it: the Durable id of that turn's user entry.
+	const imageUser = beforeRewind.find((e) => e.kind === "pi.user" && /single colour/.test(e.text));
+	const fork = (await program.call("fork", { conversationId: root, before: String(imageUser?.id) })) as { conversationId: number; head: number };
+	const forkTurn = await turn(fork.conversationId, "s4-after-rewind", "Have I sent you an image in this conversation? Say yes or no, then name the word you recorded with note_marker.");
+	const forkEntries = describe(((await program.call("entries", { conversationId: fork.conversationId, limit: 1000, order: "ascending" })) as { items: Json[] }).items);
+	const compacted = (await program.call("compact", { conversationId: fork.conversationId, wait: true })) as Json;
+	const afterCompact = describe(((await program.call("entries", { conversationId: fork.conversationId, limit: 1000, order: "ascending" })) as { items: Json[] }).items);
+	const unwatched = await program.call("unwatch", { watch: program.watch }).catch((error: Error) => ({ error: error.message }));
+	await program.call("drain");
+	await program.exited;
+	results.throughLineCalls = {
+		configured,
+		toolTurn,
+		toolCalls,
+		questions,
+		answered,
+		bashFile: existsSync(join(cwd, "s4.txt")) ? (await readFile(join(cwd, "s4.txt"), "utf8")).trim() : null,
+		imageTurn,
+		reconfigured,
+		socketStatus,
+		abort: { reply: aborted, turn: abortTurn },
+		status,
+		entries: beforeRewind,
+		rewind: { before: imageUser?.id ?? null, fork, forkTurn, entries: forkEntries },
+		compact: { reply: compacted, compactions: afterCompact.filter((e) => e.kind === "pi.compaction").length },
+		unwatched,
+	};
+	await writeFile(join(evidenceDir, "s4-stderr.txt"), program.stderr());
 }
 
 results.finishedAt = new Date().toISOString();

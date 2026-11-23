@@ -1,14 +1,15 @@
 // The read socket's connection rules (build rounds 13 and 14; Rereview12-1 #3, 12-2 #2/#3, 12-3 #2, 13-1 #3, 13-2 #3,
 // 13-3 #3/#4): one request per connection, byte limits on request and whole reply counted before parsing or sending,
 // absolute deadlines, a clean close on disconnect, a read fixed to one conversation and last entry, and a rewind that
-// never waits on a read: reads in flight are abandoned with REWOUND, so a reply is never a withdrawn branch.
+// never waits on a read: reads in flight are abandoned with REWOUND, so a reply is never a withdrawn branch. Since Nov 23,
+// 2026 the socket also answers `status` (for `ryan session show`) under the same rules.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
-import { READ_LIMITS, type ReadLimits, serveOwnerReads } from "../src/owner-read.ts";
+import { type OwnerStatus, READ_LIMITS, type ReadLimits, serveOwnerReads } from "../src/owner-read.ts";
 
 type Entry = { id: number; text: string };
 /** A conversation that shows `entries` (ascending ids), with Durable's id bounds and limit; `gate` holds a read open. */
@@ -23,6 +24,11 @@ function conversation(id: number, entries: Entry[], gate?: Promise<void>): Conve
 		},
 	} as unknown as Conversation;
 }
+/** What the program reports for a conversation (program.ts, `ownerStatus`); `gate` holds it open. */
+const reported = (gate?: Promise<void>): OwnerStatus => async (named) => {
+	await gate;
+	return { status: { scheduling: "idle" }, live: { conversation: Number(named.id) } };
+};
 const servers: { close(): Promise<void> }[] = [];
 after(async () => {
 	for (const server of servers) await server.close();
@@ -46,7 +52,7 @@ function thread(first: Conversation) {
 }
 async function serve(first: Conversation, limits: Partial<ReadLimits> = {}) {
 	const owner = thread(first);
-	const reads = await serveOwnerReads("/store", owner.now, BACKGROUND_CONTEXT, { ...READ_LIMITS, ...limits });
+	const reads = await serveOwnerReads("/store", owner.now, reported(), BACKGROUND_CONTEXT, { ...READ_LIMITS, ...limits });
 	owner.attach(reads);
 	servers.push(reads);
 	return { socket: reads.socket, rebind: owner.rebind };
@@ -69,6 +75,7 @@ function exchange(socket: string, parts: string | string[], gapMs = 0): Promise<
 	});
 }
 const call = (params: Record<string, unknown> = {}, id = "1", padding = "") => `${JSON.stringify({ kind: "call", id, method: "entries", params, padding })}\n`;
+const statusCall = (params: Record<string, unknown> = {}) => `${JSON.stringify({ kind: "call", id: "s", method: "status", params })}\n`;
 
 test("one request per connection: a second request on the same connection gets no answer, and the socket closes", async () => {
 	const { socket } = await serve(conversation(1, [{ id: 1, text: "a" }]));
@@ -144,16 +151,29 @@ test("a read whose rebind generation moved before its reply is answered REWOUND,
 	let release: () => void = () => undefined;
 	const gate = new Promise<void>((resolve) => (release = resolve));
 	let generation = 0;
-	const reads = await serveOwnerReads("/store", { generation: () => generation, conversation: () => conversation(1, [{ id: 1, text: "old" }], gate) }, BACKGROUND_CONTEXT);
+	const reads = await serveOwnerReads("/store", { generation: () => generation, conversation: () => conversation(1, [{ id: 1, text: "old" }], gate) }, reported(gate), BACKGROUND_CONTEXT);
 	servers.push(reads);
 	const reading = exchange(reads.socket, call());
+	const asking = exchange(reads.socket, statusCall());
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	generation += 1;
 	release();
 	assert.equal((await reading).lines[0]?.code, "REWOUND");
+	assert.equal((await asking).lines[0]?.code, "REWOUND", "a status read across a rewind is refused like a page");
 });
 
-test("anything but one entries call is refused; a reader that disconnects mid-request leaves the socket answering", async () => {
+test("status answers for the conversation ThroughLine named: the store, its id and what the program reports; another conversation is REWOUND", async () => {
+	const { socket, rebind } = await serve(conversation(1, [{ id: 1, text: "a" }]));
+	const reply = (await exchange(socket, statusCall())).lines[0] as unknown as { kind: string; value: Record<string, unknown> };
+	assert.equal(reply.kind, "result");
+	assert.deepEqual(reply.value, { store: "/store", conversationId: 1, status: { scheduling: "idle" }, live: { conversation: 1 } });
+	assert.equal((await exchange(socket, statusCall({ conversationId: 1 }))).lines[0]?.kind, "result");
+	await rebind(conversation(7, []));
+	assert.equal((await exchange(socket, statusCall({ conversationId: 1 }))).lines[0]?.code, "REWOUND");
+	assert.deepEqual(((await exchange(socket, statusCall())).lines[0] as unknown as { value: Record<string, unknown> }).value.live, { conversation: 7 });
+});
+
+test("anything but one entries or status call is refused; a reader that disconnects mid-request leaves the socket answering", async () => {
 	const { socket } = await serve(conversation(1, [{ id: 1, text: "a" }]));
 	assert.equal((await exchange(socket, `${JSON.stringify({ kind: "call", id: "1", method: "submit", params: {} })}\n`)).lines[0]?.code, "BAD_REQUEST");
 	assert.equal((await exchange(socket, "not json\n")).lines[0]?.code, "BAD_REQUEST");
@@ -169,7 +189,7 @@ test("anything but one entries call is refused; a reader that disconnects mid-re
 });
 
 test("the socket lives in a private folder that close removes", async () => {
-	const reads = await serveOwnerReads("/store", thread(conversation(1, [])).now, BACKGROUND_CONTEXT);
+	const reads = await serveOwnerReads("/store", thread(conversation(1, [])).now, reported(), BACKGROUND_CONTEXT);
 	assert.ok(existsSync(reads.socket));
 	await reads.close();
 	assert.ok(!existsSync(reads.socket));
@@ -178,7 +198,8 @@ test("the socket lives in a private folder that close removes", async () => {
 // Protocol 3 (fork-at-turn): the program follows the conversation ThroughLine names on each call and keeps no binding,
 // so a program that has just started serves no read until ThroughLine names one; it never guesses the root.
 test("before ThroughLine names a conversation, a read is refused NOT_ADDRESSED and nothing is read", async () => {
-	const reads = await serveOwnerReads("/store", { generation: () => 0, conversation: () => undefined }, BACKGROUND_CONTEXT);
+	const reads = await serveOwnerReads("/store", { generation: () => 0, conversation: () => undefined }, reported(), BACKGROUND_CONTEXT);
 	servers.push(reads);
 	assert.equal((await exchange(reads.socket, call())).lines[0]?.code, "NOT_ADDRESSED");
+	assert.equal((await exchange(reads.socket, statusCall())).lines[0]?.code, "NOT_ADDRESSED");
 });
