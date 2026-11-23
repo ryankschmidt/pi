@@ -50,6 +50,7 @@ import {
 } from "./protocol.ts";
 import { rewind } from "./rewind.ts";
 import { BUILD } from "./shipped.ts";
+import { markShown } from "./shown-conversation.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
 
 export const DURABLE_VERSION: string = BUILD?.durableVersion ?? (() => {
@@ -119,24 +120,26 @@ export async function admit(
 	context: Context,
 	senderLost?: (error: unknown) => void,
 ): Promise<SubmissionId> {
-	if (sender === undefined || draft.type !== "input") return (await conversation.submit(draft, context)).id;
+	if (draft.type !== "input") return (await conversation.submit(draft, context)).id;
 	try {
 		return await conversation.commit(async (tx) => {
 			const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
-			const seen = requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
+			const seen = sender === undefined || requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
 			// The admission comes before this commit's own table write.
 			const id = await conversation.submit(tx, draft);
-			if (seen === undefined) {
+			if (sender !== undefined && seen === undefined) {
 				await tx.appendEntry(conversation.id, {
 					kind: SENDER_ENTRY,
 					data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
 				});
 			}
+			// The conversation an input is admitted on is the one the thread shows (shown-conversation.ts).
+			await markShown(tx, Number(conversation.id));
 			return id;
 		}, context);
 	} catch (error) {
 		const id = (await conversation.submit(draft, context)).id;
-		senderLost?.(error);
+		if (sender !== undefined) senderLost?.(error);
 		return id;
 	}
 }

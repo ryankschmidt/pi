@@ -3,6 +3,7 @@
 //   node main.mjs --store <dir> --agent <id> --cwd <dir> [--model provider/model] [--runtime-mode <mode>]
 //                 [--carry-from <stock Pi session file>]
 //   node main.mjs --check-components [--cwd <dir>]
+//   node main.mjs --read-store <store> [--conversation <id>] [--after <id>] [--last-entry <id>] [--out <file>]
 // main.mjs is the built program Ship Warden ships (build.ts); src/main.ts runs the same program from source.
 // Models, logins, settings and skills come from pi's agent folder (PI_CODING_AGENT_DIR, default ~/.pi/agent).
 // ThroughLine sends the list of its tools in `configure` (stored with the session) and its orchestration instructions
@@ -19,7 +20,7 @@ import { createPhotonImages } from "@earendil-works/pi-durable/images";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { withPinnedClaudeCodeVersion } from "./claude-code-version.ts";
+import { claudeCodeFacts, withPinnedClaudeCodeVersion } from "./claude-code-version.ts";
 import { claudeStandardPromptAtStart } from "./claude-standard-prompt.ts";
 import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
@@ -40,6 +41,7 @@ import {
 	SettingsManager,
 } from "./setup.ts";
 import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
+import { storeReadCommand } from "./store-read.ts";
 import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
 import {
 	Approvals,
@@ -59,14 +61,26 @@ const { values } = parseArgs({
 		"runtime-mode": { type: "string" },
 		"carry-from": { type: "string" },
 		"check-components": { type: "boolean" },
+		"read-store": { type: "string" },
+		conversation: { type: "string" },
+		after: { type: "string" },
+		"last-entry": { type: "string" },
+		out: { type: "string" },
 	},
 });
+// `--read-store <store>`: one read of a store's conversation to a file or stdout, then exit (store-read.ts). It opens
+// the store read-only, starts no agent and no other process.
+if (values["read-store"] !== undefined) process.exit(await storeReadCommand({ ...values, "read-store": values["read-store"] }));
 // `--check-components`: whether each shipped component this program loads at start would load (component-check.ts),
-// as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent.
+// as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent. `claude_code` is the Claude Code
+// version a Claude subscription request of this program announces, found by sending one request through the same
+// models and wiring the program hands the harness (below), caught before it leaves the machine; the build record takes
+// it from here (build.ts), and `ryan model check` reads it there.
 if (values["check-components"]) {
 	const result = await checkComponents(resolve(values.cwd ?? process.cwd()));
-	process.stdout.write(`${JSON.stringify({ build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion }, ...result })}\n`);
-	process.exit(result.ok ? 0 : 1);
+	const claudeCode = await claudeCodeFacts(await ModelRuntime.create()).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+	process.stdout.write(`${JSON.stringify({ build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion }, ...result, claude_code: claudeCode })}\n`);
+	process.exit(result.ok && !("error" in claudeCode) ? 0 : 1);
 }
 if (!values.store || !values.agent?.trim()) {
 	process.stderr.write(
@@ -96,6 +110,7 @@ if (!standard.ok) {
 log(`claude standard prompt: claude ${standard.claude_version} sha ${standard.sha256.slice(0, 12)}`);
 const claudeStandard = standard.extension;
 // Claude requests announce the pinned Claude Code, the one the standard prompt came from, not Pi's built-in version.
+// `--check-components` checks this same call (claudeCodeFacts' default wiring), so the build record says what it does.
 const announced = withPinnedClaudeCodeVersion(models, standard.claude_version);
 log(announced.log);
 const envs = new ExecutionEnvs(cwd);

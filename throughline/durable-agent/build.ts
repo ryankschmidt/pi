@@ -18,12 +18,13 @@
 // The fork must be on main with no tracked change; the commit is read before and after the build, so an edit made while
 // it runs is refused rather than built under a commit that does not hold it. The same commit always gives the same bytes.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ClaudeCodeFacts } from "./src/claude-code-version.ts";
 import { MANIFEST_FILE, sharedFeatures, TIER1_MANIFEST } from "./src/shipped.ts";
 
 export const BUILD_RECORD_SCHEMA = "throughline.pi-durable-agent-build.v1";
@@ -40,8 +41,56 @@ export type BuildRecord = {
 	schema: typeof BUILD_RECORD_SCHEMA;
 	commit: string;
 	durable_version: string;
+	/**
+	 * What this build's Claude subscription requests announce, read by `ryan model check` (Nov 23, 2026,
+	 * Build-Record-Fields-Needed.md): Pi's built-in Claude Code version in the pi-ai output the bundle carries, and
+	 * whether the program replaces it with the pinned Claude Code's (`pinned`) or sends it unchanged (`builtin`). Both
+	 * are the built program's own answer (`builtClaudeCodeFacts`), never read from source text.
+	 */
+	claude_code: ClaudeCodeFacts;
+	/**
+	 * Each workspace package's compiled output (`packages/<name>/dist`) the bundle was made from, as one sha256 over its
+	 * files' paths and hashes: that output is not in git, so the commit alone does not say what was compiled.
+	 */
+	compiled: { package: string; sha256: string; files: number }[];
 	files: { path: string; sha256: string; bytes: number }[];
 };
+
+/**
+ * The Claude Code facts of the built program, from the built program: one run of `main.mjs --check-components` (one
+ * child; it starts the image feature's checker, one at a time), whose `claude_code` is found by sending one request
+ * through the program's own models and wiring, caught before it leaves the machine (src/claude-code-version.ts). Until
+ * Nov 23, 2026 this matched three text patterns in main.ts, the fault the engine was removing from `ryan model check`.
+ */
+export function builtClaudeCodeFacts(mainMjs: string): ClaudeCodeFacts {
+	const run = spawnSync(process.execPath, [mainMjs, "--check-components"], { cwd: dirname(mainMjs), encoding: "utf8", timeout: 120_000 });
+	return claudeCodeFactsFromCheck(run.stdout ?? "", `${run.stderr ?? ""}${run.error ? String(run.error) : ""}`);
+}
+
+/** The `claude_code` facts in a `--check-components` line, refused in words unless both fields are well formed. */
+export function claudeCodeFactsFromCheck(stdout: string, stderr = ""): ClaudeCodeFacts {
+	const line = stdout.split("\n").find((candidate) => candidate.startsWith("{"));
+	const facts = (line === undefined ? undefined : (JSON.parse(line) as { claude_code?: Partial<ClaudeCodeFacts> & { error?: string } }).claude_code) ?? undefined;
+	if (facts === undefined) throw new Error(`refused: the built program's --check-components gave no claude_code: ${stderr.trim() || stdout.trim() || "no output"}`);
+	if (facts.error !== undefined) throw new Error(`refused: the built program could not say which Claude Code version it announces: ${facts.error}`);
+	if (typeof facts.builtin_version !== "string" || !/^\d+\.\d+\.\d+$/.test(facts.builtin_version) || (facts.announces !== "pinned" && facts.announces !== "builtin")) {
+		throw new Error(`refused: the built program's claude_code is not well formed: ${JSON.stringify(facts)}`);
+	}
+	return { builtin_version: facts.builtin_version, announces: facts.announces };
+}
+
+/** Every workspace package's compiled output under `fork`, with one sha256 over its sorted files' paths and hashes. */
+export function compiledOutputs(fork: string): BuildRecord["compiled"] {
+	const packages = join(fork, "packages");
+	return readdirSync(packages)
+		.sort()
+		.filter((name) => existsSync(join(packages, name, "dist")))
+		.map((name) => {
+			const files = filesOf(join(packages, name, "dist"));
+			const sha256 = createHash("sha256").update(files.map((file) => `${file.path} ${file.sha256}\n`).join("")).digest("hex");
+			return { package: name, sha256, files: files.length };
+		});
+}
 
 /** Builds the program at the fork's current commit into `out` and returns its record. */
 export async function build(out: string): Promise<BuildRecord> {
@@ -80,7 +129,14 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 	const manifest = process.env.PI_DURABLE_FEATURES ?? TIER1_MANIFEST;
 	sharedFeatures(JSON.parse(readFileSync(manifest, "utf8")));
 	cpSync(manifest, join(out, MANIFEST_FILE));
-	const record: BuildRecord = { schema: BUILD_RECORD_SCHEMA, commit, durable_version: durable.version, files: filesOf(out) };
+	const record: BuildRecord = {
+		schema: BUILD_RECORD_SCHEMA,
+		commit,
+		durable_version: durable.version,
+		claude_code: builtClaudeCodeFacts(join(out, "main.mjs")),
+		compiled: compiledOutputs(FORK),
+		files: filesOf(out),
+	};
 	writeFileSync(join(out, "Build-Record.json"), `${JSON.stringify(record, null, 2)}\n`);
 	return record;
 }

@@ -17,6 +17,7 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import { Refused } from "./protocol.ts";
+import { markShown } from "./shown-conversation.ts";
 
 /** What has been carried into this store from a stock Pi session file, kept in the store itself (see carry.ts). */
 export const CarriedDoc = defineDoc<CarriedState>({
@@ -63,10 +64,22 @@ export async function rewind(harness: Harness, from: Conversation, before: strin
 				// parent edge and no crash can leave it showing the removed message to the model.
 				await (await ownerOf(harness, first, context)).fork(
 					first.id,
-					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => tx.appendEntry(ResetEntry, id, { head: "self" }).then(() => undefined) },
+					{
+						ownership: { kind: "ownerless" },
+						agent,
+						init: async (tx, id) => {
+							await tx.appendEntry(ResetEntry, id, { head: "self" });
+							await markShown(tx, Number(id));
+						},
+					},
 					context,
 				)
-			: await (await ownerOf(harness, previous, context)).fork(previous.id, { ownership: { kind: "ownerless" }, agent }, context);
+			: await (await ownerOf(harness, previous, context)).fork(
+					previous.id,
+					// The fork a rewind makes is the conversation the thread shows from now (shown-conversation.ts), in its creating commit.
+					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => markShown(tx, Number(id)) },
+					context,
+				);
 	const at = previous ?? first;
 	const head = (await fork.entries({ order: "descending" }, 1, undefined, context)).items[0];
 	return {

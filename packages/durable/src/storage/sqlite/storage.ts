@@ -57,6 +57,7 @@ export type SqliteStorageOptions = {
 	 * SQLite's reserved `sqlite_` prefix. Existing data is not migrated when this changes.
 	 */
 	readonly prefix?: string;
+	readonly schemaStep?: (db: SqliteDatabase, schema: SqliteSchema) => Promise<void>;
 };
 
 const cursorId = <I extends Id<string>>(cursor: Cursor | undefined): I | undefined => {
@@ -133,7 +134,7 @@ export class SqliteStorage implements Storage {
 	static async open(db: SqliteDatabase, options: SqliteStorageOptions = {}): Promise<SqliteStorage> {
 		try {
 			const schema = createSqliteSchema(options.prefix);
-			await applySqliteMigrationsForSchema(db, schema);
+			await (options.schemaStep ?? applySqliteMigrationsForSchema)(db, schema);
 			const metadata = await db.get<MetadataRow>(
 				`SELECT next_id, next_seq FROM ${schema.tables.durableMetadata} WHERE singleton = 1`,
 			);

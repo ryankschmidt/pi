@@ -9,6 +9,9 @@
 // generation has not moved since its read began, in the same step as the send. So a reply is
 // the branch live for the whole read, never a withdrawn one, and the reader starts again on REWOUND. Before ThroughLine
 // names any conversation (a program just restarted), reads are refused with NOT_ADDRESSED rather than guessing the root.
+// `entries` retires (decided Nov 23, 2026, Pi Durable commands program): the store read (store-read.ts) reads the same
+// pages with or without a running program. Remove `entries` once both of its readers have moved to the store read:
+// session-lifecycle's Pi reader (behind `ryan session show`) and show-me. `status` stays: it exists nowhere else.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -168,7 +171,8 @@ function parseRequest(line: string): { id: string; method: "entries" | "status";
 	return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId, lastEntryId }), after: number(params?.after) ?? 0 } };
 }
 
-class ReadRefused extends Error {
+/** A read refused with a code a reader can act on: the socket sends it as an error reply, the store read prints it. */
+export class ReadRefused extends Error {
 	readonly code: string;
 	constructor(code: string, message: string) {
 		super(message);
@@ -195,17 +199,41 @@ async function readStatus(store: string, bound: Conversation | undefined, params
 /** One page of the named conversation up to its last entry (fixed by the first page), trimmed so the whole reply fits. */
 async function readPage(store: string, bound: Conversation | undefined, params: Params, context: Context, limits: ReadLimits, id: string): Promise<ReadPage> {
 	const conversationId = namedConversation(bound, params);
-	bound = bound!;
-	const lastEntryId = params.lastEntryId ?? Number((await bound.entries({ order: "descending" }, 1, undefined, context)).items[0]?.id ?? 0);
-	if (lastEntryId === 0) return { store, conversationId, lastEntryId, items: [], more: false };
-	const page = await bound.entries(
-		{ order: "ascending", minEntryId: (params.after + 1) as EntryId, maxEntryId: lastEntryId as EntryId },
-		limits.pageEntries,
-		undefined,
-		context,
-	);
-	// The reply's bytes without items, then each item with its comma: the encoded reply never exceeds replyBytes.
-	let bytes = Buffer.byteLength(encode({ kind: "result", id, value: { store, conversationId, lastEntryId, items: [], more: true } }));
+	const scan: EntryScan = (query, limit) => bound!.entries(query, limit, undefined, context);
+	const lastEntryId = params.lastEntryId ?? (await lastEntryOf(scan));
+	return pageOf(scan, { store, conversationId, lastEntryId }, params.after, limits, (value) => encode({ kind: "result", id, value }));
+}
+
+/**
+ * One scan of a conversation's lineage (oldest segment first, each up to its fork point, then the conversation's own):
+ * the bound conversation's `entries` on the socket, the storage's `scanEntries` in the store read (store-read.ts).
+ */
+export type EntryScan = (
+	query: { order: "ascending" | "descending"; minEntryId?: EntryId; maxEntryId?: EntryId },
+	limit: number,
+) => Promise<{ readonly items: readonly { readonly id: unknown }[]; readonly next?: unknown }>;
+
+/** The entry a read is fixed to: the newest of the lineage now, or 0 when it has none. */
+export async function lastEntryOf(scan: EntryScan): Promise<number> {
+	return Number((await scan({ order: "descending" }, 1)).items[0]?.id ?? 0);
+}
+
+/**
+ * One page after `after` up to `lastEntryId`, at most `pageEntries` entries, trimmed so `frame(page)` (the page as it is
+ * sent: a socket reply, or one line of the store read) never exceeds `replyBytes`. Shared by the socket and the store read.
+ */
+export async function pageOf(
+	scan: EntryScan,
+	fixed: { store: string; conversationId: number; lastEntryId: number },
+	after: number,
+	limits: Pick<ReadLimits, "pageEntries" | "replyBytes">,
+	frame: (page: ReadPage) => string,
+): Promise<ReadPage> {
+	const { store, conversationId, lastEntryId } = fixed;
+	if (lastEntryId === 0 || after >= lastEntryId) return { store, conversationId, lastEntryId, items: [], more: false };
+	const page = await scan({ order: "ascending", minEntryId: (after + 1) as EntryId, maxEntryId: lastEntryId as EntryId }, limits.pageEntries);
+	// The page's bytes without items, then each item with its comma: the framed page never exceeds replyBytes.
+	let bytes = Buffer.byteLength(frame({ store, conversationId, lastEntryId, items: [], more: true }));
 	const items: unknown[] = [];
 	for (const item of page.items) {
 		const size = Buffer.byteLength(JSON.stringify(item)) + 1;

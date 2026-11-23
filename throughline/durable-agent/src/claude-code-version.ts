@@ -76,3 +76,39 @@ export function claudeCliFetch(version: string, base?: FetchFunction): FetchFunc
 		return send(input, { ...init, headers });
 	};
 }
+
+/** The version the check pins to see whether the program's wiring replaces the built-in one; never a real version. */
+const CHECK_VERSION = "0.0.0-announce-check";
+
+/** What `ryan model check` reads from the build record (Build-Record-Fields-Needed.md in Order C). */
+export type ClaudeCodeFacts = { builtin_version: string; announces: "pinned" | "builtin" };
+
+/**
+ * The Claude Code facts of this program, decided by behaviour, not by reading source text: `builtin_version` is the
+ * version one Claude subscription request through Pi's own models announces, and `announces` is `pinned` when the same
+ * request through `wiring` (the call main.ts makes on the models it hands the harness) announces the version it is
+ * given. Two requests, each caught by its fetch before it leaves the machine; no network, no child process.
+ */
+export async function claudeCodeFacts(models: Models, wiring: (models: Models, version: string) => AnnouncedVersion = withPinnedClaudeCodeVersion): Promise<ClaudeCodeFacts> {
+	const builtin = await announcedBy(models);
+	if (builtin === undefined || !VERSION.test(builtin)) throw new Error(`Pi's Anthropic provider announces no Claude Code version on a subscription request (saw ${String(builtin)})`);
+	const wired = await announcedBy(wiring(models, CHECK_VERSION).models);
+	return { builtin_version: builtin, announces: wired === CHECK_VERSION ? "pinned" : "builtin" };
+}
+
+/** The Claude Code version one Claude subscription request through `models` announces, caught by its fetch. */
+async function announcedBy(models: Models): Promise<string | undefined> {
+	const model = models.getModels("anthropic").find((candidate) => candidate.api === "anthropic-messages");
+	if (model === undefined) throw new Error("Pi's models have no Anthropic Messages model to check the announced version on");
+	let seen: string | undefined;
+	// A token of the subscription's shape (`sk-ant-oat`) takes the provider's Claude Code path; the request is answered
+	// here with a refusal, so nothing leaves the machine and no retry follows.
+	const caught: FetchFunction = async (_input, init) => {
+		seen = new Headers(init?.headers).get("user-agent") ?? undefined;
+		return new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "caught by the announced-version check" } }), { status: 400, headers: { "content-type": "application/json" } });
+	};
+	try {
+		await models.complete(model, { messages: [{ role: "user", content: "check", timestamp: 0 }] }, { apiKey: "sk-ant-oat-announced-version-check", fetch: caught, maxRetries: 0 });
+	} catch {}
+	return seen?.startsWith(CLAUDE_CLI_PREFIX) ? seen.slice(CLAUDE_CLI_PREFIX.length) : seen;
+}
