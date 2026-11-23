@@ -165,6 +165,12 @@ export type ProgramOptions = {
 	images?: ImageProcessor;
 	/** Aborted to stop the program as closing its input does (main.ts: the first SIGTERM or SIGINT). */
 	stop?: AbortSignal;
+	/**
+	 * Aborted when a ship has put a new build in place (main.ts: SIGUSR2, sent by `ryan ship durable`): the program closes,
+	 * as a stop does, once it is between turns, so its next turn starts on the new build. Between turns: no submission
+	 * open and no live task but background ones; an agent waiting on an approval is in a turn and closes after it.
+	 */
+	closeBetweenTurns?: AbortSignal;
 	/** A stock Pi session file to carry into the root conversation before resuming (see carry.ts). */
 	carryFrom?: string;
 	/** Kill commands an earlier killed program left running, and watch this one's (see reaper.ts). */
@@ -592,6 +598,20 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		// A signal is a close too: Durable puts a waiting call back to pending without counting a restart.
 		if (options.stop?.aborted) void stop(EXIT.ok);
 		options.stop?.addEventListener("abort", () => void stop(EXIT.ok), { once: true });
+		const closeBetweenTurns = async () => {
+			log("a new build was shipped: closing once between turns");
+			while (!stopping) {
+				const inspection = await opened.inspect(context);
+				if (inspection.submissions.length === 0 && inspection.tasks.every((task) => task.record.background)) {
+					log("between turns: closing so the next turn starts on the new build");
+					void stop(EXIT.ok);
+					return;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 250));
+			}
+		};
+		if (options.closeBetweenTurns?.aborted) void closeBetweenTurns();
+		options.closeBetweenTurns?.addEventListener("abort", () => void closeBetweenTurns(), { once: true });
 		return await new Promise<number>((resolve) => {
 			const poll = setInterval(() => {
 				if (stopping) {

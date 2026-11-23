@@ -121,6 +121,10 @@ approvals.readOnly = new Set(readOnlyTools);
 // The first SIGTERM or SIGINT closes the program as closing stdin does; a second one ends it outright.
 const stop = new AbortController();
 for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => stop.abort());
+// SIGUSR2: a ship put a new build in place; close between turns (program.ts, closeBetweenTurns). A program built before
+// this line has no handler, so Node ends it on the signal and ThroughLine starts it again, once, on the new build.
+const newBuild = new AbortController();
+process.once("SIGUSR2", () => newBuild.abort());
 const resources = new AgentResources(settings, cwd);
 if (!existsSync(SHIPPED_SHOW_ME_SKILL)) {
 	log(`skill commands: no shipped show-me at ${SHIPPED_SHOW_ME_SKILL}; /show-me is listed as a command only if pi's skills list it`);
@@ -212,6 +216,7 @@ const code = await runProgram({
 		},
 	},
 	stop: stop.signal,
+	closeBetweenTurns: newBuild.signal,
 	...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 	...(values["carry-from"] ? { carryFrom: resolve(values["carry-from"]) } : {}),
 	reap: true,
