@@ -16,12 +16,12 @@ import {
 	type ToolExecutionResult,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { SHIPPED_IMAGE_MODULE } from "./shipped.ts";
+import { IMAGE_FEATURE } from "./shipped.ts";
 
-/** Where the image module sits: the folder Ship Warden ships it to. */
-export const IMAGE_MODULE_DIR = SHIPPED_IMAGE_MODULE;
-/** The image tools that never write or call the broker; approvals pass them like read. */
-export const READ_ONLY_IMAGE_TOOLS: ReadonlySet<string> = new Set(["inspect_image"]);
+/** Where the image module sits: the folder Ship Warden ships it to (the features manifest). */
+export const IMAGE_MODULE_DIR = IMAGE_FEATURE.folder;
+/** The image tools that never write or call the broker (the manifest's contract); approvals pass them like read. */
+export const READ_ONLY_IMAGE_TOOLS: ReadonlySet<string> = new Set(IMAGE_FEATURE.contract.read_only_tools);
 const EXTENSION_NAME = "subscription-images";
 
 type RunImageTool = (
@@ -50,7 +50,7 @@ export async function imageModuleTools(dir: string): Promise<ToolRegistration[] 
 // Loading, checking the exported contract and building the tools sit inside one boundary: whatever the copy does wrong
 // becomes a reason, never a thrown error at start. A failure while an image tool runs stays that tool call's failure.
 async function buildImageTools(dir: string, defaultCwd: string): Promise<ToolRegistration[] | string> {
-	const files = ["shared.mjs", "effects.mjs"].map((name) => `${dir}${dir.endsWith("/") ? "" : "/"}${name}`);
+	const files = IMAGE_FEATURE.contract.files.map((name) => `${dir}${dir.endsWith("/") ? "" : "/"}${name}`);
 	const absent = files.filter((file) => !existsSync(file));
 	if (absent.length > 0) return `image tools unavailable: no installed copy at ${absent.join(", ")}`;
 	let exports: Record<string, unknown>;
@@ -68,8 +68,8 @@ async function buildImageTools(dir: string, defaultCwd: string): Promise<ToolReg
 	}
 }
 
-/** The image tools the pinned module must provide, no more and no fewer. */
-export const IMAGE_TOOL_NAMES: readonly string[] = ["generate_image", "edit_image", "inspect_image"];
+/** The image tools the module must provide, no more and no fewer (the manifest's contract). */
+export const IMAGE_TOOL_NAMES: readonly string[] = IMAGE_FEATURE.contract.tools;
 
 function toolsOf(exports: Record<string, unknown>, defaultCwd: string): ToolRegistration[] {
 	const descriptions = exports.imageToolDescriptions;

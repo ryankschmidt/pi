@@ -11,6 +11,8 @@
 //   pi/                 the coding agent's package.json, README.md, docs/ and examples/ (the prompt names them, and the
 //                       coding agent reads its package.json as it loads; built-env.ts points it here)
 //   pi-durable/         Pi Durable's package.json, README.md and docs/ (the prompt names them)
+//   Pi-Features-Manifest.json  the Pi features manifest (infra/pi-harness in Workbench, or PI_DURABLE_FEATURES): the
+//                       program reads this copy at start for every shared feature's folder and contract (src/shipped.ts)
 //   Build-Record.json   the fork commit, Pi Durable's version, and the sha256 and size of every file above
 //
 // The fork must be on main with no tracked change; the commit is read before and after the build, so an edit made while
@@ -22,6 +24,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rm
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MANIFEST_FILE, sharedFeatures, TIER1_MANIFEST } from "./src/shipped.ts";
 
 export const BUILD_RECORD_SCHEMA = "throughline.pi-durable-agent-build.v1";
 const PROGRAM = dirname(fileURLToPath(import.meta.url));
@@ -71,6 +74,10 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 	const codingAgent = join(FORK, "packages/coding-agent");
 	for (const part of ["package.json", "README.md", "docs", "examples"]) cpSync(join(codingAgent, part), join(out, "pi", part), { recursive: true });
 	for (const part of ["package.json", "README.md", "docs"]) cpSync(join(FORK, "packages/durable", part), join(out, "pi-durable", part), { recursive: true });
+	// The manifest the program will read: refused here, before it ships, when it is not one the loader can read.
+	const manifest = process.env.PI_DURABLE_FEATURES ?? TIER1_MANIFEST;
+	sharedFeatures(JSON.parse(readFileSync(manifest, "utf8")));
+	cpSync(manifest, join(out, MANIFEST_FILE));
 	const record: BuildRecord = { schema: BUILD_RECORD_SCHEMA, commit, durable_version: durable.version, files: filesOf(out) };
 	writeFileSync(join(out, "Build-Record.json"), `${JSON.stringify(record, null, 2)}\n`);
 	return record;

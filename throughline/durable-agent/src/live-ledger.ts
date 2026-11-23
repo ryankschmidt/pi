@@ -74,10 +74,10 @@ import { isAttachmentNote } from "./attachments.ts";
 import { Binding } from "./binding.ts";
 import type { SubmitSender } from "./protocol.ts";
 import { type BoundarySettings, boundaryLine } from "./setup.ts";
-import { SHIPPED_LIVE_LEDGER } from "./shipped.ts";
+import { LIVE_LEDGER_FEATURE } from "./shipped.ts";
 
 /** Where the logic module sits: the folder Ship Warden ships it to. */
-export const LIVE_LEDGER_MODULE_DIR = SHIPPED_LIVE_LEDGER;
+export const LIVE_LEDGER_MODULE_DIR = LIVE_LEDGER_FEATURE.folder;
 const EXTENSION_NAME = "live-ledger";
 export const LEDGER_VIEW_TOOL = "ledger_view";
 export const LEDGER_NOTE_TOOL = "ledger_note";
@@ -97,7 +97,8 @@ const NOT_READ = "not read by JEV yet: this run ended before the fold reached it
 // ─── The logic module, as this program reads it ─────────────────────────────
 
 /** The files of the module's `dist/` this add-on imports, and the names it needs from them. */
-const MODULE_FILES = ["Types.js", "Fold.js", "Account.js", "Commands.js", "Reading.js", "Projection.js", "JevClient.js"];
+/** The module's files under dist/ (the features manifest's contract). */
+const MODULE_FILES = LIVE_LEDGER_FEATURE.contract.module_files;
 /** The thirteen JEV command files of the specification's section 6: nine for the fold, four for the reading list. */
 export const LIVE_LEDGER_COMMANDS: readonly string[] = [
 	"operator-lines",
@@ -184,23 +185,8 @@ type LedgerModule = {
 	loadCommand(name: string, dir: string): { questions: unknown };
 	checkQuestions(questions: unknown): string[];
 };
-const MODULE_FUNCTIONS = [
-	"emptyLedger",
-	"begunAt",
-	"entryLite",
-	"splitRuns",
-	"applyNext",
-	"foldRun",
-	"renderAccount",
-	"renderView",
-	"pickReading",
-	"sendRequests",
-	"fetchPost",
-	"projection",
-	"listCommands",
-	"loadCommand",
-	"checkQuestions",
-] as const;
+/** The functions the module must export (the features manifest's contract). */
+const MODULE_FUNCTIONS = LIVE_LEDGER_FEATURE.contract.function_exports;
 
 /**
  * The logic module the copy at `dir` gives, through one boundary: an absent file, a failed load, a missing export, a

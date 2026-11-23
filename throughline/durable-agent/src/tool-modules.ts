@@ -28,10 +28,8 @@ import {
 	type ToolExecutionApi,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { SHIPPED_TOOLS } from "./shipped.ts";
+import { TOOL_FEATURES } from "./shipped.ts";
 
-/** Where shipped components sit, one folder each: Ship Warden's tools folder. */
-export const TOOL_MODULES_DIR = SHIPPED_TOOLS;
 /** The file a shipped component offers its tools in. */
 export const TOOL_MODULE_FILE = "pi-tools.mjs";
 const EXTENSION_NAME = "tool-modules";
@@ -144,20 +142,19 @@ export type LoadedToolModules = {
  * since half of a component's tools would be a different capability than the one it ships.
  */
 export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string> } = {}): Promise<LoadedToolModules> {
-	const dir = options.dir ?? TOOL_MODULES_DIR;
 	const empty = NO_TOOL_MODULES;
-	// Only the folders that offer tools: most shipped components offer none.
-	const folders = existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory() && existsSync(join(dir, name, TOOL_MODULE_FILE))).sort() : [];
-	if (folders.length === 0) {
-		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], missing: [`tool modules: none shipped at ${dir}; this agent has only its own tools and ThroughLine's`] };
+	// The components the features manifest names, each in its own Tier 2 folder; a test names one folder of stand-ins.
+	const modules = options.dir === undefined ? TOOL_FEATURES.map((feature) => ({ name: feature.id, dir: feature.folder })) : foldersIn(options.dir);
+	if (modules.length === 0) {
+		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
 	}
 	const owner = new Map<string, string>();
 	const tools: ToolRegistration[] = [];
 	const readOnly: string[] = [];
 	const loaded: LoadedToolModules["loaded"] = [];
 	const unavailable: LoadedToolModules["unavailable"] = [];
-	for (const folder of folders) {
-		const module = await toolModule(join(dir, folder), defaultCwd);
+	for (const { name: folder, dir } of modules) {
+		const module = await toolModule(dir, defaultCwd);
 		if (typeof module === "string") {
 			unavailable.push({ module: folder, reason: module });
 			continue;
@@ -174,6 +171,15 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	}
 	const missing = unavailable.map(({ module, reason }) => `tool module ${module} unavailable: ${reason}`);
 	return { extension: defineExtension({ name: EXTENSION_NAME, tools }), empty, readOnly, loaded, unavailable, missing };
+}
+
+/** The folders of `dir` that hold a pi-tools.mjs, in name order, as modules named by their folder. */
+function foldersIn(dir: string): { name: string; dir: string }[] {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir)
+		.filter((name) => statSync(join(dir, name)).isDirectory() && existsSync(join(dir, name, TOOL_MODULE_FILE)))
+		.sort()
+		.map((name) => ({ name, dir: join(dir, name) }));
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

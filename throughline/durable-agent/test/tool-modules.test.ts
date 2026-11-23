@@ -7,7 +7,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { loadToolModules, TOOL_MODULES_DIR, toolModule } from "../src/tool-modules.ts";
+import { TOOL_FEATURES } from "../src/shipped.ts";
+import { loadToolModules, toolModule } from "../src/tool-modules.ts";
 import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
 
 const roots: string[] = [];
@@ -70,7 +71,7 @@ test("a call reaches runPiTool with the tool's name, its arguments, the call id 
 test("an absent folder gives no tools and says so; a bad module costs only its own tools and names the reason", async () => {
 	const none = await loadToolModules("/work", { dir: join(pinned(), "not-there") });
 	assert.deepEqual(none.extension.tools ?? [], []);
-	assert.match(none.missing.join("\n"), /tool modules: none shipped at .*not-there/);
+	assert.match(none.missing.join("\n"), /tool modules: none named at .*not-there/);
 
 	// Ship Warden's tools folder holds every shipped component; one with no pi-tools.mjs offers no tools and is not named.
 	const plain = pinned();
@@ -139,7 +140,7 @@ test("the files a module names in piFiles are part of it: the loaded module list
 // Linear, the first real module: agent-instruments' pi-tools.mjs as Ship Warden shipped it. It is loaded, never called:
 // a call would reach the tower.
 test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ tools, the four reads read-only", async (t) => {
-	const source = join(process.env.PI_TOOL_MODULES_SOURCE ?? TOOL_MODULES_DIR, "agent-instruments");
+	const source = process.env.PI_TOOL_MODULES_SOURCE ? join(process.env.PI_TOOL_MODULES_SOURCE, "agent-instruments") : TOOL_FEATURES.find((feature) => feature.id === "agent-instruments")!.folder;
 	if (!existsSync(join(source, "pi-tools.mjs"))) {
 		t.skip(`agent-instruments has not shipped pi-tools.mjs at ${source}`);
 		return;
@@ -159,6 +160,6 @@ test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ to
 	assert.deepEqual(loaded.readOnly, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "ask_jev"]);
 });
 
-test("the program loads tool modules from Ship Warden's tools folder, with no copy of its own", () => {
-	assert.equal(TOOL_MODULES_DIR, join(homedir(), "core-root/src/tools"));
+test("the program loads the tool modules the features manifest names, each from its own Ship Warden folder", () => {
+	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")]]);
 });

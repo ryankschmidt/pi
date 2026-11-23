@@ -30,7 +30,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { getDocsPath } from "@earendil-works/pi-coding-agent";
-import { SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME_SKILL } from "../src/shipped.ts";
+import { MANIFEST_PATH, SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME_SKILL } from "../src/shipped.ts";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
@@ -241,11 +241,21 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		writeFileSync(join(imageDir, "shared.mjs"), options.images.shared);
 		writeFileSync(join(imageDir, "effects.mjs"), options.images.effects);
 	}
-	// Shipped tool modules where Ship Warden ships them: one folder per component, holding its pi-tools.mjs.
+	// Shipped tool modules where Ship Warden ships them: one folder per component, holding its pi-tools.mjs, and a features
+	// manifest naming exactly them beside the real image, show-me and Live Ledger records (the program reads it at start).
 	for (const [name, source] of Object.entries(options.toolModules ?? {})) {
 		mkdirSync(join(shipped, name), { recursive: true });
 		writeFileSync(join(shipped, name, "pi-tools.mjs"), source);
 	}
+	const realManifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8")) as { features: { kind: string; contract?: { kind?: string } }[] };
+	const features = join(root, "Pi-Features-Manifest.json");
+	writeFileSync(features, JSON.stringify({
+		...realManifest,
+		features: [
+			...realManifest.features.filter((feature) => feature.contract?.kind !== "pi-tools"),
+			...Object.keys(options.toolModules ?? {}).map((name) => ({ id: name, kind: "shared", tier2_folder: `~/core-root/src/tools/${name}`, contract: { kind: "pi-tools", file: "pi-tools.mjs", exports: ["piTools", "runPiTool"] }, required: false })),
+		],
+	}));
 	// The show-me skill where Ship Warden ships it, from the shipped copy when there is one.
 	const showMe = join(shipped, "show-me/show-me.md");
 	const showMeSource = SHIPPED_SHOW_ME_SKILL;
@@ -307,7 +317,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		const started = startProgram(
 			process.execPath,
 			[entry, "--store", join(root, "store"), "--agent", options.agentId ?? "real-agent", "--cwd", cwd, "--model", options.claudeModel ? "claude-local/claude-test" : "local/echo"],
-			{ env: { ...process.env, HOME: claude.home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...env } },
+			{ env: { ...process.env, HOME: claude.home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_DURABLE_FEATURES: features, ...env } },
 		);
 		programs.push(started);
 		return started;
