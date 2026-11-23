@@ -377,9 +377,9 @@ test("the prompt carries APPEND_SYSTEM.md once, the project context and Pi and D
 	assert.ok(!system.includes(RECORD_TEXT), "a model that is not on the Anthropic Messages API gets no Claude standard prompt");
 	// The docs guidance names folders an agent can actually read: pi's docs and Pi Durable's README.
 	// From source they are the packages' own folders; a built program names the copies shipped beside it.
-	const docs = /additional docs (\S+);/.exec(system)?.[1];
+	const docs = /additional docs ([^\s;]+)/.exec(system)?.[1];
 	const built = process.env.DURABLE_AGENT_TEST_ENTRY;
-	assert.equal(docs, built === undefined ? getDocsPath() : join(dirname(built), "pi/docs"), "pi's docs folder is named");
+	assert.equal(docs, built === undefined ? getDocsPath() : join(realpathSync(dirname(built)), "pi/docs"), "pi's docs folder is named");
 	assert.ok(existsSync(join(docs, "extensions.md")), `pi's docs are in the named folder (${docs})`);
 	const durableReadme = /Pi Durable: (\S+README\.md)/.exec(system)?.[1];
 	assert.ok(durableReadme !== undefined && existsSync(durableReadme), `Pi Durable's README is named and exists (${durableReadme})`);
