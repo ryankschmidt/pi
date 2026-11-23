@@ -49,9 +49,10 @@ import {
 	type WireView,
 } from "./protocol.ts";
 import { rewind } from "./rewind.ts";
+import { BUILD } from "./shipped.ts";
 import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
 
-export const DURABLE_VERSION: string = (() => {
+export const DURABLE_VERSION: string = BUILD?.durableVersion ?? (() => {
 	const entry = createRequire(import.meta.url).resolve("@earendil-works/pi-durable");
 	let directory = dirname(entry);
 	for (let i = 0; i < 4; i++) {

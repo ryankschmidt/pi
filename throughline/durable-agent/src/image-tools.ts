@@ -1,11 +1,11 @@
 // The subscription image tools (generate_image, edit_image, inspect_image) as native Durable tools. Their code is the
-// shipped subscription-images module, copied by the installer into `capabilities/subscription-images/` beside this
-// program and pinned with it, so a later ship of that module never changes a running install. An absent, unloadable
-// or incompatible copy never stops the agent: it starts without the tools and says why. The installer refuses such a
-// copy before it switches an install in, using the same loader and then the module's own shipped schema check.
+// subscription-images module Ship Warden ships (shipped.ts), loaded at start; a running program keeps what it loaded.
+// An absent, unloadable or incompatible module never stops the agent: it starts without the tools and says why.
+// `ryan ship check durable` and `ryan ship status durable` run this same loader and then the module's own shipped
+// schema check (component-check.ts).
 
 import { existsSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { compile, type JsonSchema } from "@earendil-works/pi-schema";
@@ -16,9 +16,10 @@ import {
 	type ToolExecutionResult,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { SHIPPED_IMAGE_MODULE } from "./shipped.ts";
 
-/** Where the installed copy of the image module sits, relative to this program. */
-export const IMAGE_MODULE_DIR = fileURLToPath(new URL("../capabilities/subscription-images/", import.meta.url));
+/** Where the image module sits: the folder Ship Warden ships it to. */
+export const IMAGE_MODULE_DIR = SHIPPED_IMAGE_MODULE;
 /** The image tools that never write or call the broker; approvals pass them like read. */
 export const READ_ONLY_IMAGE_TOOLS: ReadonlySet<string> = new Set(["inspect_image"]);
 const EXTENSION_NAME = "subscription-images";

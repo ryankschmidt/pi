@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 // Command line of the Pi Durable agent program.
-//   node src/main.ts --store <dir> --agent <id> --cwd <dir> [--model provider/model] [--runtime-mode <mode>]
-//                    [--carry-from <stock Pi session file>]
+//   node main.mjs --store <dir> --agent <id> --cwd <dir> [--model provider/model] [--runtime-mode <mode>]
+//                 [--carry-from <stock Pi session file>]
+//   node main.mjs --check-components [--cwd <dir>]
+// main.mjs is the built program Ship Warden ships (build.ts); src/main.ts runs the same program from source.
 // Models, logins, settings and skills come from pi's agent folder (PI_CODING_AGENT_DIR, default ~/.pi/agent).
 // ThroughLine sends the list of its tools in `configure` (stored with the session) and its orchestration instructions
 // (T3_CODE_ORCHESTRATION_INSTRUCTIONS) in the environment. Tool calls go back to ThroughLine over stdin and stdout;
 // no MCP endpoint or credential is passed to the agent.
 
+// First: in a built program it points the coding agent at its package files before that package loads (built-env.ts).
+import "./built-env.ts";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createPhotonImages } from "@earendil-works/pi-durable/images";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
@@ -18,6 +23,7 @@ import { withPinnedClaudeCodeVersion } from "./claude-code-version.ts";
 import { claudeStandardPromptAtStart } from "./claude-standard-prompt.ts";
 import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
+import { checkComponents } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
 import { loadLiveLedger } from "./live-ledger.ts";
@@ -26,7 +32,6 @@ import {
 	AgentResources,
 	compactionSettings,
 	createAgentRegistry,
-	PINNED_SKILLS_DIR,
 	ExecutionEnvs,
 	harnessSettings,
 	ignoredCompactionKeys,
@@ -34,6 +39,7 @@ import {
 	ModelRuntime,
 	SettingsManager,
 } from "./setup.ts";
+import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
 import {
 	Approvals,
@@ -52,8 +58,16 @@ const { values } = parseArgs({
 		model: { type: "string" },
 		"runtime-mode": { type: "string" },
 		"carry-from": { type: "string" },
+		"check-components": { type: "boolean" },
 	},
 });
+// `--check-components`: whether each shipped component this program loads at start would load (component-check.ts),
+// as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent.
+if (values["check-components"]) {
+	const result = await checkComponents(resolve(values.cwd ?? process.cwd()));
+	process.stdout.write(`${JSON.stringify({ build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion }, ...result })}\n`);
+	process.exit(result.ok ? 0 : 1);
+}
 if (!values.store || !values.agent?.trim()) {
 	process.stderr.write(
 		"usage: main.ts --store <dir> --agent <id> --cwd <dir> [--model provider/model] [--runtime-mode <mode>]\n",
@@ -108,8 +122,8 @@ approvals.readOnly = new Set(readOnlyTools);
 const stop = new AbortController();
 for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => stop.abort());
 const resources = new AgentResources(settings, cwd);
-if (!existsSync(join(PINNED_SKILLS_DIR, "show-me/SKILL.md"))) {
-	log(`skill commands: no pinned show-me at ${join(PINNED_SKILLS_DIR, "show-me/SKILL.md")}; /show-me is listed as a command only if pi's skills list it`);
+if (!existsSync(SHIPPED_SHOW_ME_SKILL)) {
+	log(`skill commands: no shipped show-me at ${SHIPPED_SHOW_ME_SKILL}; /show-me is listed as a command only if pi's skills list it`);
 }
 // Pi Durable's own image processor, for the images `read` returns and the images a user attaches (attachments.ts).
 // pi's `images.autoResize` (default true) turns it off, as it does in stock Pi; without it images are stored as sent
@@ -117,7 +131,9 @@ if (!existsSync(join(PINNED_SKILLS_DIR, "show-me/SKILL.md"))) {
 let imageProcessor: ImageProcessor | undefined;
 if (settings.getImageAutoResize()) {
 	try {
-		imageProcessor = await createNodePhotonImages();
+		// A built program carries Photon's WebAssembly in itself and prepares images on its own thread, the route Pi Durable
+		// gives a single-file build (images/node.ts); from source, Durable's worker reads the installed package.
+		imageProcessor = BUILD === undefined ? await createNodePhotonImages() : createPhotonImages(Buffer.from(BUILD.photonWasm, "base64"));
 	} catch (error) {
 		log(`image preparation unavailable: ${error instanceof Error ? error.message : String(error)}`);
 	}

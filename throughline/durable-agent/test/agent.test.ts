@@ -1,7 +1,8 @@
-// The real agent program (src/main.ts) as ThroughLine runs it, against a local model endpoint that records each
-// request: what reaches the model is what these tests check. The program runs from a copy laid out as the installer
-// lays it out (throughline/durable-agent with capabilities/ beside src/, node_modules at the root), so the pinned image
-// module and the pinned show-me skill are found where an install puts them. Pi's settings are shaped like Ryan's: they
+// The real agent program as ThroughLine runs it, against a local model endpoint that records each request: what reaches
+// the model is what these tests check. It is src/main.ts run from a copy of the source, or the built program Ship
+// Warden ships when DURABLE_AGENT_TEST_ENTRY names its main.mjs (the lane tool's test runs both). Each program's HOME
+// holds a stand-in for Ship Warden's tools folder (core-root/src/tools), so the image module, the show-me skill, Live
+// Ledger and the tool modules are found where Ship Warden ships them. Pi's settings are shaped like Ryan's: they
 // list no show-me skill. Each program runs with a temporary HOME holding an FCCL config that pins a fake Claude Code and
 // a cached standard prompt for it, so Claude Code's standard prompt resolves at start without Ryan's live cache.
 import assert from "node:assert/strict";
@@ -27,7 +28,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { getDocsPath } from "@earendil-works/pi-coding-agent";
-import { SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME } from "../install/runtime.ts";
+import { SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME_SKILL } from "../src/shipped.ts";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
@@ -222,34 +223,39 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
-	cpSync(join(AGENT_DIR, "src"), join(programDir, "src"), { recursive: true });
-	cpSync(join(AGENT_DIR, "package.json"), join(programDir, "package.json"));
-	const imageDir = join(programDir, "capabilities/subscription-images");
+	const built = process.env.DURABLE_AGENT_TEST_ENTRY;
+	if (built === undefined) {
+		cpSync(join(AGENT_DIR, "src"), join(programDir, "src"), { recursive: true });
+		cpSync(join(AGENT_DIR, "package.json"), join(programDir, "package.json"));
+	}
+	const entry = built ?? join(programDir, "src/main.ts");
+	// The program's HOME (claudeHome below) holds the stand-in for Ship Warden's tools folder.
+	const shipped = join(root, "home/core-root/src/tools");
+	const imageDir = join(shipped, "subscription-images");
 	if (options.images === "shipped") {
-		// Inside an installed copy the pinned module is beside the program; in a source checkout, the shipped one.
-		const pinned = join(AGENT_DIR, "capabilities/subscription-images");
-		const source = existsSync(pinned) ? pinned : SHIPPED_IMAGE_MODULE;
-		for (const name of ["shared.mjs", "effects.mjs"]) cpSync(join(source, name), join(imageDir, name));
+		for (const name of ["shared.mjs", "effects.mjs"]) cpSync(join(SHIPPED_IMAGE_MODULE, name), join(imageDir, name));
 	} else if (options.images !== "none") {
 		mkdirSync(imageDir, { recursive: true });
 		writeFileSync(join(imageDir, "shared.mjs"), options.images.shared);
 		writeFileSync(join(imageDir, "effects.mjs"), options.images.effects);
 	}
-	// Shipped tool modules pinned where the installer pins them: one folder per component, holding its pi-tools.mjs.
+	// Shipped tool modules where Ship Warden ships them: one folder per component, holding its pi-tools.mjs.
 	for (const [name, source] of Object.entries(options.toolModules ?? {})) {
-		mkdirSync(join(programDir, "capabilities/tool-modules", name), { recursive: true });
-		writeFileSync(join(programDir, "capabilities/tool-modules", name, "pi-tools.mjs"), source);
+		mkdirSync(join(shipped, name), { recursive: true });
+		writeFileSync(join(shipped, name, "pi-tools.mjs"), source);
 	}
-	// The show-me skill pinned where the installer pins it, from the shipped copy when there is one.
-	const showMe = join(programDir, "capabilities/skills/show-me/SKILL.md");
-	const pinnedShowMe = join(AGENT_DIR, "capabilities/skills/show-me/SKILL.md");
-	const showMeSource = existsSync(pinnedShowMe) ? pinnedShowMe : SHIPPED_SHOW_ME;
+	// The show-me skill where Ship Warden ships it, from the shipped copy when there is one.
+	const showMe = join(shipped, "show-me/show-me.md");
+	const showMeSource = SHIPPED_SHOW_ME_SKILL;
 	mkdirSync(dirname(showMe), { recursive: true });
 	if (existsSync(showMeSource)) cpSync(showMeSource, showMe);
 	else writeFileSync(showMe, "---\nname: show-me\ndescription: Show the current work.\ndisable-model-invocation: true\n---\nShow $ARGUMENTS as one visual.\n");
-	let up = AGENT_DIR;
-	while (!existsSync(join(up, "node_modules/@earendil-works/pi-durable"))) up = dirname(up);
-	symlinkSync(join(up, "node_modules"), join(root, "node_modules"));
+	// From source the program needs the fork's node_modules; the built program needs none, and gets none.
+	if (built === undefined) {
+		let up = AGENT_DIR;
+		while (!existsSync(join(up, "node_modules/@earendil-works/pi-durable"))) up = dirname(up);
+		symlinkSync(join(up, "node_modules"), join(root, "node_modules"));
+	}
 
 	const agentDir = join(root, "pi-agent");
 	mkdirSync(agentDir);
@@ -280,13 +286,13 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	}
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills, compaction: { enabled: false } }));
 	/**
-	 * Live Ledger's logic module pinned where the installer pins it, and its settings file in pi's agent folder: the
+	 * Live Ledger's logic module where Ship Warden ships it, and its settings file in pi's agent folder: the
 	 * broker is the local one, no corpus is on this host, and little is kept at a compaction so a short thread can be compacted.
 	 * Called later than the layout, it is an install of Live Ledger on a store that already ran without it.
 	 */
 	const pinLiveLedger = (jevPort: number): void => {
-		const built = builtLiveLedgerModule();
-		for (const part of ["dist", "commands", "package.json"]) cpSync(join(built, part), join(programDir, "capabilities/live-ledger", part), { recursive: true });
+		const module = builtLiveLedgerModule();
+		for (const part of ["dist", "commands", "package.json"]) cpSync(join(module, part), join(shipped, "live-ledger", part), { recursive: true });
 		const none = join(root, "no-corpus");
 		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md") }));
 	};
@@ -298,7 +304,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	const start = (env: NodeJS.ProcessEnv = {}): AgentProgram => {
 		const started = startProgram(
 			process.execPath,
-			[join(programDir, "src/main.ts"), "--store", join(root, "store"), "--agent", options.agentId ?? "real-agent", "--cwd", cwd, "--model", options.claudeModel ? "claude-local/claude-test" : "local/echo"],
+			[entry, "--store", join(root, "store"), "--agent", options.agentId ?? "real-agent", "--cwd", cwd, "--model", options.claudeModel ? "claude-local/claude-test" : "local/echo"],
 			{ env: { ...process.env, HOME: claude.home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...env } },
 		);
 		programs.push(started);
@@ -358,10 +364,13 @@ test("the prompt carries APPEND_SYSTEM.md once, the project context and Pi and D
 	assert.doesNotMatch(system, /running inside pi|PI_\* environment/);
 	assert.ok(!system.includes(RECORD_TEXT), "a model that is not on the Anthropic Messages API gets no Claude standard prompt");
 	// The docs guidance names folders an agent can actually read: pi's docs and Pi Durable's README.
-	assert.ok(system.includes(getDocsPath()), "pi's docs folder is named");
+	// From source they are the packages' own folders; a built program names the copies shipped beside it.
+	const docs = /additional docs (\S+);/.exec(system)?.[1];
+	const built = process.env.DURABLE_AGENT_TEST_ENTRY;
+	assert.equal(docs, built === undefined ? getDocsPath() : join(dirname(built), "pi/docs"), "pi's docs folder is named");
+	assert.ok(existsSync(join(docs, "extensions.md")), `pi's docs are in the named folder (${docs})`);
 	const durableReadme = /Pi Durable: (\S+README\.md)/.exec(system)?.[1];
 	assert.ok(durableReadme !== undefined && existsSync(durableReadme), `Pi Durable's README is named and exists (${durableReadme})`);
-	assert.ok(existsSync(getDocsPath()));
 	await stop(program);
 });
 
@@ -400,7 +409,7 @@ test("show-me is listed as a command with the read-first rule, with pi's setting
 	const system = systemText(model.bodies[0] as RequestBody);
 	const commands = /<available_commands>([\s\S]*?)<\/available_commands>/.exec(system)?.[1] ?? "";
 	assert.match(commands, /<name>show-me<\/name>/);
-	assert.ok(commands.includes(`<location>${realpathSync(setup.showMe)}</location>`), "the pinned show-me file is the listed location");
+	assert.ok(commands.includes(`<location>${setup.showMe}</location>`), "the shipped show-me file is the listed location");
 	assert.match(system, /read that file with read before anything else[\s\S]*where the file says \$ARGUMENTS, use that text/);
 	assert.match(system, /<available_skills>[\s\S]*<name>other<\/name>/, "model-callable skills are listed as before");
 	// ThroughLine's skill picker inserts $<name>; the rule names that form so a picked skill is read first like a typed command.
@@ -454,7 +463,7 @@ test("the pinned show-me wins over same-named skills in pi's default, project an
 	const system = systemText(model.bodies.at(-1) as RequestBody);
 	const listed = [...system.matchAll(/<name>show-me<\/name>/g)].length;
 	assert.equal(listed, 1, "show-me is listed once");
-	assert.ok(system.includes(`<location>${realpathSync(setup.showMe)}</location>`), "the listed show-me is the pinned file");
+	assert.ok(system.includes(`<location>${setup.showMe}</location>`), "the listed show-me is the shipped file");
 	// The rivals are model-callable, so they would be listed under available_skills; the pinned copy replaces them.
 	assert.doesNotMatch(system, /A rival show-me|RIVAL-/);
 	await stop(program);
@@ -475,7 +484,7 @@ test("inspect_image runs from the installed copy of the image module, without an
 
 test("an absent, unloadable or incompatible image module never stops the agent: it answers without image tools and says why", { timeout: 120_000 }, async () => {
 	const cases: [string, Images, RegExp][] = [
-		["absent", "none", /image tools unavailable: no installed copy at .*capabilities\/subscription-images\/shared\.mjs/],
+		["absent", "none", /image tools unavailable: no installed copy at .*core-root\/src\/tools\/subscription-images\/shared\.mjs/],
 		["throws on import", { shared: "throw new Error('broken copy');\n", effects: "export {};\n" }, /did not load \(broken copy\)/],
 		["exports the wrong names", { shared: "export const unrelated = 1;\n", effects: "export const other = 2;\n" }, /does not provide usable image tools \(imageToolDescriptions is not an object\)/],
 		["lacks two of the three tools", imageCopy(["inspect_image"]), /the copy lacks generate_image, edit_image/],
@@ -491,7 +500,7 @@ test("an absent, unloadable or incompatible image module never stops the agent: 
 		assert.ok(!(model.bodies[0]?.tools ?? []).some((tool) => tool.function.name === "inspect_image"), name);
 		assert.match(program.stderr(), reason, name);
 		// Live Ledger's module is not in this layout either: the program starts, says so in one line, and answers.
-		assert.equal(program.stderr().match(/live ledger unavailable: no installed copy at [^\n]*capabilities\/live-ledger\/dist\/Types\.js/g)?.length, 1, name);
+		assert.equal(program.stderr().match(/live ledger unavailable: no installed copy at [^\n]*core-root\/src\/tools\/live-ledger\/dist\/Types\.js/g)?.length, 1, name);
 		await stop(program);
 	}
 });
@@ -1195,7 +1204,7 @@ test("a tool module that cannot give its tools, or that takes a name the program
 	const offered = (model.bodies[0]?.tools ?? []).map((tool) => tool.function.name);
 	assert.ok(offered.includes("probe_read"), "the good module's tools are offered");
 	assert.equal(offered.filter((name) => name === "read").length, 1, "the program's own read, once");
-	assert.match(program.stderr(), /tool module broken unavailable: the copy at .*capabilities\/tool-modules\/broken did not load \(broken copy\)/);
+	assert.match(program.stderr(), /tool module broken unavailable: the copy at .*core-root\/src\/tools\/broken did not load \(broken copy\)/);
 	assert.match(program.stderr(), /tool module rival unavailable: its tool read is already offered by this program/);
 	await stop(program);
 });

@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { getAgentDir, loadSkills, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { SHIPPED_SHOW_ME } from "../install/runtime.ts";
+import { SHIPPED_SHOW_ME_SKILL as SHIPPED_SHOW_ME } from "../src/shipped.ts";
 import { startProgram } from "../src/client.ts";
 
 const { values } = parseArgs({

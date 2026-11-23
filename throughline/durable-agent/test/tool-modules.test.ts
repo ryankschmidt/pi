@@ -1,14 +1,12 @@
 // The loader of shipped tool modules (src/tool-modules.ts): what a component's pi-tools.mjs must export, what the
 // loader makes of it, and what a missing or bad copy costs (its own tools, never the agent's start). The real program
-// with a module pinned, killed mid-call, is in agent.test.ts; the installer's pinning is in runtime-install.test.ts.
+// with a module pinned, killed mid-call, is in agent.test.ts; the checks run on the shipped components are in component-check's use in agent.test.ts.
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { SHIPPED_TOOLS_ROOT } from "../install/runtime.ts";
 import { loadToolModules, TOOL_MODULES_DIR, toolModule } from "../src/tool-modules.ts";
 import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
 
@@ -16,7 +14,7 @@ const roots: string[] = [];
 after(() => {
 	for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
-/** A fresh pinned folder (`capabilities/tool-modules/`): every case imports from a path no earlier case imported. */
+/** A fresh tools folder standing in for Ship Warden's: every case imports from a path no earlier case imported. */
 function pinned(): string {
 	const dir = mkdtempSync(join(tmpdir(), "tool-modules-"));
 	roots.push(dir);
@@ -72,10 +70,17 @@ test("a call reaches runPiTool with the tool's name, its arguments, the call id 
 test("an absent folder gives no tools and says so; a bad module costs only its own tools and names the reason", async () => {
 	const none = await loadToolModules("/work", { dir: join(pinned(), "not-there") });
 	assert.deepEqual(none.extension.tools ?? [], []);
-	assert.match(none.missing.join("\n"), /tool modules: none pinned at .*not-there/);
+	assert.match(none.missing.join("\n"), /tool modules: none shipped at .*not-there/);
+
+	// Ship Warden's tools folder holds every shipped component; one with no pi-tools.mjs offers no tools and is not named.
+	const plain = pinned();
+	writeModule(join(plain, "good"), [tool("good_read", { readOnly: true })]);
+	mkdirSync(join(plain, "no-tools"), { recursive: true });
+	const onlyGood = await loadToolModules("/work", { dir: plain });
+	assert.deepEqual(onlyGood.loaded.map((entry) => entry.module), ["good"]);
+	assert.deepEqual(onlyGood.missing, []);
 
 	const cases: [string, string, RegExp][] = [
-		["no pi-tools.mjs", "", /no installed copy at .*bad\/pi-tools\.mjs/],
 		["throws on import", "throw new Error('broken copy');\n", /did not load \(broken copy\)/],
 		["no piTools", "export const runPiTool = async () => ({ text: '' });\n", /piTools is not an array/],
 		["no tools", moduleSource([]), /piTools is empty/],
@@ -94,7 +99,7 @@ test("an absent folder gives no tools and says so; a bad module costs only its o
 		const dir = pinned();
 		writeModule(join(dir, "good"), [tool("good_read", { readOnly: true })]);
 		mkdirSync(join(dir, "bad"), { recursive: true });
-		if (source !== "") writeFileSync(join(dir, "bad", "pi-tools.mjs"), source);
+		writeFileSync(join(dir, "bad", "pi-tools.mjs"), source);
 		const loaded = await loadToolModules("/work", { dir });
 		assert.deepEqual((loaded.extension.tools ?? []).map((entry) => entry.name), ["good_read"], name);
 		assert.equal(loaded.missing.length, 1, `${name}: ${loaded.missing.join(" | ")}`);
@@ -131,11 +136,10 @@ test("the files a module names in piFiles are part of it: the loaded module list
 	assert.equal((await run(module.tools[0], {})).output[0].text, "from commonjs");
 });
 
-// Linear, the first real module: agent-instruments' pi-tools.mjs, from the copy pinned beside this program (inside an
-// installed agent) or the shipped one. It is loaded, never called: a call would reach the tower.
+// Linear, the first real module: agent-instruments' pi-tools.mjs as Ship Warden shipped it. It is loaded, never called:
+// a call would reach the tower.
 test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ tools, the four reads read-only", async (t) => {
-	const pinnedCopy = join(TOOL_MODULES_DIR, "agent-instruments");
-	const source = existsSync(join(pinnedCopy, "pi-tools.mjs")) ? pinnedCopy : join(process.env.PI_TOOL_MODULES_SOURCE ?? SHIPPED_TOOLS_ROOT, "agent-instruments");
+	const source = join(process.env.PI_TOOL_MODULES_SOURCE ?? TOOL_MODULES_DIR, "agent-instruments");
 	if (!existsSync(join(source, "pi-tools.mjs"))) {
 		t.skip(`agent-instruments has not shipped pi-tools.mjs at ${source}`);
 		return;
@@ -155,6 +159,6 @@ test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ to
 	assert.deepEqual(loaded.readOnly, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "ask_jev"]);
 });
 
-test("the pinned folder is capabilities/tool-modules beside the program", () => {
-	assert.equal(TOOL_MODULES_DIR, fileURLToPath(new URL("../capabilities/tool-modules/", import.meta.url)));
+test("the program loads tool modules from Ship Warden's tools folder, with no copy of its own", () => {
+	assert.equal(TOOL_MODULES_DIR, join(homedir(), "core-root/src/tools"));
 });

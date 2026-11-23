@@ -3,10 +3,10 @@
 //   piTools    [{ name, description, parameters (a JSON Schema object), readOnly, deferred? }]
 //   runPiTool  (name, args, { cwd, signal, callId }) => { text, isError? }
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
-// The installer copies each shipped component's pi-tools.mjs and piFiles into `capabilities/tool-modules/<component>/`
-// beside this program and pins them with it, so a later ship never changes a running install. A copy that is absent,
-// does not load or breaks the contract never stops the agent: it starts without that component's tools and says why.
-// The installer refuses such a copy before it switches an install in, through `toolModule`, the loader the start uses.
+// The program loads each component's pi-tools.mjs from the folder Ship Warden ships it to (shipped.ts) when it starts;
+// a running program keeps what it loaded. A component that does not load or breaks the contract never stops the agent:
+// it starts without that component's tools and says why. `ryan ship check durable` and `ryan ship status durable` run
+// `toolModule`, the loader the start uses, on every shipped component (component-check.ts).
 //
 // `readOnly: true` means approvals pass the tool as they pass `read`, and Durable may run it again after a restart
 // (`replay: "safe"`). A tool that writes is asked about and is not run again: a call a restart cut off ends with
@@ -18,7 +18,7 @@
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import { compile, type JsonSchema } from "@earendil-works/pi-schema";
 import {
@@ -28,9 +28,10 @@ import {
 	type ToolExecutionApi,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { SHIPPED_TOOLS } from "./shipped.ts";
 
-/** Where the installed copies sit, one folder per component, relative to this program. */
-export const TOOL_MODULES_DIR = fileURLToPath(new URL("../capabilities/tool-modules/", import.meta.url));
+/** Where shipped components sit, one folder each: Ship Warden's tools folder. */
+export const TOOL_MODULES_DIR = SHIPPED_TOOLS;
 /** The file a shipped component offers its tools in. */
 export const TOOL_MODULE_FILE = "pi-tools.mjs";
 const EXTENSION_NAME = "tool-modules";
@@ -145,9 +146,10 @@ export type LoadedToolModules = {
 export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string> } = {}): Promise<LoadedToolModules> {
 	const dir = options.dir ?? TOOL_MODULES_DIR;
 	const empty = NO_TOOL_MODULES;
-	const folders = existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory()).sort() : [];
+	// Only the folders that offer tools: most shipped components offer none.
+	const folders = existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory() && existsSync(join(dir, name, TOOL_MODULE_FILE))).sort() : [];
 	if (folders.length === 0) {
-		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], missing: [`tool modules: none pinned at ${dir}; this agent has only its own tools and ThroughLine's`] };
+		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], missing: [`tool modules: none shipped at ${dir}; this agent has only its own tools and ThroughLine's`] };
 	}
 	const owner = new Map<string, string>();
 	const tools: ToolRegistration[] = [];

@@ -881,7 +881,13 @@ async function slowBroker() {
 			raw += chunk;
 		});
 		req.on("end", () => {
-			const request = JSON.parse(raw) as { state: unknown; questions: Record<string, { type: string }> };
+			// A try the module's timeout aborted can arrive with part of its body; a real broker drops it, and so does this one.
+			let request: { state: unknown; questions: Record<string, { type: string }> };
+			try {
+				request = JSON.parse(raw) as typeof request;
+			} catch {
+				return;
+			}
 			// A try of the same request carries a new request id; its state and questions are the same.
 			const key = JSON.stringify([request.state, request.questions]);
 			const n = (tries.get(key) ?? 0) + 1;

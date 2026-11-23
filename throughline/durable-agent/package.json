@@ -11,6 +11,7 @@
     "undici": "8.12.3"
   },
   "scripts": {
+    "build": "node build.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   }

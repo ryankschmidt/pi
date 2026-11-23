@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SHIPPED_LIVE_LEDGER } from "../../install/runtime.ts";
+import { SHIPPED_LIVE_LEDGER } from "../../src/shipped.ts";
 
 export function builtLiveLedgerModule(): string {
 	const found = [

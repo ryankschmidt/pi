@@ -12,6 +12,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILD } from "./shipped.ts";
 
 const TICK_MS = 200;
 export const CHILDREN_FILE = "children.json";
@@ -73,9 +74,14 @@ export function reapLeftovers(storeDir: string): number {
 	return killed;
 }
 
-/** Start the watcher for this program. It runs in its own group, so killing the program's group spares it. */
+/**
+ * Start the watcher for this program. It runs in its own group, so killing the program's group spares it. A built
+ * program starts it from the watcher's own built source, held in memory, so the watcher reads no file a later ship may
+ * have replaced; from source it runs this file.
+ */
 export function startReaper(storeDir: string): void {
-	const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--watch", String(process.pid), storeDir], {
+	const code = BUILD === undefined ? [fileURLToPath(import.meta.url)] : ["--input-type=module", "-e", BUILD.reaperSource, "--"];
+	const child = spawn(process.execPath, [...code, "--watch", String(process.pid), storeDir], {
 		detached: true,
 		stdio: "ignore",
 	});
@@ -116,4 +122,6 @@ function watch(programPid: number, storeDir: string): void {
 	}, TICK_MS);
 }
 
-if (process.argv[2] === "--watch") watch(Number(process.argv[3]), String(process.argv[4]));
+// `node reaper.ts --watch …` from source, `node -e <built source> -- --watch …` when built: "--watch" comes first.
+const at = process.argv.indexOf("--watch");
+if (at === 1 || at === 2) watch(Number(process.argv[at + 1]), String(process.argv[at + 2]));

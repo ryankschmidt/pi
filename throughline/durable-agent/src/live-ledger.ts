@@ -1,6 +1,6 @@
 // Live Ledger as a native Durable add-on (its specification of Nov 11, 2026, sections 4, 9 and 10). The behavior lives
-// in the shipped live-ledger logic module, copied by the installer into `capabilities/live-ledger/` beside this program
-// and pinned with it; this file only translates between Pi Durable and that module:
+// in the live-ledger logic module Ship Warden ships (shipped.ts), loaded when the program starts; this file only
+// translates between Pi Durable and that module:
 //   - one document per conversation holds the ledger (`liveledger.ledger.rewindable`), so it survives a restart. It is
 //     declared the way Pi Durable's own agent document is, `history: "rewindable"` and `fork: "asOf"`: a fork starts
 //     from the ledger as it was stored at the entry it forks at;
@@ -42,7 +42,7 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Message } from "@earendil-works/pi-ai";
@@ -74,9 +74,10 @@ import { isAttachmentNote } from "./attachments.ts";
 import { Binding } from "./binding.ts";
 import type { SubmitSender } from "./protocol.ts";
 import { type BoundarySettings, boundaryLine } from "./setup.ts";
+import { SHIPPED_LIVE_LEDGER } from "./shipped.ts";
 
-/** Where the installed copy of the logic module sits, relative to this program. */
-export const LIVE_LEDGER_MODULE_DIR = fileURLToPath(new URL("../capabilities/live-ledger/", import.meta.url));
+/** Where the logic module sits: the folder Ship Warden ships it to. */
+export const LIVE_LEDGER_MODULE_DIR = SHIPPED_LIVE_LEDGER;
 const EXTENSION_NAME = "live-ledger";
 export const LEDGER_VIEW_TOOL = "ledger_view";
 export const LEDGER_NOTE_TOOL = "ledger_note";

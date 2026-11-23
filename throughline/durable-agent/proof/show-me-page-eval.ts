@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { SHIPPED_SHOW_ME } from "../install/runtime.ts";
+import { SHIPPED_SHOW_ME_SKILL as SHIPPED_SHOW_ME } from "../src/shipped.ts";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { exitCode, scoreRun } from "./show-me-score.ts";
 

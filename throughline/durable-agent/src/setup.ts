@@ -6,7 +6,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
@@ -35,6 +34,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createBashTool, createEditTool, createReadTool, createWriteTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { packageFilesDir, SHIPPED_SHOW_ME, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 
 export { ModelRuntime, SettingsManager };
 
@@ -192,14 +192,13 @@ export function harnessSettings(settings: SettingsManager, boundary?: BoundarySe
 export type FolderResources = { contextFiles: { path: string; content: string }[]; skills: Skill[] };
 
 /**
- * Skills pinned inside the installed program (show-me, copied by the installer from Ship Warden's shipped copy), so the
- * skill commands ThroughLine's menu offers are listed for the model without an edit to pi's settings. A pinned skill wins over any skill
- * of the same name in pi's default, project or configured skills: the install checked these bytes, the others it never saw.
+ * Skills Ship Warden ships beside the program (show-me), so the skill commands ThroughLine's menu offers are listed for
+ * the model without an edit to pi's settings. A shipped skill wins over any skill of the same name in pi's default,
+ * project or configured skills: `ryan ship check durable` checks these bytes, the others nothing checks.
  */
-export const PINNED_SKILLS_DIR = fileURLToPath(new URL("../capabilities/skills/", import.meta.url));
-/** The pinned show-me folder; when it carries its tool, commands the agent runs find it through SHOW_ME_HOME (show-me.md). */
-const PINNED_SHOW_ME = join(PINNED_SKILLS_DIR, "show-me");
-if (existsSync(join(PINNED_SHOW_ME, "dist/cli.js"))) process.env.SHOW_ME_HOME = PINNED_SHOW_ME;
+export const SHIPPED_SKILLS: readonly string[] = [SHIPPED_SHOW_ME_SKILL];
+// When show-me carries its tool, commands the agent runs find it through SHOW_ME_HOME (show-me.md).
+if (existsSync(join(SHIPPED_SHOW_ME, "dist/cli.js"))) process.env.SHOW_ME_HOME = SHIPPED_SHOW_ME;
 
 /**
  * Pi's resources for the program: the global APPEND_SYSTEM.md, read once, and each folder's context files and skills,
@@ -227,9 +226,8 @@ export class AgentResources {
 		if (found === undefined) {
 			const agentDir = getAgentDir();
 			// Pi's loader keeps the first skill of a name, so the pinned ones are loaded on their own and replace same-named others.
-			const pinned = existsSync(PINNED_SKILLS_DIR)
-				? loadSkills({ cwd, agentDir, skillPaths: [PINNED_SKILLS_DIR], includeDefaults: false }).skills
-				: [];
+			const shipped = SHIPPED_SKILLS.filter((file) => existsSync(file));
+			const pinned = shipped.length > 0 ? loadSkills({ cwd, agentDir, skillPaths: shipped, includeDefaults: false }).skills : [];
 			const pinnedNames = new Set(pinned.map((skill) => skill.name));
 			const others = loadSkills({ cwd, agentDir, skillPaths: this.#settings.getSkillPaths(), includeDefaults: true }).skills;
 			found = {
@@ -281,11 +279,11 @@ const PI_PROMPT_NAME = "pi-prompt";
 
 // Durable agents work on the Pi harness, Pi Durable and this program, so they keep stock pi's pointer to current
 // documentation, scoped to this program instead of interactive pi.
-const DURABLE_PACKAGE_DIR = (() => {
+const DURABLE_PACKAGE_DIR = packageFilesDir("pi-durable", () => {
 	let directory = dirname(createRequire(import.meta.url).resolve("@earendil-works/pi-durable"));
 	while (!existsSync(join(directory, "package.json")) && dirname(directory) !== directory) directory = dirname(directory);
 	return directory;
-})();
+});
 const DOCS = `Pi and Pi Durable documentation (read when working on the Pi harness, Pi Durable, their SDKs, extensions, skills, models or providers):
 - Pi: ${getReadmePath()}; additional docs ${getDocsPath()}; examples ${getExamplesPath()} (extensions, custom tools, SDK)
 - Pi Durable: ${join(DURABLE_PACKAGE_DIR, "README.md")}; specification and docs ${join(DURABLE_PACKAGE_DIR, "docs")}
