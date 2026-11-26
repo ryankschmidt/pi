@@ -895,6 +895,47 @@ test("Durable bash receives the bound agent ID, clears stale Pi session files an
 	await run(second, "pi-second-agent", "second");
 });
 
+// Fork into a new thread (Nov 25, 2026): the forked thread lives in its source thread's store as one conversation. What
+// the agent in it is told and given must be its own thread's, never the store's: the identity its commands run under,
+// the transcript its prompt names, and the history search_history calls "rewound".
+test("in a thread forked into this store, bash runs as that thread and gets the store and conversation, the prompt names the conversation as the transcript, and search_history never reads the source thread's later turns as a branch a rewind left", { timeout: 90_000 }, async () => {
+	const LATER = "SOURCE-THREAD-LATER-9d1e";
+	const text = (content: unknown) => (typeof content === "string" ? content : JSON.stringify(content));
+	const model = await modelEndpoint((body) => {
+		const last = body.messages.at(-1);
+		if (last?.role === "tool") return { text: "done" };
+		if (text(last?.content).includes("IDENTITY")) return { tool: "bash", args: { command: "printf '%s|%s|%s' \"$PI_SESSION_ID\" \"$PI_DURABLE_STORE\" \"$PI_DURABLE_CONVERSATION\" > identity.txt" } };
+		if (text(last?.content).includes("SEARCH-NOW")) return { tool: "search_history", args: { query: LATER } };
+		if (text(last?.content).includes("later question")) return { text: `Only the source thread heard ${LATER}.` };
+		return { text: "ok" };
+	});
+	const setup = layout(model.port, { images: "none", agentId: "pi-source-thread" });
+	const program = setup.start();
+	const hello = await program.hello;
+	const root = await program.root();
+	await program.call("configure", { conversationId: root, runtimeMode: "full-access" });
+	const first = (await program.call("submit", { conversationId: root, content: "first question", requestId: "f1" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: first.submissionId })) as { status: string }).status, "done", program.stderr());
+	const fork = (await program.call("fork", { conversationId: root, after: first.submissionId, thread: "pi-forked-thread" })) as { conversationId: number };
+	// The forked thread sets its own mode at its first turn, as ThroughLine does; it takes none from its source.
+	await program.call("configure", { conversationId: fork.conversationId, runtimeMode: "full-access" });
+	// The source thread goes on after the fork: this is not the forked thread's history.
+	assert.equal(await turn(program, "later question", "f2"), "done", program.stderr());
+	assert.equal(await turn(program, "IDENTITY", "f3", fork.conversationId), "done", program.stderr());
+	assert.equal(readFileSync(join(setup.cwd, "identity.txt"), "utf8"), `pi-forked-thread|${hello.store}|${fork.conversationId}`);
+	assert.equal(await turn(program, "IDENTITY", "f4"), "done", program.stderr());
+	assert.equal(readFileSync(join(setup.cwd, "identity.txt"), "utf8"), `pi-source-thread|${hello.store}|${root}`, "the store's own thread keeps the store's identity");
+	const forkRequest = model.bodies.find((body) => text(body.messages.at(-1)?.content) === "IDENTITY" && !body.messages.some((message) => text(message.content).includes("later question")));
+	assert.ok(forkRequest !== undefined, "the fork's turn reached the model without the source thread's later turn");
+	const system = systemText(forkRequest as RequestBody);
+	assert.ok(system.includes(`<transcript>\nThis conversation's transcript is conversation ${fork.conversationId} of the store ${hello.store}.`), system.slice(system.indexOf("<transcript>"), system.indexOf("<transcript>") + 300));
+	assert.equal(await turn(program, "SEARCH-NOW", "f5", fork.conversationId), "done", program.stderr());
+	const result = model.bodies.map((body) => body.messages.at(-1)).filter((message) => message?.role === "tool").map((message) => text(message?.content)).find((content) => content.includes("results"));
+	assert.ok(result !== undefined, "search_history answered");
+	assert.ok(!result.includes(LATER), result);
+	await stop(program);
+});
+
 /** A 3000 by 1500 grey PNG: over every model's image limits, so the program prepares it before it is stored. */
 async function largePng(): Promise<Buffer> {
 	const { crc32, deflateSync } = await import("node:zlib");

@@ -394,6 +394,171 @@ test("submit returns the placed user entry, equal to its settled record's, and s
 	assert.equal(conversationCount(store), 2);
 });
 
+// Fork into a new thread (Nov 25, 2026; Ryan, Nov 19, 2026: "I want forking and rewind to work together ... I want them to
+// share the same rails"). The fork is one more conversation of the source thread's store, made by the call a rewind
+// makes, and the one program serves both threads over its one link: every question and tool call names its conversation.
+test("a fork into a new thread: one more conversation of the same store on the same program; both run at once and each question and tool call names its conversation; each keeps its own permission mode, working folder and session approvals, also after a restart; a rewind inside the fork stays the fork's; the store's own thread reads as before", async () => {
+	const { store, cwd } = await fresh();
+	const program = startApprovals(store, cwd);
+	const root = await program.root();
+	const asked: { conversationId: number; key: string }[] = [];
+	const answers = new Map<string, string>();
+	program.onQuestion((question) => {
+		asked.push({ conversationId: question.conversationId, key: question.key });
+		void program.call("answer", { key: question.key, answer: answers.get(question.key) ?? "accept" });
+	});
+	const called: number[] = [];
+	program.onToolCall((call) => {
+		called.push(call.conversationId);
+		program.answerTool(call.id, { content: [{ type: "text", text: "task-1 is completed" }] });
+	});
+	const run = async (conversationId: number, content: string, requestId: string) => {
+		const { submissionId } = (await program.call("submit", { conversationId, content, requestId })) as { submissionId: number };
+		assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done", program.stderr());
+		return submissionId;
+	};
+	await program.call("configure", { conversationId: root, runtimeMode: "full-access", tools: [TASK_STATUS] });
+	const one = await run(root, "one", "p0");
+	const rootEntries = await storedEntries(program);
+
+	const fork = (await program.call("fork", { conversationId: root, after: one, thread: "pi-forked-thread" })) as { conversationId: number; parent: { conversationId: number; at: number }; head: number };
+	assert.deepEqual(fork.parent, { conversationId: root, at: rootEntries.at(-1)!.id }, "the fork keeps the conversation through the turn's answer");
+	const forked = fork.conversationId;
+	// The fork's own thread sets its mode and its working folder.
+	const elsewhere = join(cwd, "fork-folder");
+	await mkdir(elsewhere);
+	await program.call("configure", { conversationId: forked, runtimeMode: "approval-required", cwd: elsewhere, tools: [TASK_STATUS] });
+
+	// Both threads run a command at the same time: the parent's mode asks nothing, the fork's question names the fork.
+	answers.set("c1", "acceptForSession");
+	await Promise.all([run(root, "bash p1: echo parent >> witness.txt", "p1"), run(forked, "bash c1: echo child >> witness.txt", "c1")]);
+	assert.deepEqual(asked, [{ conversationId: forked, key: "c1" }]);
+	assert.deepEqual(await witnessLines(cwd), ["parent"], "the parent ran in the store's folder");
+	assert.deepEqual((await readFile(join(elsewhere, "witness.txt"), "utf8")).trim(), "child", "the fork ran in its own folder");
+
+	// A ThroughLine tool call names the conversation that made it, so ThroughLine makes it as that conversation's thread.
+	await run(forked, "tool: task_status", "c2");
+	await run(root, "tool: task_status", "p2");
+	assert.deepEqual(called, [forked, root]);
+
+	// bash was accepted for the session in the fork. That never opens it in the parent: once the parent asks for
+	// approvals, it is asked. The fork is not asked again.
+	await program.call("configure", { conversationId: root, runtimeMode: "approval-required" });
+	await run(root, "bash p3: echo parent >> witness.txt", "p3");
+	await run(forked, "bash c3: echo child >> witness.txt", "c3");
+	assert.deepEqual(asked.slice(1), [{ conversationId: root, key: "p3" }]);
+
+	// A rewind inside the fork is the same call; its fork stays the forked thread's, keeps that thread's approvals, and
+	// never moves what the store's own thread shows. A reader that names no conversation reads the store's own thread.
+	const first = (await storedEntries(program, forked)).find((entry) => userText(entry).startsWith("bash c1"));
+	assert.ok(first);
+	const rewound = (await program.call("fork", { conversationId: forked, before: String(first.id) })) as { conversationId: number };
+	assert.equal((await ask(store)).value?.conversationId, root, "the store's own thread is still the one read by default");
+	assert.equal((await ask(store, { conversationId: rewound.conversationId }, "status")).value?.conversationId, rewound.conversationId);
+	// A reader inside the forked thread names its conversation alone (PI_DURABLE_CONVERSATION) and reads that branch.
+	const named = await ask(store, { conversationId: rewound.conversationId });
+	assert.deepEqual([named.value?.conversationId, named.value?.items.filter((entry) => entry.kind === "pi.user").map(userText)], [rewound.conversationId, ["one"]]);
+	assert.deepEqual((await storedEntries(program, rewound.conversationId)).filter((entry) => entry.kind === "pi.user").map(userText), ["one"]);
+	await run(rewound.conversationId, "bash c4: echo child >> witness.txt", "c4");
+	assert.equal(asked.length, 2, "the rewind's conversation keeps the approvals of the conversation it was made from");
+	await program.call("drain");
+	await program.exited;
+	assert.equal(conversationCount(store), 3);
+
+	// All of it is stored: after a restart, with no configure, each conversation still has its own mode and approvals,
+	// and naming the fork's conversation does not address the store's own thread.
+	const again = startApprovals(store, cwd);
+	const later: number[] = [];
+	again.onQuestion((question) => {
+		later.push(question.conversationId);
+		void again.call("answer", { key: question.key, answer: "accept" });
+	});
+	await again.hello;
+	for (const [conversationId, id] of [[rewound.conversationId, "c5"], [root, "p5"]] as const) {
+		const { submissionId } = (await again.call("submit", { conversationId, content: `bash ${id}: echo again >> witness.txt`, requestId: id })) as { submissionId: number };
+		assert.equal(((await again.call("wait", { submissionId })) as { status: string }).status, "done", again.stderr());
+		if (conversationId !== root) assert.equal((await ask(store)).code, "NOT_ADDRESSED", "naming the fork's conversation does not address the store's own thread");
+	}
+	assert.deepEqual(later, [root]);
+	await again.call("drain");
+	await again.exited;
+});
+
+test("a fork into a new thread is made at the entry that answered the turn forked at: refused while that turn has no answer; never holding a later turn, however far the source has gone on; taking neither the mode nor the session approvals of its source; each thread having only the ThroughLine tools its own list names, and asked about them by its own list's word", async () => {
+	const { store, cwd } = await fresh();
+	const program = startApprovals(store, cwd);
+	const root = await program.root();
+	const called: number[] = [];
+	program.onToolCall((call) => {
+		called.push(call.conversationId);
+		program.answerTool(call.id, { content: [{ type: "text", text: "task-1 is completed" }] });
+	});
+	await turn(program, "one", "b0");
+	const asked = nextQuestion(program);
+	const running = await submitOnly(program, "bash b1: echo once >> witness.txt", "b1");
+	const question = await asked;
+	// The turn to fork at is waiting on its approval: it has no answer, so there is no end to fork at.
+	await assert.rejects(program.call("fork", { conversationId: root, after: running, thread: "pi-forked-thread" }), /FORK_TURN_NOT_ANSWERED/);
+	assert.equal(conversationCount(store), 1, "nothing was created");
+	await program.call("answer", { key: question.key, answer: "acceptForSession" });
+	assert.equal(((await program.call("wait", { submissionId: running })) as { status: string }).status, "done");
+	const answered = (await storedEntries(program)).at(-1)!.id;
+	// The source goes on: full access, a tool list, and two more turns, the second still running when the fork is made.
+	await program.call("configure", { conversationId: root, runtimeMode: "full-access", tools: [TASK_STATUS] });
+	await turn(program, "a later turn the fork was not made at", "b2");
+	const fork = (await program.call("fork", { conversationId: root, after: running, thread: "pi-forked-thread" })) as { conversationId: number; parent: { at: number } };
+	assert.equal(fork.parent.at, answered, "the fork ends on the entry that answered the turn forked at");
+	assert.deepEqual(
+		(await storedEntries(program, fork.conversationId)).filter((entry) => entry.kind === "pi.user").map(userText),
+		["one", "bash b1: echo once >> witness.txt"],
+		"the later turn is not in the fork",
+	);
+	// The fork starts with none of ThroughLine's tools, whatever its source has: its own thread's list says which it has.
+	// The fork is another thread: until that thread sets a mode of its own it asks, and bash, accepted for the session in
+	// the source, is not accepted in it.
+	const forkAsked = nextQuestion(program);
+	const { submissionId } = (await program.call("submit", { conversationId: fork.conversationId, content: "bash b3: echo fork >> witness.txt", requestId: "b3" })) as { submissionId: number };
+	assert.equal((await forkAsked).key, "b3");
+	assert.deepEqual(await witnessLines(cwd), ["once"], "nothing ran in the fork before its own thread was asked");
+	await program.call("answer", { key: "b3", answer: "accept" });
+	assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done", program.stderr());
+	assert.deepEqual(await witnessLines(cwd), ["once", "fork"]);
+	// The tool its source lists is not one the fork can call, and the source still can.
+	await program.call("configure", { conversationId: fork.conversationId, runtimeMode: "full-access" });
+	const inFork = (await program.call("submit", { conversationId: fork.conversationId, content: "tool: task_status", requestId: "b4" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: inFork.submissionId })) as { status: string }).status, "done", program.stderr());
+	assert.deepEqual(called, [], "no ThroughLine tool call left for a thread that does not list the tool");
+	const inSource = await submitOnly(program, "tool: task_status", "b5");
+	assert.equal(((await program.call("wait", { submissionId: inSource })) as { status: string }).status, "done", program.stderr());
+	assert.deepEqual(called, [root]);
+	// The other way round: the fork's thread now lists a tool the source does not, and describes the source's read-only
+	// tool as one that writes. Neither reaches the source: it cannot call the fork's tool, and with approvals on it is
+	// still not asked about its own read-only tool, while the fork is asked about the same tool by its own list's word.
+	const EXTRA = { name: "extra_tool", description: "Only the fork's thread lists this.", inputSchema: { type: "object" } };
+	await program.call("configure", { conversationId: fork.conversationId, runtimeMode: "approval-required", tools: [{ ...TASK_STATUS, readOnly: false }, EXTRA] });
+	await program.call("configure", { conversationId: root, runtimeMode: "approval-required", tools: [TASK_STATUS] });
+	const sourceExtra = await submitOnly(program, "tool: extra_tool", "b6");
+	assert.equal(((await program.call("wait", { submissionId: sourceExtra })) as { status: string }).status, "done", program.stderr());
+	assert.deepEqual(called, [root], "the source cannot call a tool only the fork's thread lists");
+	const questions: { conversationId: number; tool: string }[] = [];
+	program.onQuestion((asking) => {
+		questions.push({ conversationId: asking.conversationId, tool: asking.tool });
+		void program.call("answer", { key: asking.key, answer: "accept" });
+	});
+	const sourceRead = await submitOnly(program, "tool: task_status", "b7");
+	assert.equal(((await program.call("wait", { submissionId: sourceRead })) as { status: string }).status, "done", program.stderr());
+	// (One plain turn first: Pi Durable tells the model about a changed tool list in a note after the next message, and
+	// the scripted model answers whatever message is last.)
+	const plain = (await program.call("submit", { conversationId: fork.conversationId, content: "plain", requestId: "b8-plain" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: plain.submissionId })) as { status: string }).status, "done", program.stderr());
+	const forkWrite = (await program.call("submit", { conversationId: fork.conversationId, content: "tool: task_status", requestId: "b8" })) as { submissionId: number };
+	assert.equal(((await program.call("wait", { submissionId: forkWrite.submissionId })) as { status: string }).status, "done", program.stderr());
+	assert.deepEqual(questions, [{ conversationId: fork.conversationId, tool: "throughline__task_status" }]);
+	assert.deepEqual(called, [root, root, fork.conversationId]);
+	await program.call("drain");
+	await program.exited;
+});
+
 // Tools-approvals design (Design-Chosen-tools-approvals.json, tests a-f): an approval waiting when the program stops is
 // the tool task's own state. A close or a signal puts the call back to pending without counting a restart, the next
 // program asks again with the same key, and the decision is stored with the call before the client hears it matched.

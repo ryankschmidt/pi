@@ -72,7 +72,7 @@ const code = await runProgram({
 		install: (descriptors) => {
 			const installed = createThroughLineToolsExtension(descriptors, link);
 			registry.install(installed.extension);
-			approvals.readOnly = installed.readOnly;
+
 		},
 	},
 	stop: stop.signal,

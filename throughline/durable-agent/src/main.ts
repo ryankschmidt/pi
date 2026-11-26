@@ -42,6 +42,7 @@ import {
 } from "./setup.ts";
 import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { storeReadCommand } from "./store-read.ts";
+import { ConversationThreadMap } from "./threads.ts";
 import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
 import {
 	Approvals,
@@ -161,15 +162,20 @@ const images = await loadImageTools(cwd);
 if (images.missing !== undefined) log(images.missing);
 // Set when the read socket cannot be created (program.ts); the prompt then tells the thread.
 let readsUnavailable: string | undefined;
+// Which other thread each conversation belongs to (threads.ts): the program loads it from the store; the prompt, bash
+// and search_history read it.
+const threads = new ConversationThreadMap();
+const threadOf = (conversationId: number) => threads.of(conversationId);
 const registryWith = (imageExtension: typeof images.extension) =>
 	createAgentRegistry(resources, storeDir, values.agent!, {
 		readsUnavailable: () => readsUnavailable,
+		threadOf,
 		...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 		// Claude Code's standard prompt renders before every other section.
 		first: [claudeStandard],
 		after: [
 			createToolSearchExtension(),
-			createHistoryExtension(),
+			createHistoryExtension(threadOf),
 			imageExtension,
 			// The shipped tool modules' place; their tools are installed under this name once the registry's own are known.
 			NO_TOOL_MODULES,
@@ -222,12 +228,13 @@ const code = await runProgram({
 		env: envs.env,
 	},
 	approvals,
+	threads,
 	tools: {
 		link: toolLink,
 		install: (descriptors) => {
 			const installed = createThroughLineToolsExtension(descriptors, toolLink);
 			registry.install(installed.extension);
-			approvals.readOnly = new Set([...installed.readOnly, ...readOnlyTools]);
+			// Which ThroughLine tools are read-only is each conversation's own (throughline-extensions.ts, `ConversationReadOnlyTools`).
 		},
 	},
 	stop: stop.signal,

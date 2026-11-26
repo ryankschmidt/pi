@@ -33,7 +33,12 @@ export type ReadPage = { store: string; conversationId: number; lastEntryId: num
 /** `abandon` ends every read in flight with REWOUND; the program calls it when the named conversation changes. */
 export type OwnerReads = { readonly socket: string; abandon(): void; close(): Promise<void> };
 /** The conversation ThroughLine last named (none yet after a start), and the generation that moves when it changes. */
-export type AddressedNow = { generation(): number; conversation(): Conversation | undefined };
+/**
+ * `other`: the conversation with that id when it belongs to another thread than the store's own (threads.ts), else
+ * undefined. A reader that names such a conversation reads it as named: it is not the followed one, so it is never
+ * refused REWOUND and never abandoned by the own thread's rewind.
+ */
+export type AddressedNow = { generation(): number; conversation(): Conversation | undefined; other?(conversationId: number): Promise<Conversation | undefined> };
 
 /** Limits of one connection, in bytes and milliseconds from the moment the phase starts. */
 export type ReadLimits = {
@@ -131,10 +136,16 @@ function answerOne(socket: Socket, store: string, addressed: AddressedNow, statu
 		// Abandoned at a change of the named conversation, or by a reader that left: the read's own work is not awaited by anything.
 		inFlight.add(rewound);
 		socket.on("close", () => inFlight.delete(rewound));
-		const read: Promise<unknown> =
-			request.method === "status" ? readStatus(store, addressed.conversation(), request.params, status, context) : readPage(store, addressed.conversation(), request.params, context, limits, request.id);
+		let named = false;
+		const read: Promise<unknown> = (async () => {
+			const other = request.params.conversationId === undefined ? undefined : await addressed.other?.(request.params.conversationId);
+			named = other !== undefined;
+			if (named) inFlight.delete(rewound);
+			const bound = other ?? addressed.conversation();
+			return request.method === "status" ? readStatus(store, bound, request.params, status, context) : readPage(store, bound, request.params, context, limits, request.id);
+		})();
 		read.then(
-			(page) => (addressed.generation() === began ? reply({ kind: "result", id: request.id, value: page }) : rewound()),
+			(page) => (named || addressed.generation() === began ? reply({ kind: "result", id: request.id, value: page }) : rewound()),
 			(error: unknown) =>
 				reply({
 					kind: "error",
@@ -167,8 +178,10 @@ function parseRequest(line: string): { id: string; method: "entries" | "status";
 	const conversationId = number(params?.conversationId);
 	if (method === "status") return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId }), after: 0 } };
 	const lastEntryId = number(params?.lastEntryId);
-	if ((conversationId === undefined) !== (lastEntryId === undefined)) return { error: "conversationId and lastEntryId go together" };
-	return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId, lastEntryId }), after: number(params?.after) ?? 0 } };
+	// A first page may name its conversation alone: a reader inside a thread forked into this store knows only that
+	// (PI_DURABLE_CONVERSATION), and the page it gets fixes the last entry for the pages after it.
+	if (lastEntryId !== undefined && conversationId === undefined) return { error: "lastEntryId needs its conversationId" };
+	return { id, method, params: { ...(conversationId === undefined ? {} : { conversationId }), ...(lastEntryId === undefined ? {} : { lastEntryId }), after: number(params?.after) ?? 0 } };
 }
 
 /** A read refused with a code a reader can act on: the socket sends it as an error reply, the store read prints it. */

@@ -319,7 +319,12 @@ const escapeXml = (text: string) =>
 	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 /** The program's system prompt as one Durable extension: preamble, tools, rules, addendum, context, skills, folder. */
-export function createPiPrompt(resources: AgentResources, storeDir: string, readsUnavailable: () => string | undefined = () => undefined) {
+export function createPiPrompt(
+	resources: AgentResources,
+	storeDir: string,
+	readsUnavailable: () => string | undefined = () => undefined,
+	threadOf: (conversationId: number) => string | undefined = () => undefined,
+) {
 	const ownTools = (input: PromptInput) => input.agent.tools.map((tool) => tool.name).filter((name) => name in TOOL_LINES);
 	return defineExtension({
 		name: PI_PROMPT_NAME,
@@ -356,8 +361,13 @@ export function createPiPrompt(resources: AgentResources, storeDir: string, read
 			}),
 			// The old show-me body asks for "the transcript path your system prompt names"; the store folder is that path now, and
 			// show-me asks the agent that owns it for the live branch (owner-read.ts). If the read socket failed, the thread says so.
-			section("transcript", () => {
+			section("transcript", (input) => {
 				const unavailable = readsUnavailable();
+				// A thread forked from another lives in that thread's store, as one conversation of it (threads.ts): its transcript
+				// is that conversation, never the store's own thread's.
+				if (threadOf(Number(input.conversationId)) !== undefined) {
+					return `This conversation's transcript is conversation ${Number(input.conversationId)} of the store ${storeDir}. This thread was forked from another thread and shares that thread's store, so a reader must name the conversation: \`--read-store ${storeDir} --conversation ${Number(input.conversationId)}\`; commands you run also get both as PI_DURABLE_STORE and PI_DURABLE_CONVERSATION. Reading the store without naming the conversation reads the other thread.`;
+				}
 				return unavailable === undefined
 					? `This conversation's transcript, for skills such as show-me: ${storeDir} (show-me asks this running agent for the live branch at that moment).`
 					: `This conversation's transcript is in ${storeDir}, but show-me cannot read it now: ${unavailable}. show-me will say so if run; tell the user plainly.`;
@@ -379,6 +389,8 @@ export function createAgentRegistry(
 		first?: readonly Extension[];
 		after?: readonly Extension[];
 		readsUnavailable?: () => string | undefined;
+		/** The other thread a conversation belongs to (threads.ts), or undefined for the store's own thread. */
+		threadOf?: (conversationId: number) => string | undefined;
 		/** Prepares the images `read` returns; without it `read` refuses an image over the model's limits. */
 		images?: ImageProcessor;
 	} = {},
@@ -388,16 +400,20 @@ export function createAgentRegistry(
 	registry.install(defineExtension({
 		name: "coding-tools",
 		tools: [createReadTool(extra.images === undefined ? {} : { images: extra.images }), createWriteTool(), createEditTool(), createBashTool({
-			prepare(execution) {
+			prepare(execution, api) {
 				// Do not let an inherited stock Pi identity impersonate this Durable store.
 				execution.env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] =>
 					entry[1] !== undefined && entry[0] !== "PI_SESSION_ID" && entry[0] !== "PI_SESSION_FILE"));
-				execution.env.PI_SESSION_ID = agentId;
+				// A command runs as the thread its conversation belongs to: the store's own, or the thread forked into this store.
+				// The store and conversation are the thread's address; a reader inside the agent needs both to read a fork.
+				execution.env.PI_SESSION_ID = extra.threadOf?.(Number(api.conversationId)) ?? agentId;
+				execution.env.PI_DURABLE_STORE = storeDir;
+				execution.env.PI_DURABLE_CONVERSATION = String(Number(api.conversationId));
 				execution.inheritEnv = false;
 			},
 		})],
 	}));
-	registry.install(createPiPrompt(resources, storeDir, extra.readsUnavailable));
+	registry.install(createPiPrompt(resources, storeDir, extra.readsUnavailable, extra.threadOf));
 	for (const extension of extra.after ?? []) registry.install(extension);
 	return registry;
 }

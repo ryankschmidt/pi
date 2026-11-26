@@ -36,7 +36,8 @@ const PARAMETERS = {
 	additionalProperties: false,
 } as const;
 
-export function createHistoryExtension(): Extension {
+/** `threadOf`: the other thread a conversation belongs to (threads.ts); a branch of another thread is never this thread's history. */
+export function createHistoryExtension(threadOf: (conversationId: number) => string | undefined = () => undefined): Extension {
 	return defineExtension({
 		name: "history",
 		tools: [
@@ -67,7 +68,10 @@ export function createHistoryExtension(): Extension {
 						const others: (typeof api.conversationId)[] = [];
 						let conversations = await tx.scanConversations({}, PAGE);
 						for (;;) {
-							for (const record of conversations.items) if (record.id !== api.conversationId) others.push(record.id);
+							for (const record of conversations.items) {
+								// A thread forked from this one shares entries with it and is not a branch a rewind left.
+								if (record.id !== api.conversationId && threadOf(Number(record.id)) === threadOf(Number(api.conversationId))) others.push(record.id);
+							}
 							if (conversations.next === undefined) break;
 							conversations = await tx.scanConversations({}, PAGE, conversations.next);
 						}

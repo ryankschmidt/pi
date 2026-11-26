@@ -1,6 +1,9 @@
 // The Pi Durable agent program: one process per agent store. It takes the store's lock, opens Pi Durable's Harness on
 // SQLite, installs the same extensions every start, resumes what the last process left, and serves Pi Durable calls
 // to one client as JSON lines (stdin and stdout on the Mac; the cell socket on the tower carries the same messages).
+// A store holds one thread and the threads forked from it (threads.ts), so that one client, ThroughLine's server, may
+// speak for several threads on the one link: every conversation-scoped call names its conversation, and so does every
+// question and ThroughLine tool call the program sends.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -48,10 +51,11 @@ import {
 	viewUpdate,
 	type WireView,
 } from "./protocol.ts";
-import { rewind } from "./rewind.ts";
+import { type ForkPoint, forkConversation } from "./rewind.ts";
 import { BUILD } from "./shipped.ts";
 import { markShown } from "./shown-conversation.ts";
-import type { ApprovalAnswer, Approvals, RuntimeMode, ToolDescriptor, ToolLink } from "./throughline-extensions.ts";
+import { ConversationThreadMap, ConversationThreads } from "./threads.ts";
+import { type ApprovalAnswer, type Approvals, carryThreadSettings, ConversationApprovals, ConversationReadOnlyTools, type RuntimeMode, RuntimeModeDoc, TOOL_PREFIX, type ToolDescriptor, type ToolLink } from "./throughline-extensions.ts";
 
 export const DURABLE_VERSION: string = BUILD?.durableVersion ?? (() => {
 	const entry = createRequire(import.meta.url).resolve("@earendil-works/pi-durable");
@@ -66,7 +70,11 @@ export const DURABLE_VERSION: string = BUILD?.durableVersion ?? (() => {
 	return "unknown";
 })();
 
-/** Tools the user accepted for the session in ThroughLine, so a restart keeps them. */
+/**
+ * Tools the user accepted for the session before Nov 25, 2026, when the record was one per store. Read at start and no
+ * longer written: they stay accepted in the store's own thread; since then each conversation keeps its own
+ * (throughline-extensions.ts, `ConversationApprovals`), so a thread forked into this store is never opened by them.
+ */
 const SessionApprovals = defineDoc<{ tools: string[] }>({
 	kind: "throughline.session-approvals",
 	version: 1,
@@ -112,6 +120,8 @@ export function textSha256(content: unknown): string {
  * second sender entry is written. A failure to store the sender never costs the message: when that commit fails, the
  * input is admitted the way it is without a sender (a refusal of the input itself then repeats and is the answer), and
  * `senderLost` hears why; the message is then read as sent by a sender that was not recorded.
+ * `own` false: the conversation belongs to another thread than the store's own (threads.ts), so the store's shown
+ * conversation is left as it is.
  */
 export async function admit(
 	conversation: Conversation,
@@ -119,6 +129,7 @@ export async function admit(
 	sender: SubmitSender | undefined,
 	context: Context,
 	senderLost?: (error: unknown) => void,
+	own = true,
 ): Promise<SubmissionId> {
 	if (draft.type !== "input") return (await conversation.submit(draft, context)).id;
 	try {
@@ -133,8 +144,8 @@ export async function admit(
 					data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
 				});
 			}
-			// The conversation an input is admitted on is the one the thread shows (shown-conversation.ts).
-			await markShown(tx, Number(conversation.id));
+			// The conversation the store's own thread admits an input on is the one it shows (shown-conversation.ts).
+			if (own) await markShown(tx, Number(conversation.id));
 			return id;
 		}, context);
 	} catch (error) {
@@ -164,6 +175,8 @@ export type ProgramOptions = {
 	 * list in the registry, with the stored list before resume and with each changed list `configure` brings.
 	 */
 	tools?: { link: ToolLink; install: (descriptors: ToolDescriptor[]) => void };
+	/** Which other thread each conversation belongs to (threads.ts); the program loads it from the store and keeps it current. */
+	threads?: ConversationThreadMap;
 	/** Prepares the images of a submitted message for the conversation's model (attachments.ts); absent: stored as sent. */
 	images?: ImageProcessor;
 	/** Aborted to stop the program as closing its input does (main.ts: the first SIGTERM or SIGINT). */
@@ -284,8 +297,10 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				(await tx.doc(Binding)).agentId = options.agentId;
 			},
 		});
+		const threads = options.threads ?? new ConversationThreadMap();
+		threads.load((await opened.snapshot(ConversationThreads, context))?.threads);
 		// Which conversation the thread shows is ThroughLine's record; the program only follows, in memory, the conversation
-		// its client last named, for the read socket: a cache refreshed on every named call, never a second record. A read never waits on a change of it (owner-read.ts): the generation moves at each
+		// its client last named for the store's own thread (never one of a thread forked into the store), for the read socket: a cache refreshed on every named call, never a second record. A read never waits on a change of it (owner-read.ts): the generation moves at each
 		// change, reads in flight are abandoned with REWOUND, and a read whose generation moved is never answered. Nothing
 		// is followed until the client names a conversation, so a restarted program never guesses the root.
 		let generation = 0;
@@ -316,19 +331,28 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			return {
 				status: await statusNow(),
 				live,
-				waiting: options.approvals?.waiting() ?? [],
+				waiting: options.approvals?.waiting(Number(conversation.id)) ?? [],
 				program: { pid: process.pid, started_at: startedAt, build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion } },
 				loaded: options.loaded ?? [],
 			};
 		};
 		// Before resume and before carrying: the socket is serving (or recorded unavailable) before anything else can fail late.
-		reads = await startReads({ generation: () => generation, conversation: () => followed }, ownerStatus);
+		reads = await startReads(
+			{
+				generation: () => generation,
+				conversation: () => followed,
+				// A reader that names a conversation of another thread reads that one; the store's own thread is only ever the followed one.
+				other: async (id) => (threads.of(id) === undefined ? undefined : await opened.conversation(id as ConversationId, context)),
+			},
+			ownerStatus,
+		);
 		if (options.carryFrom !== undefined) {
 			const summary = await carrySession(opened, root, options.carryFrom, options.storeDir, context);
 			log(`carried ${JSON.stringify(summary.carried)} from ${summary.path} (${summary.alreadyCarried} already carried)`);
 		}
 		const approvals = options.approvals;
 		if (approvals) {
+			approvals.ownThread = (conversationId) => threads.of(conversationId) === undefined;
 			const stored = await opened.snapshot(SessionApprovals, context);
 			for (const tool of stored?.tools ?? []) approvals.allowForSession(tool);
 		}
@@ -374,6 +398,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			agent: options.agentId,
 			pid: process.pid,
 			rootConversationId: Number(root.id),
+			threadForks: true,
 		});
 		approvals?.connect((question) => send({ kind: "question", question }));
 		options.tools?.link.connect((call) => send({ kind: "tool", ...call }));
@@ -384,8 +409,20 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			const params = call.params ?? {};
 			if (!CONVERSATION_METHODS.includes(call.method)) return await handleStoreWide(call.method, params);
 			const conversation = await named(params);
-			follow(conversation);
+			if (threads.of(Number(conversation.id)) === undefined) follow(conversation);
 			return await handleConversation(call.method, conversation, params);
+		};
+
+		/**
+		 * The entry that answered the turn submission `id` began. Pi Durable settles every input of a run, the first and
+		 * each message steered into it, at the run's one answer, so this is where the whole turn ended. Refuses a turn that
+		 * was never answered: it has no end to fork at.
+		 */
+		const answerOf = async (id: SubmissionId): Promise<number> => {
+			const record = await (await opened.submission(id, context))?.status(context);
+			if (record === undefined || record.type !== "input") throw new Refused("FORK_TURN_UNKNOWN", `this store has no turn submission ${String(id)}`);
+			if (record.status !== "done") throw new Refused("FORK_TURN_NOT_ANSWERED", "the turn to fork at has no answer in the store (it is running, or it ended without one)");
+			return Number(record.answer);
 		};
 
 		/** A call on the conversation the client named. */
@@ -410,8 +447,13 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 								}
 					) as SubmissionDraft;
 					// Who sent it is stored with the admission, after the images were prepared (the hash is of the text as stored).
-					const submissionId = await admit(conversation, draft, submitSender(params.sender), context, (error) =>
-						log(`a message's sender was not stored: ${error instanceof Error ? error.message : String(error)}`),
+					const submissionId = await admit(
+						conversation,
+						draft,
+						submitSender(params.sender),
+						context,
+						(error) => log(`a message's sender was not stored: ${error instanceof Error ? error.message : String(error)}`),
+						threads.of(Number(conversation.id)) === undefined,
 					);
 					const submission = await opened.submission(submissionId, context);
 					if (submission === undefined) throw new Error("SUBMISSION_NOT_FOUND");
@@ -436,11 +478,30 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					return { taskId };
 				}
 				case "fork": {
-					// Wire input: the turn ref ThroughLine recorded for the first turn to remove, verbatim.
-					if (typeof params.before !== "string") throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to remove in params.before");
-					// The fork is the whole rewind: Live Ledger adds nothing to it. Its ledger comes with the fork, as it was stored at
-					// the entry the fork is made at (live-ledger.ts, the ledger document's `fork: "asOf"`).
-					const rewound = await rewind(opened, conversation, params.before, context);
+					// Wire input. `before`: the turn ref ThroughLine recorded for the first turn to leave out, verbatim (a rewind).
+					// `after`: the submission of the turn to fork at (a fork into a new thread); the fork is made at the entry that
+					// answered it, a fixed point of the store, so nothing a later turn wrote can be in it, whatever the source
+					// thread has done since ThroughLine looked. A rewind and a fork into a new thread are this one call (rewind.ts).
+					let point: ForkPoint;
+					if (typeof params.after === "number") point = { at: await answerOf(params.after as SubmissionId) };
+					else if (typeof params.before === "string") point = { before: params.before };
+					else throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to leave out in params.before, or the submission of the turn to fork at in params.after");
+					// `thread`: the fork is for another ThroughLine thread (a fork into a new thread). Without it the fork stays with
+					// the thread of the conversation it is made from: a rewind inside a forked thread stays that thread's.
+					const thread = typeof params.thread === "string" && params.thread.length > 0 ? params.thread : threads.of(Number(conversation.id));
+					// A rewind keeps its thread's permission mode and session approvals: they are written into the fork. A fork for
+					// another thread takes neither: that thread sets its own mode at its first turn, and a tool accepted for the
+					// session in one thread is never accepted in another.
+					const carry = typeof params.thread === "string" ? undefined : await carryThreadSettings(opened, conversation.id, context);
+					// A fork for another thread also starts with none of ThroughLine's tools: a fork takes its parent's agent as it
+					// was at the fork entry, and which ThroughLine tools a thread has is that thread's own list to say, at its
+					// first turn's `configure`.
+					const ownTools = typeof params.thread === "string" ? options.harness.registry.snapshot().tools().map(({ tool }) => tool).filter((tool) => !tool.name.startsWith(TOOL_PREFIX)) : undefined;
+					const rewound = await forkConversation(opened, conversation, point, context, thread, carry, ownTools as AgentChange["tools"]);
+					if (thread !== undefined) {
+						threads.set(rewound.conversationId, thread);
+						return rewound;
+					}
 					// The client moves its thread to the fork with this answer; reads follow it at once.
 					const fork = await named({ conversationId: rewound.conversationId });
 					follow(fork);
@@ -462,14 +523,26 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 						sent = next;
 						if (change !== undefined) send({ kind: "view", watch: id, ...change });
 					});
-					return { watch: id };
+					// `asking`: the questions this conversation is waiting on now, so a client that starts watching it after they
+					// were asked (ThroughLine serves several threads on this link, each watching its own conversation) shows them.
+					return { watch: id, asking: approvals?.asking(Number(conversation.id)) ?? [] };
 				}
 				case "entries":
 					return await readEntries(conversation, params);
 				case "configure": {
-					if (approvals && typeof params.runtimeMode === "string") approvals.mode = params.runtimeMode as RuntimeMode;
-					if (params.tools !== undefined) await configureTools(params.tools);
-					const change: { model?: { provider: string; modelId: string }; thinkingLevel?: string; instructions?: string } = {};
+					// The mode is the conversation's own, stored with it (throughline-extensions.ts, `RuntimeModeDoc`).
+					if (approvals && typeof params.runtimeMode === "string") {
+						const mode = params.runtimeMode as RuntimeMode;
+						if ((await opened.snapshot(RuntimeModeDoc, conversation.id, context))?.mode !== mode) {
+							await conversation.commit(async (tx) => {
+								(await tx.doc(RuntimeModeDoc, conversation.id)).mode = mode;
+							}, context);
+						}
+					}
+					if (params.tools !== undefined) await configureTools(conversation, params.tools);
+					const change: { model?: { provider: string; modelId: string }; thinkingLevel?: string; instructions?: string; cwd?: string } = {};
+					// The working folder is the conversation's own: a thread forked into this store may work in another folder.
+					if (typeof params.cwd === "string" && params.cwd.length > 0 && (await conversation.agent(context)).cwd !== params.cwd) change.cwd = params.cwd;
 					if (typeof params.model === "string") {
 						const slash = params.model.indexOf("/");
 						if (slash <= 0) throw new Error(`MODEL_NOT_PROVIDER_SLASH_MODEL: ${params.model}`);
@@ -485,18 +558,53 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		};
 
 		/** ThroughLine's tool list from `configure`: stored for the session and installed, only when it changed. */
-		const configureTools = async (value: unknown): Promise<void> => {
+		/** What `configureTools` last set each conversation's enabled tools to, in this program: only to skip a repeat. */
+		const toolChoice = new Map<number, string>();
+		const configureTools = async (conversation: Conversation, value: unknown): Promise<void> => {
 			// Wire input: every entry is an object naming its tool.
 			if (!Array.isArray(value) || !value.every((entry) => typeof entry === "object" && entry !== null && typeof entry.name === "string")) {
 				throw new Refused("TOOLS_INVALID", "params.tools is a list of tools, each with a name");
 			}
-			const tools = value as JsonObject[];
-			const current = (await opened.snapshot(ThroughLineTools, context))?.tools ?? [];
-			if (JSON.stringify(current) === JSON.stringify(tools)) return;
-			await opened.commit(async (tx) => {
-				(await tx.doc(ThroughLineTools)).tools = tools;
-			}, context);
-			options.tools?.install(tools as ToolDescriptor[]);
+			const tools = value as (JsonObject & { name: string })[];
+			// The store keeps every ThroughLine tool any of its threads has listed (a thread's newer description of a tool
+			// replaces the stored one), so a restarted program can resolve a call any of them left waiting.
+			const current = ((await opened.snapshot(ThroughLineTools, context))?.tools ?? []) as (JsonObject & { name: string })[];
+			const listed = new Map(tools.map((tool) => [tool.name, tool]));
+			const all = [...current.map((tool) => listed.get(tool.name) ?? tool), ...tools.filter((tool) => !current.some((known) => known.name === tool.name))];
+			// One tool name has one description and schema in a store: every thread of it lists its tools from the same
+			// ThroughLine server, which also checks each call against its own definition and the calling thread's
+			// credential. A listing that differs from the stored one is that server's newer definition and replaces it, said
+			// here so a difference that is not an upgrade can be seen.
+			for (const known of current) {
+				const { readOnly: _was, ...before } = known;
+				const { readOnly: _is, ...now } = listed.get(known.name) ?? known;
+				if (JSON.stringify(before) !== JSON.stringify(now)) log(`ThroughLine tool ${known.name}: its description or schema changed in the list conversation ${String(conversation.id)} sent; the newer one is used by every thread of this store`);
+			}
+			if (JSON.stringify(current) !== JSON.stringify(all)) {
+				await opened.commit(async (tx) => {
+					(await tx.doc(ThroughLineTools)).tools = all;
+				}, context);
+				options.tools?.install(all as ToolDescriptor[]);
+			}
+			// Which of them this conversation has is its own: exactly the tools its thread listed, with every tool that is
+			// not ThroughLine's. Another thread of the store listing more, or fewer, changes nothing here.
+			const registered = options.harness.registry.snapshot().tools().map(({ tool }) => tool);
+			const enabled = registered.filter((tool) => !tool.name.startsWith(TOOL_PREFIX) || listed.has(tool.name.slice(TOOL_PREFIX.length)));
+			// Always the exact list, never "whatever is registered": a tool another thread lists later must not appear here.
+			// Set again only when it changed since this program last set it (a fork starts with its parent's choice, so the
+			// first configure of a conversation in a program always sets it).
+			const readOnly = tools.filter((tool) => tool.readOnly === true).map((tool) => `${TOOL_PREFIX}${tool.name}`);
+			const choice = JSON.stringify([enabled.map((tool) => tool.name), readOnly]);
+			if (toolChoice.get(Number(conversation.id)) === choice) return;
+			await conversation.configure({ tools: enabled } as AgentChange, context);
+			// Which of its ThroughLine tools pass approvals as read-only is this conversation's own list's word, never the
+			// shared registry's: another thread describing the same tool otherwise changes nothing here.
+			if (JSON.stringify((await opened.snapshot(ConversationReadOnlyTools, conversation.id, context))?.tools ?? []) !== JSON.stringify(readOnly)) {
+				await conversation.commit(async (tx) => {
+					(await tx.doc(ConversationReadOnlyTools, conversation.id)).tools = readOnly;
+				}, context);
+			}
+			toolChoice.set(Number(conversation.id), choice);
 		};
 
 		/** A call on the store as a whole. */
@@ -523,14 +631,16 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					if (!approvals) throw new Error("APPROVALS_NOT_INSTALLED");
 					const answer = String(params.answer) as ApprovalAnswer;
 					// Answers only once the decision is stored with its call, so ThroughLine never closes a card the agent lost.
-					const matched = await approvals.answer(String(params.key), answer);
-					if (answer === "acceptForSession") {
-						await opened.commit(async (tx) => {
-							const stored = await tx.doc(SessionApprovals);
-							stored.tools = approvals.sessionTools();
+					// A tool accepted for the session is accepted in the asking conversation only, and stored with it before
+					// its waiting call goes on.
+					const answered = await approvals.answer(String(params.key), answer, async (question) => {
+						const asking = await opened.conversation(question.conversationId as ConversationId, context);
+						await asking?.commit(async (tx) => {
+							const stored = await tx.doc(ConversationApprovals, asking.id);
+							if (!stored.tools.includes(question.tool)) stored.tools.push(question.tool);
 						}, context);
-					}
-					return { matched };
+					});
+					return { matched: answered !== undefined };
 				}
 			}
 		};

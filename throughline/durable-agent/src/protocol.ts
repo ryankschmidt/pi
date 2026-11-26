@@ -4,6 +4,10 @@
 
 // 3: the program keeps no binding; every conversation-scoped call names its conversation, and a rewind is one `fork`.
 // 4: a watch's whole view is sent once, when the watch is opened; every later view message is a `ViewUpdate`.
+// Still 4, added Nov 25, 2026 without a new number because a client that does not know them loses nothing: a `question`
+// and a `tool` message name their conversation; `fork` also takes `after` (the submission of the turn to fork at) and
+// `thread` (a fork for another ThroughLine thread, threads.ts); `configure` takes `cwd`; the answer to `watch` names
+// what its conversation is asking (`asking`); the hello says `threadForks`.
 export const PROTOCOL_VERSION = 4;
 export const ENGINE = "pi-durable";
 
@@ -19,6 +23,8 @@ export type Hello = {
 	pid: number;
 	/** The store's root conversation (program hello only); a new thread shows it until a rewind moves the thread. */
 	rootConversationId?: number;
+	/** Program hello only: `fork` takes `after` and `thread`, so a fork into a new thread can live in this store (threads.ts). */
+	threadForks?: boolean;
 };
 export type Call = { kind: "call"; id: string; method: Method; params?: Record<string, unknown> };
 export type Result = { kind: "result"; id: string; value: unknown };
@@ -115,11 +121,11 @@ export function submitSender(value: unknown): SubmitSender | undefined {
 /** A tool call waits for the client's decision; answered with the `answer` call and the same key. */
 export type Question = {
 	kind: "question";
-	question: { key: string; tool: string; title: string; message: string };
+	question: { conversationId: number; key: string; tool: string; title: string; message: string };
 };
 
-/** A ThroughLine tool call; ThroughLine makes it for the thread on this link and answers with `toolResult`. */
-export type ToolCall = { kind: "tool"; id: string; name: string; arguments: unknown };
+/** A ThroughLine tool call by `conversationId`; ThroughLine makes it for that conversation's thread and answers with `toolResult`. */
+export type ToolCall = { kind: "tool"; id: string; conversationId: number; name: string; arguments: unknown };
 /** ThroughLine's answer to a `tool` message: model-ready text and image content. */
 export type ToolResult = {
 	kind: "toolResult";

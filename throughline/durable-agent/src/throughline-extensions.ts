@@ -11,13 +11,18 @@
 import type { Context } from "@earendil-works/chord/context";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import {
+	type ConversationId,
+	defineDoc,
 	defineExtension,
 	defineTool,
 	type Extension,
+	type Harness,
 	hook,
 	type JsonObject,
 	section,
+	type ToolExecutionApi,
 	ToolTask,
+	type Tx,
 } from "@earendil-works/pi-durable";
 
 export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
@@ -30,7 +35,71 @@ const DIRECT_TOOLS = new Set(["orchestrator_capabilities", "delegate_task", "tas
 /** The tool task's memo holding the client's decision on its call; a hook and its task share memos. */
 const APPROVAL_MEMO = "throughline.approval";
 
+/**
+ * A conversation's permission mode, as ThroughLine last sent it in `configure`: stored with the conversation, because
+ * one program serves a thread and its forks, each with its own mode, and a call resumed after a restart is decided
+ * before any client has configured anything. A rewind's fork keeps its thread's mode: the program writes it in the
+ * fork's creating commit (`carryThreadSettings`), because Pi Durable's own fork rule reads the conversation that owns
+ * the fork entry, which after a rewind is an older branch. A fork for another thread takes none: that thread's first
+ * turn sets its own, and until then it asks.
+ */
+export const RuntimeModeDoc = defineDoc<{ mode: RuntimeMode | null }>({
+	kind: "throughline.runtime-mode",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ mode: null }),
+});
+
+/**
+ * Tools the user accepted "for the session" in one conversation. Stored with the conversation: a thread and the threads
+ * forked from it share a store, and an approval given in one must never open the tool in another. A rewind's fork
+ * keeps its thread's list (`carryThreadSettings`); a fork for another thread starts with none.
+ */
+export const ConversationApprovals = defineDoc<{ tools: string[] }>({
+	kind: "throughline.conversation-approvals",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ tools: [] }),
+});
+
+/**
+ * What a rewind's fork keeps of its thread, written in the fork's creating commit: the permission mode and the session
+ * approvals of the conversation it is made from. Returns the writer for `forkConversation` (rewind.ts).
+ */
+export async function carryThreadSettings(harness: Pick<Harness, "snapshot">, from: ConversationId, context: Context): Promise<(tx: Tx, id: number) => Promise<void>> {
+	const mode = (await harness.snapshot(RuntimeModeDoc, from, context))?.mode ?? null;
+	const tools = (await harness.snapshot(ConversationApprovals, from, context))?.tools ?? [];
+	return async (tx, id) => {
+		if (mode !== null) (await tx.doc(RuntimeModeDoc, id as ConversationId)).mode = mode;
+		if (tools.length > 0) (await tx.doc(ConversationApprovals, id as ConversationId)).tools = [...tools];
+	};
+}
+
+/**
+ * Which of ThroughLine's tools pass approvals as read-only in one conversation: the ones its own thread's tool list
+ * marks so, as `configure` last brought it. Kept per conversation because the threads of a store share one tool
+ * registry, and one thread's list must never decide what another thread is asked about. A conversation with no record
+ * (not configured since this record exists, or just forked) is asked about every ThroughLine tool.
+ */
+export const ConversationReadOnlyTools = defineDoc<{ tools: string[] }>({
+	kind: "throughline.conversation-read-only-tools",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ tools: [] }),
+});
+
 export type ApprovalQuestion = {
+	/** The conversation whose tool call asks; ThroughLine shows the question in that conversation's thread. */
+	conversationId: number;
 	/** The tool call's id: stable across restarts, so a re-asked question reattaches to the same card. */
 	key: string;
 	tool: string;
@@ -55,11 +124,18 @@ type Waiting = {
  * task waits, and a task stopped by a close or a crash asks again when it runs again.
  */
 export class Approvals {
+	/** The mode of a conversation of the store's own thread that ThroughLine has not configured yet (the program's `--runtime-mode`). */
 	mode: RuntimeMode = "approval-required";
-	/** ThroughLine's read-only tools and the read-only image tools; replaced each time ThroughLine's tool list is installed. */
+	/** The program's own read-only tools (the image tools, search_history, the tool modules'); never ThroughLine's, which are each conversation's own (`ConversationReadOnlyTools`). */
 	readOnly: ReadonlySet<string> = new Set();
 	readonly #pending = new Map<string, Waiting>();
-	readonly #sessionTools = new Set<string>();
+	/**
+	 * Tools accepted for the session before approvals were kept per conversation (the store-wide document
+	 * `throughline.session-approvals`, read and no longer written). They stay accepted in the store's own thread only.
+	 */
+	readonly #storeWide = new Set<string>();
+	/** Whether a conversation belongs to the store's own thread; set by the program (threads.ts). */
+	ownThread: (conversationId: number) => boolean = () => true;
 	#send: ((question: ApprovalQuestion) => void) | undefined;
 
 	connect(send: (question: ApprovalQuestion) => void): void {
@@ -67,20 +143,21 @@ export class Approvals {
 		for (const { question } of this.#pending.values()) send(question);
 	}
 
-	/** Tools the user accepted for the session; restored by the program from its stored document. */
+	/** A tool accepted for the session under the old store-wide record; restored by the program from that document. */
 	allowForSession(tool: string): void {
-		this.#sessionTools.add(tool);
+		this.#storeWide.add(tool);
 	}
 
-	sessionTools(): string[] {
-		return [...this.#sessionTools];
-	}
-
-	needsApproval(tool: string): boolean {
-		if (this.mode === "full-access") return false;
-		if (READ_ONLY_TOOLS.has(tool) || this.readOnly.has(tool)) return false;
-		if (this.mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(tool)) return false;
-		return !this.#sessionTools.has(tool);
+	/**
+	 * `accepted`: the tools accepted for the session in the asking conversation (`ConversationApprovals`); `readOnly`:
+	 * the ThroughLine tools that conversation's own thread lists as read-only (`ConversationReadOnlyTools`).
+	 */
+	needsApproval(tool: string, mode: RuntimeMode = this.mode, accepted: readonly string[] = [], conversationId?: number, readOnly: readonly string[] = []): boolean {
+		if (mode === "full-access") return false;
+		if (READ_ONLY_TOOLS.has(tool) || this.readOnly.has(tool) || readOnly.includes(tool)) return false;
+		if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(tool)) return false;
+		if (accepted.includes(tool)) return false;
+		return !(this.#storeWide.has(tool) && (conversationId === undefined || this.ownThread(conversationId)));
 	}
 
 	/** Ask the client: ends with the stored decision, or rejects when `context` is aborted (a close or an abort). */
@@ -104,22 +181,34 @@ export class Approvals {
 		});
 	}
 
-	/**
-	 * What the agent waits on now: each approval question still unanswered, with the tool, its call id (the question's
-	 * key) and the title and message ThroughLine shows. Read only; the read socket's status reports it.
-	 */
-	waiting(): { tool: string; call_id: string; title: string; message: string }[] {
-		return [...this.#pending.values()].map(({ question }) => ({ tool: question.tool, call_id: question.key, title: question.title, message: question.message }));
+	/** The questions `conversationId` is asking now; the program names them in its answer to a `watch` of that conversation. */
+	asking(conversationId: number): ApprovalQuestion[] {
+		return [...this.#pending.values()].map(({ question }) => question).filter((question) => question.conversationId === conversationId);
 	}
 
-	/** The client's answer: true only once the decision is stored with its call; false when nothing asks that key. */
-	async answer(key: string, answer: ApprovalAnswer): Promise<boolean> {
+	/**
+	 * What the agent waits on now: each approval question still unanswered, with the tool, its call id (the question's
+	 * key) and the title and message ThroughLine shows; with a conversation, only that conversation's. Read only; the
+	 * read socket's status reports it.
+	 */
+	waiting(conversationId?: number): { tool: string; call_id: string; title: string; message: string }[] {
+		return [...this.#pending.values()]
+			.filter(({ question }) => conversationId === undefined || question.conversationId === conversationId)
+			.map(({ question }) => ({ tool: question.tool, call_id: question.key, title: question.title, message: question.message }));
+	}
+
+	/**
+	 * The client's answer: the question it answered, once the decision is stored with its call, and the decision stored
+	 * (the first stored wins); undefined when nothing asks that key. `accepted` runs before the waiting call goes on, so
+	 * a tool accepted for the session is stored with its conversation before that conversation's next call is decided.
+	 */
+	async answer(key: string, answer: ApprovalAnswer, accepted?: (question: ApprovalQuestion) => Promise<void>): Promise<{ question: ApprovalQuestion; decided: ApprovalAnswer } | undefined> {
 		const entry = this.#pending.get(key);
-		if (entry === undefined) return false;
+		if (entry === undefined) return undefined;
 		const decided = await entry.record(answer);
-		if (decided === "acceptForSession") this.#sessionTools.add(entry.question.tool);
+		if (decided === "acceptForSession") await accepted?.(entry.question);
 		entry.resolve(decided);
-		return true;
+		return { question: entry.question, decided };
 	}
 }
 
@@ -144,11 +233,18 @@ export function createApprovalsExtension(approvals: Approvals): Extension {
 		hooks: [
 			hook(ToolTask, {
 				beforeTool: async (call, api, context) => {
-					if (!approvals.needsApproval(call.name)) return undefined;
+					// A conversation ThroughLine has not configured yet: the store's own thread starts in the program's mode (its
+					// `--runtime-mode`, which ThroughLine passes only for that thread); a forked thread's asks.
+					const mode =
+						(await api.snapshot(RuntimeModeDoc, api.conversationId, context))?.mode ??
+						(approvals.ownThread(Number(api.conversationId)) ? approvals.mode : "approval-required");
+					const accepted = (await api.snapshot(ConversationApprovals, api.conversationId, context))?.tools ?? [];
+					const readOnly = call.name.startsWith(TOOL_PREFIX) ? ((await api.snapshot(ConversationReadOnlyTools, api.conversationId, context))?.tools ?? []) : [];
+					if (!approvals.needsApproval(call.name, mode, accepted, Number(api.conversationId), readOnly)) return undefined;
 					const answer =
 						(await api.memo<ApprovalAnswer>(APPROVAL_MEMO, context)) ??
 						(await approvals.ask(
-							{ key: call.id, tool: call.name, title: `Allow ${call.name}?`, message: summary(call.arguments) },
+							{ conversationId: Number(api.conversationId), key: call.id, tool: call.name, title: `Allow ${call.name}?`, message: summary(call.arguments) },
 							(decided) => api.memo<ApprovalAnswer>(APPROVAL_MEMO, decided, context),
 							context,
 						));
@@ -163,8 +259,8 @@ export function createApprovalsExtension(approvals: Approvals): Extension {
 /**
  * The program's side of ThroughLine's tools. A tool call leaves as a `tool` message on the program's own link
  * (stdin and stdout on the Mac) and resolves when ThroughLine answers with a `toolResult` of the same id; ThroughLine's
- * server makes the call for the thread that owns the link, so no endpoint or credential reaches the agent. Calls made
- * before a client connects (a resumed tool task) are sent on connect.
+ * server makes the call for the thread whose conversation made it (each call names its conversation), so no endpoint
+ * or credential reaches the agent. Calls made before a client connects (a resumed tool task) are sent on connect.
  */
 export class ToolLink {
 	readonly #pending = new Map<string, { message: ToolCallRequest; settle: (result: ToolCallResult) => void }>();
@@ -176,8 +272,8 @@ export class ToolLink {
 		for (const { message } of this.#pending.values()) send(message);
 	}
 
-	call(name: string, args: unknown): Promise<ToolCallResult> {
-		const message: ToolCallRequest = { id: `tool-${++this.#serial}`, name, arguments: args ?? {} };
+	call(name: string, args: unknown, conversationId: number): Promise<ToolCallResult> {
+		const message: ToolCallRequest = { id: `tool-${++this.#serial}`, conversationId, name, arguments: args ?? {} };
 		return new Promise((settle) => {
 			this.#pending.set(message.id, { message, settle });
 			this.#send?.(message);
@@ -194,7 +290,7 @@ export class ToolLink {
 	}
 }
 
-export type ToolCallRequest = { id: string; name: string; arguments: unknown };
+export type ToolCallRequest = { id: string; conversationId: number; name: string; arguments: unknown };
 export type ToolContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export type ToolCallResult = { content: ToolContent[]; isError?: boolean };
 /** One entry of the tool list ThroughLine hands the program in `configure` (`params.tools`); stored with the session. */
@@ -224,8 +320,8 @@ export function createThroughLineToolsExtension(
 			description: descriptor.description ?? descriptor.name,
 			parameters: { ...schema, type: "object", properties: schema.properties ?? {} } as never,
 			...(DIRECT_TOOLS.has(descriptor.name) ? {} : { deferred: true }),
-			execute: async (args: unknown) => {
-				const result = await link.call(descriptor.name, args);
+			execute: async (args: unknown, api: ToolExecutionApi) => {
+				const result = await link.call(descriptor.name, args, Number(api.conversationId));
 				if (result.isError === true) {
 					const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 					throw new Error(text.length > 0 ? text : `ThroughLine tool ${descriptor.name} returned an error`);
