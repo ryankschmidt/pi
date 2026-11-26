@@ -435,6 +435,15 @@ export type LiveLedger = {
 	 * changes nothing else.
 	 */
 	begin: ((harness: Harness, context: Context) => Promise<void>) | undefined;
+	/**
+	 * For a fork for another thread made at entry `at` of conversation `from`: the writer that gives the fork its source's
+	 * ledger as it is now, when that ledger has read nothing past `at`. Pi Durable's `asOf` gives the fork the ledger as
+	 * it stood at the commit of entry `at`; the folds of the turns up to `at` land after that commit, in the background,
+	 * so a fork made at the newest turn started several runs behind (the first real fork, Nov 26, 2026: run 12 of 16),
+	 * and read those turns again. A ledger that has read past `at` (a rewind, an older turn) keeps `asOf`: it holds what
+	 * the fork does not. Undefined when nothing is to be carried.
+	 */
+	carryToFork: ((harness: Harness, from: ConversationId, at: number, context: Context) => Promise<((tx: Tx, id: ConversationId) => Promise<void>) | undefined>) | undefined;
 	/** `ledger_view` and `ledger_note`: they write nothing but the agent's own ledger document, so approvals pass them like read. */
 	readOnlyTools: readonly string[];
 	/** Why Live Ledger is not running, when it is not. */
@@ -527,6 +536,7 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 			boundary: undefined,
 			syncFile: undefined,
 			begin: undefined,
+			carryToFork: undefined,
 			readOnlyTools: [],
 			missing,
 			doc: undefined,
@@ -555,6 +565,7 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 		},
 		syncFile: parts.syncFile,
 		begin: parts.begin,
+		carryToFork: parts.carryToFork,
 		readOnlyTools: [LEDGER_VIEW_TOOL, LEDGER_NOTE_TOOL],
 		missing: undefined,
 		doc: parts.doc,
@@ -1216,5 +1227,14 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	});
 
 	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook], tasks: [start, fold] });
-	return { extension, syncFile, begin, doc, start, fold };
+	const carryToFork = async (harness: Harness, from: ConversationId, at: number, context: Context) => {
+		const now = (await harness.snapshot(doc, from, context)) as JsonObject | undefined;
+		const through = now === undefined ? undefined : (now as { processedThrough?: unknown }).processedThrough;
+		if (now === undefined || typeof through !== "number" || through > at) return undefined;
+		return async (tx: Tx, id: ConversationId) => {
+			const draft = (await tx.doc(doc, id)) as unknown as Record<string, JsonValue>;
+			for (const [key, value] of Object.entries(now)) assign(draft, key, value as JsonValue);
+		};
+	};
+	return { extension, syncFile, begin, doc, start, fold, carryToFork };
 }

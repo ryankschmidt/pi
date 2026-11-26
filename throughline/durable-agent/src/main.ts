@@ -244,6 +244,7 @@ const code = await runProgram({
 	reap: true,
 	...(liveLedger.syncFile === undefined ? {} : { syncThreadFile: liveLedger.syncFile }),
 	...(liveLedger.begin === undefined ? {} : { beginLedger: liveLedger.begin }),
+	...(liveLedger.carryToFork === undefined ? {} : { carryLedgerToFork: liveLedger.carryToFork }),
 	onReadsUnavailable: (reason) => {
 		readsUnavailable = reason;
 	},

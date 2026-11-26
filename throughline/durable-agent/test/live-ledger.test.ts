@@ -18,7 +18,7 @@ import { ANSWER_ROOM_TOKENS, compactionSettings, boundaryLine, harnessSettings, 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
-import { rewind } from "../src/rewind.ts";
+import { forkConversation, rewind } from "../src/rewind.ts";
 import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
 
 after(cleanup);
@@ -1192,6 +1192,29 @@ test("round 10: the fork's ledger is the ledger as it was stored at the rewind p
 	assert.deepEqual(asks(after).map((item) => [item.words, item.state]), [["alpha: list the files.", "open"], ["beta: name the largest.", "open"], ["delta: count the lines.", "open"]]);
 	assert.ok(!JSON.stringify(after).includes("gamma"), "nothing of the removed run is in the fork's ledger");
 	assert.deepEqual(after.boundaries, []);
+});
+
+// Nov 26, 2026: the first real fork into a new thread, made at the newest turn, started with its source's ledger as it
+// stood at the answer's commit, four runs behind: the folds of those runs land after the answer, in the background, and
+// Pi Durable's asOf copy is taken at the fork entry's commit. Those folds read only entries up to the answer, all inside
+// the fork, so the fork takes the source's ledger as it is now. A ledger that has read past the fork entry keeps asOf.
+test("a fork for another thread at a turn's answer starts with its source's ledger as it is now when that ledger has read nothing past the answer; the asOf copy alone is behind; a fork at an older turn keeps asOf", async () => {
+	const w = await world();
+	const first = await w.say("alpha: list the files.", w.root, OPERATOR);
+	const second = await w.say("beta: name the largest.", w.root, OPERATOR);
+	const now = await w.doc();
+	assert.equal(now.runs, 2);
+	const at = Number((second as { answer: number }).answer);
+	const carry = await w.ledger.carryToFork!(w.harness, w.root.id, at, context);
+	assert.ok(carry, "the source's ledger has read nothing past the answer");
+	const made = await forkConversation(w.harness, w.root, { at }, context, "pi-forked-thread", (tx, id) => carry(tx, id as ConversationId));
+	const forked = (await w.harness.conversation(made.conversationId as ConversationId, context))!;
+	assert.deepEqual(await w.doc(forked), now, "the fork's ledger is the source's as it is now");
+	const plain = await forkConversation(w.harness, w.root, { at }, context, "pi-another-thread");
+	const behind = await w.doc((await w.harness.conversation(plain.conversationId as ConversationId, context))!);
+	assert.ok(behind.runs < now.runs, `the asOf copy alone is behind: ${behind.runs} of ${now.runs} runs`);
+	const older = Number((first as { answer: number }).answer);
+	assert.equal(await w.ledger.carryToFork!(w.harness, w.root.id, older, context), undefined, "a ledger that read past the fork entry is not carried");
 });
 
 test("round 10: a rewind from a fork to an entry the root owns starts from the root's ledger as it was stored at that entry", async () => {

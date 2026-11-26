@@ -25,6 +25,7 @@ import {
 	type SubmissionDraft,
 	type SubmissionId,
 	type TaskId,
+	type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
@@ -201,6 +202,11 @@ export type ProgramOptions = {
 	 * once the store is open, before anything resumes, so nothing typed after it can be taken for earlier history.
 	 */
 	beginLedger?: (harness: Harness, context: Context) => Promise<void>;
+	/**
+	 * Live Ledger's carry for a fork for another thread (live-ledger.ts, `carryToFork`): the source's ledger as it is now,
+	 * when it has read nothing past the fork entry. Absent: the fork's ledger is Pi Durable's `asOf` copy.
+	 */
+	carryLedgerToFork?: (harness: Harness, from: ConversationId, at: number, context: Context) => Promise<((tx: Tx, id: ConversationId) => Promise<void>) | undefined>;
 	/** Called when the read socket (owner-read.ts) cannot be created; the program runs on without it. */
 	onReadsUnavailable?: (reason: string) => void;
 	/** Called once the program has stopped, with its exit code. */
@@ -492,7 +498,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					// A rewind keeps its thread's permission mode and session approvals: they are written into the fork. A fork for
 					// another thread takes neither: that thread sets its own mode at its first turn, and a tool accepted for the
 					// session in one thread is never accepted in another.
-					const carry = typeof params.thread === "string" ? undefined : await carryThreadSettings(opened, conversation.id, context);
+					const ledger = typeof params.thread === "string" && "at" in point ? await options.carryLedgerToFork?.(opened, conversation.id, point.at, context) : undefined;
+					const carry = typeof params.thread === "string" ? (ledger === undefined ? undefined : (tx: Tx, id: number) => ledger(tx, id as ConversationId)) : await carryThreadSettings(opened, conversation.id, context);
 					// A fork for another thread also starts with none of ThroughLine's tools: a fork takes its parent's agent as it
 					// was at the fork entry, and which ThroughLine tools a thread has is that thread's own list to say, at its
 					// first turn's `configure`.
