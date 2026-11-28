@@ -315,18 +315,19 @@ export function createThroughLineToolsExtension(
 		const name = `${TOOL_PREFIX}${descriptor.name}`;
 		if (descriptor.readOnly === true) readOnly.add(name);
 		const schema = descriptor.inputSchema ?? {};
+		const nestedOnly = descriptor.readOnly === true && ["t3_thread_read", "t3_thread_history"].includes(descriptor.name);
 		return defineTool({
 			name,
 			description: descriptor.description ?? descriptor.name,
 			parameters: { ...schema, type: "object", properties: schema.properties ?? {} } as never,
-			...(DIRECT_TOOLS.has(descriptor.name) ? {} : { deferred: true }),
+			...(nestedOnly ? { callers: ["tools"], structuredOutputSchema: {} } : DIRECT_TOOLS.has(descriptor.name) ? {} : { deferred: true }),
 			execute: async (args: unknown, api: ToolExecutionApi) => {
 				const result = await link.call(descriptor.name, args, Number(api.conversationId));
 				if (result.isError === true) {
 					const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 					throw new Error(text.length > 0 ? text : `ThroughLine tool ${descriptor.name} returned an error`);
 				}
-				return { output: result.content, details: { tool: descriptor.name } };
+				return { output: result.content, ...(nestedOnly ? { structuredOutput: result.content } : {}), details: { tool: descriptor.name } };
 			},
 		} as never);
 	});

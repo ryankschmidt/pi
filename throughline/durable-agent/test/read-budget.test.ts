@@ -1,0 +1,67 @@
+// Native file reads keep complete sources reachable without repeating the body.
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { createRegistry, Harness, type JsonObject } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { createReadBudgetExtension } from '../src/read-budget.ts';
+import { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
+
+test('large first reads and ordinary repeats return a menu; explicit tail reads and changed files return text', async () => {
+ const dir = await mkdtemp(join(tmpdir(), 'read-budget-'));
+ const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
+ const registry = createRegistry(); registry.install(CodingTools); registry.install(createReadBudgetExtension(dir));
+ const sandbox = new CodemodeSandbox(); registry.install(createCodemodeExtension({sandbox,models:false}));
+ const open=async()=>Harness.open(await openNodeSqliteStorage(join(dir,'store.sqlite')), {models, registry, env: () => new NodeExecutionEnv({cwd:dir})}, context);
+ let harness = await open();
+ try {
+  let root = await harness.root(context, {agent:{model:{provider:'faux',modelId:'faux-1'}}});
+  async function call(name:string, args:JsonObject) {
+   faux.setResponses([fauxAssistantMessage(fauxToolCall(name,args),{stopReason:'toolUse'}),fauxAssistantMessage('answer')]);
+   await (await root.submit({type:'input',content:'Read the source.'},context)).wait(context);
+   const entries = await root.entries({order:'descending'},20,undefined,context);
+   const result = entries.items.find(e=>e.kind==='pi.tool-result')!.model![0];
+   assert.equal(result.role,'toolResult');
+   if(result.role!=='toolResult') throw Error('missing result');
+   return result.content.flatMap(p=>p.type==='text'?[p.text]:[]).join('\n');
+  }
+  await writeFile(join(dir,'large.txt'), 'prefix\n'.repeat(3000)+'NEEDED CONDITION\n');
+  const large=await call('read',{path:'large.txt'});
+  assert.ok(large.includes('questions'),large.slice(0,100));
+  assert.ok(!large.includes('prefix\nprefix'));
+  const tail=await call('read',{path:'large.txt',offset:3001,limit:1});
+  assert.ok(tail.includes('NEEDED CONDITION'));
+  const hard=await call('read',{path:'large.txt',mode:'whole'});
+  assert.ok(!hard.includes('prefix\nprefix'));
+  await writeFile(join(dir,'short.txt'),'first body');
+  assert.ok((await call('read',{path:'short.txt'})).includes('first body'));
+  assert.ok(!(await call('read',{path:'short.txt'})).includes('first body'));
+  const registered=JSON.parse(await call('file_query',{path:'short.txt',question:'What is the first body?',offset:1,limit:1}));
+  assert.equal(registered.text,'first body');
+  await harness.close(context); harness=await open(); root=await harness.root(context); harness.resume();
+  assert.ok((await call('read',{path:'short.txt'})).includes(registered.id));
+  assert.equal(JSON.parse(await call('file_query',{path:'short.txt',question_id:registered.id})).text,'first body');
+  await writeFile(join(dir,'short.txt'),'changed body');
+  assert.ok((await call('read',{path:'short.txt'})).includes('changed body'));
+  assert.equal(JSON.parse(await call('file_query',{path:'short.txt'})).questions.length,0);
+  const composed=await call('codemode',{code:'const s = await tools.read({path:"short.txt",offset:1,limit:1}); console.log(s.toUpperCase());'});
+  assert.ok(composed.includes('CHANGED BODY'),composed);
+  const saved=JSON.parse(await call('bash',{command:"printf '%15000s' '' | tr ' ' x"}));
+  assert.equal((await readFile(saved.path,'utf8')).length,15000);
+  assert.ok(saved.next);
+  const largeOutput=JSON.parse((await call('bash',{command:"printf '%70000s' '' | tr ' ' z"})).split('\n')[0]);
+  assert.equal((await readFile(largeOutput.producer_full_output,'utf8')).length,70000);
+  const parent=root;
+  const prior=(await root.entries({order:'ascending'},500,undefined,context)).items.find(e=>e.kind==='pi.user')!;
+  root=await parent.fork(prior.id,{ownership:{kind:'ownerless'}},context);
+  assert.ok((await call('read',{path:'short.txt'})).includes('changed body'));
+ } finally {await harness.close(context); await sandbox.close(); await rm(dir,{recursive:true,force:true});}
+});

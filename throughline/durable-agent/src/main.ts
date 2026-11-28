@@ -16,6 +16,9 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { createReadBudgetExtension } from "./read-budget.ts";
 import { createPhotonImages } from "@earendil-works/pi-durable/images";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
@@ -132,7 +135,7 @@ if (liveLedger.boundary !== undefined) {
 }
 // Tools approvals pass like read: the read-only image tools, search_history, and Live Ledger's two, which write nothing
 // but the agent's own ledger document.
-const readOnlyTools = [...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL, ...liveLedger.readOnlyTools];
+const readOnlyTools = [...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL, ...liveLedger.readOnlyTools, "file_query", "codemode"]; // Nested calls still pass their own approval hook.
 approvals.readOnly = new Set(readOnlyTools);
 // The first SIGTERM or SIGINT closes the program as closing stdin does; a second one ends it outright.
 const stop = new AbortController();
@@ -166,6 +169,7 @@ let readsUnavailable: string | undefined;
 // and search_history read it.
 const threads = new ConversationThreadMap();
 const threadOf = (conversationId: number) => threads.of(conversationId);
+const codeSandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
 const registryWith = (imageExtension: typeof images.extension) =>
 	createAgentRegistry(resources, storeDir, values.agent!, {
 		readsUnavailable: () => readsUnavailable,
@@ -175,6 +179,8 @@ const registryWith = (imageExtension: typeof images.extension) =>
 		first: [claudeStandard],
 		after: [
 			createToolSearchExtension(),
+			createCodemodeExtension({ sandbox: codeSandbox, models: false }),
+			createReadBudgetExtension(storeDir, imageProcessor === undefined ? {} : { images: imageProcessor }),
 			createHistoryExtension(threadOf),
 			imageExtension,
 			// The shipped tool modules' place; their tools are installed under this name once the registry's own are known.
@@ -252,5 +258,6 @@ const code = await runProgram({
 	output: process.stdout,
 	log,
 });
+await codeSandbox.close();
 await envs.cleanup(BACKGROUND_CONTEXT);
 process.exit(code);
