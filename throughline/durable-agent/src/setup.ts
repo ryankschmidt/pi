@@ -3,7 +3,7 @@
 // program and Durable's own tools, not interactive pi. The coding agent's session loop, agent core, JSONL session
 // files, RPC mode and extension bus are not used.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -201,14 +201,14 @@ export const SHIPPED_SKILLS: readonly string[] = [SHIPPED_SHOW_ME_SKILL];
 if (existsSync(join(SHIPPED_SHOW_ME, "dist/cli.js"))) process.env.SHOW_ME_HOME = SHIPPED_SHOW_ME;
 
 /**
- * Pi's resources for the program: the global APPEND_SYSTEM.md, read once, and each folder's context files and skills,
+ * Pi's resources for the program: the global APPEND_SYSTEM.md, refreshed at request time, and each folder's context files and skills,
  * loaded once per folder as pi does at startup. The prompt and skill-command submission share one copy.
  */
 export class AgentResources {
 	readonly #settings: SettingsManager;
 	readonly #fallbackCwd: string;
 	readonly #folders = new Map<string, FolderResources>();
-	#append: string | undefined | null = null;
+	#append?: { revision: string; text: string | undefined };
 
 	constructor(settings: SettingsManager, fallbackCwd: string) {
 		this.#settings = settings;
@@ -244,12 +244,18 @@ export class AgentResources {
 	 * stock pi reads it only for projects the user trusted, and the program has no trust prompt.
 	 */
 	append(): string | undefined {
-		if (this.#append === null) {
-			const file = join(getAgentDir(), "APPEND_SYSTEM.md");
-			const text = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-			this.#append = text.length > 0 ? text : undefined;
+		const file = join(getAgentDir(), "APPEND_SYSTEM.md");
+		const stat = statSync(file, { throwIfNoEntry: false, bigint: true });
+		if (!stat) {
+			this.#append = undefined;
+			return undefined;
 		}
-		return this.#append;
+		const revision = `${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}`;
+		if (this.#append?.revision !== revision) {
+			const text = readFileSync(file, "utf8").trim();
+			this.#append = { revision, text: text || undefined };
+		}
+		return this.#append.text;
 	}
 }
 

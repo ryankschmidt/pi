@@ -383,6 +383,12 @@ test("the prompt carries APPEND_SYSTEM.md once, the project context and Pi and D
 	assert.ok(existsSync(join(docs, "extensions.md")), `pi's docs are in the named folder (${docs})`);
 	const durableReadme = /Pi Durable: (\S+README\.md)/.exec(system)?.[1];
 	assert.ok(durableReadme !== undefined && existsSync(durableReadme), `Pi Durable's README is named and exists (${durableReadme})`);
+	const next = "Updated reporting instructions for this test";
+	writeFileSync(join(dirname((await program.hello).store!), "pi-agent", "APPEND_SYSTEM.md"), next);
+	assert.equal(await turn(program, "again", "p2"), "done");
+	assert.ok(systemText(model.bodies[1]!).includes(next), "next request sees the changed append without restarting");
+	assert.equal(await turn(program, "unchanged", "p3"), "done");
+	assert.equal((await storedEntries(program)).filter(e => JSON.stringify(e.model?.[0]?.sections?.addendum ?? "").includes(next)).length, 1);
 	await stop(program);
 });
 
