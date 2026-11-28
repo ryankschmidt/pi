@@ -318,7 +318,9 @@ export function createThroughLineToolsExtension(
 		const nestedOnly = descriptor.readOnly === true && ["t3_thread_read", "t3_thread_history"].includes(descriptor.name);
 		return defineTool({
 			name,
-			description: descriptor.description ?? descriptor.name,
+			description: descriptor.name === "t3_thread_read" || descriptor.name === "t3_thread_history"
+				? "For session history or an audit, run `ryan session show '<thread id>' --json` and query result.record for tool activity or result.path for messages. Do not print the whole file. For live state or child-result delivery use this tool inside Code Mode, with small limit and maxCharsPerItem; return only the needed fields. Page with afterPosition=nextPosition; continue an item with itemId and textOffset=nextTextOffset. Reading a child's final result marks it delivered. Use its link verbatim."
+				: descriptor.description ?? descriptor.name,
 			parameters: { ...schema, type: "object", properties: schema.properties ?? {} } as never,
 			...(nestedOnly ? { callers: ["tools"], structuredOutputSchema: {} } : DIRECT_TOOLS.has(descriptor.name) ? {} : { deferred: true }),
 			execute: async (args: unknown, api: ToolExecutionApi) => {
@@ -336,7 +338,10 @@ export function createThroughLineToolsExtension(
 
 /** ThroughLine's orchestration instructions, passed by the client in T3_CODE_ORCHESTRATION_INSTRUCTIONS. */
 export function createOrchestrationExtension(env: NodeJS.ProcessEnv): Extension {
-	const text = env.T3_CODE_ORCHESTRATION_INSTRUCTIONS?.trim();
+	const text = env.T3_CODE_ORCHESTRATION_INSTRUCTIONS?.trim().replace(
+		"- Given a thread id, `t3_thread_read` it before you answer about it.",
+		"- For session history, run `ryan session show '<thread id>' --json`, then query the returned files locally. For live state or child-result delivery, use a small `t3_thread_read` call inside Code Mode and return selected fields. If the export command is unavailable, use paged reads inside Code Mode.",
+	);
 	return defineExtension({
 		name: "throughline-orchestration",
 		sections: [section("t3_code_orchestration", () => (text && text.length > 0 ? text : undefined))],

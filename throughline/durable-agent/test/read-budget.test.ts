@@ -14,12 +14,16 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { createReadBudgetExtension } from '../src/read-budget.ts';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
+import { createThroughLineToolsExtension, ToolLink } from '../src/throughline-extensions.ts';
 
 test('large first reads and ordinary repeats return a menu; explicit tail reads and changed files return text', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'read-budget-'));
  const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
  const registry = createRegistry(); registry.install(CodingTools); registry.install(createReadBudgetExtension(dir));
  const sandbox = new CodemodeSandbox(); registry.install(createCodemodeExtension({sandbox,models:false}));
+ const link=new ToolLink(); let remoteCalls=0;
+ link.connect(call=>{remoteCalls++;link.answer(call.id,{content:[{type:'text',text:JSON.stringify({bulk:'x'.repeat(70000),tail:'TAIL EVIDENCE'})}]});});
+ registry.install(createThroughLineToolsExtension([{name:'t3_thread_read',readOnly:true,inputSchema:{type:'object',properties:{}}}],link).extension);
  const open=async()=>Harness.open(await openNodeSqliteStorage(join(dir,'store.sqlite')), {models, registry, env: () => new NodeExecutionEnv({cwd:dir})}, context);
  let harness = await open();
  try {
@@ -59,6 +63,11 @@ test('large first reads and ordinary repeats return a menu; explicit tail reads 
   assert.ok(saved.next);
   const largeOutput=JSON.parse((await call('bash',{command:"printf '%70000s' '' | tr ' ' z"})).split('\n')[0]);
   assert.equal((await readFile(largeOutput.producer_full_output,'utf8')).length,70000);
+  assert.ok(!(await root.agent(context)).tools.some(t=>t.name==='throughline__t3_thread_read'));
+  const joined=await call('codemode',{code:'const blocks=await tools.throughline__t3_thread_read({}); console.log(JSON.parse(blocks[0].text).tail);'});
+  assert.ok(joined.includes('TAIL EVIDENCE'));
+  assert.ok(joined.length<2000);
+  assert.equal(remoteCalls,1);
   const parent=root;
   const prior=(await root.entries({order:'ascending'},500,undefined,context)).items.find(e=>e.kind==='pi.user')!;
   root=await parent.fork(prior.id,{ownership:{kind:'ownerless'}},context);
