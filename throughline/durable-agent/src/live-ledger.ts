@@ -1159,7 +1159,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
 			if (!answeredAfter(Number(compaction.id))) {
-				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings.";
+				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {

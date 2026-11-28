@@ -144,7 +144,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.ok(lastText(w.requests[asked]!).startsWith("[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words, with no headings."));
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
