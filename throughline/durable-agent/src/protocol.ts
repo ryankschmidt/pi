@@ -147,7 +147,8 @@ export type Method =
 	| "status"
 	| "drain"
 	| "answer"
-	| "configure";
+	| "configure"
+	| "contextUsage";
 
 export const METHODS: readonly Method[] = [
 	"submit",
@@ -163,10 +164,11 @@ export const METHODS: readonly Method[] = [
 	"drain",
 	"answer",
 	"configure",
+	"contextUsage",
 ];
 
 /** Methods that act on one conversation: their params carry `conversationId`, and none falls back to the root. */
-export const CONVERSATION_METHODS: readonly Method[] = ["submit", "abort", "compact", "fork", "watch", "entries", "configure"];
+export const CONVERSATION_METHODS: readonly Method[] = ["submit", "abort", "compact", "fork", "watch", "entries", "configure", "contextUsage"];
 
 /** A refusal the client reads by its wire `code` (the error's name); nothing was changed. */
 export class Refused extends Error {

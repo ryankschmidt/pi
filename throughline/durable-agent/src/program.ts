@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
 	type AgentChange,
 	type Conversation,
@@ -434,6 +435,15 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		/** A call on the conversation the client named. */
 		const handleConversation = async (method: Method, conversation: Conversation, params: Record<string, unknown>): Promise<unknown> => {
 			switch (method) {
+				case "contextUsage": {
+					const view = await conversation.context(context, typeof params.at === "number" ? { at: params.at as EntryId } : undefined);
+					const ref = (await conversation.agent(context)).model;
+					const models = typeof options.harness.models === "function" ? options.harness.models() : options.harness.models;
+					const model = ref === undefined ? undefined : models.getModel(ref.provider, ref.modelId);
+					if (model === undefined || model.contextWindow <= 0) return null;
+					// Pi's public estimator rejects usage measured before a newer summary prefix and estimates the retained messages.
+					return { usedTokens: estimateContextTokens(view.messages).tokens, maxTokens: model.contextWindow };
+				}
 				case "submit": {
 					if (options.images !== undefined && params.type !== "continue") {
 						const ref = (await conversation.agent(context)).model;

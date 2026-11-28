@@ -87,6 +87,48 @@ test("hello carries the protocol, engine, version, store, agent and pid; a call 
 	assert.equal(await readFile(join(cwd, "effect.txt"), "utf8"), "line\n");
 });
 
+test("context usage is conversation-scoped, survives reopening, and rejects a missing conversation", async () => {
+	const { store, cwd } = await fresh();
+	const program = start(store, cwd);
+	const conversationId = await program.root();
+	await turn(program, "go", "usage-1");
+	const usage = await program.call("contextUsage", { conversationId }) as { usedTokens: number; maxTokens: number };
+	assert.ok(usage.usedTokens > 0);
+	assert.ok(usage.maxTokens > 0);
+	await assert.rejects(program.call("contextUsage", {}), /CONVERSATION_REQUIRED|name the conversation/);
+	await program.call("drain");
+	await program.exited;
+	const reopened = start(store, cwd);
+	await reopened.hello;
+	assert.deepEqual(await reopened.call("contextUsage", { conversationId }), usage);
+	await reopened.call("drain");
+	await reopened.exited;
+});
+
+test("context usage follows the fork cutoff and falls after a real saved compaction", async () => {
+	const { store, cwd } = await fresh();
+	const fixture = fileURLToPath(new URL("./fixtures/faux-context-program.ts", import.meta.url));
+	const program = startProgram(process.execPath, [fixture, store, cwd]);
+	started.push(program);
+	const conversationId = await program.root();
+	await turn(program, "small", "one");
+	const usage = await program.call("contextUsage", { conversationId }) as { usedTokens: number };
+	await turn(program, "large ".repeat(10000), "two");
+	const entries = await storedEntries(program, conversationId);
+	const second = entries.filter(e => e.kind === "pi.user")[1]!;
+	const fork = await program.call("fork", { conversationId, before: String(second.id) }) as { conversationId: number };
+	assert.deepEqual(await program.call("contextUsage", { conversationId: fork.conversationId }), usage);
+	const before = await program.call("contextUsage", { conversationId }) as { usedTokens: number };
+	assert.ok(before.usedTokens > usage.usedTokens);
+	await program.call("compact", { conversationId, wait: true });
+	assert.ok((await storedEntries(program, conversationId)).some(e => e.kind === "pi.compaction"));
+	const after = await program.call("contextUsage", { conversationId }) as { usedTokens: number };
+	assert.ok(after.usedTokens < before.usedTokens, `${after.usedTokens} must be below ${before.usedTokens}`);
+	assert.deepEqual(await program.call("contextUsage", { conversationId: fork.conversationId }), usage);
+	await program.call("drain");
+	await program.exited;
+});
+
 test("a client with another protocol version is refused", async () => {
 	const { store, cwd } = await fresh();
 	const program = start(store, cwd, PROTOCOL_VERSION + 1);
