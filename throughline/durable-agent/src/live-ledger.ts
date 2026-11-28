@@ -1159,12 +1159,12 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
 			if (!answeredAfter(Number(compaction.id))) {
-				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.";
+				return "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
 				const unread = [...new Set(boundary.reading.filter((listed) => !listed.read).map((listed) => listed.path))];
-				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.`;
+				return `[live ledger] Recovery reminder, not a new user request. Documents still needing inspection: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them and apply them while continuing the newest actual user's questions and authorized actions. Do not substitute a reading reflection for that work. This reminder is issued once more.`;
 			}
 		}
 		// For a note: the request's newest assistant message names the model; its usage plus what came after is the context.

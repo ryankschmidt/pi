@@ -144,7 +144,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -165,7 +165,7 @@ test("an answer after a compaction that JEV reads as a repeat is asked for once 
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
 	const second = w.requests.length;
 	await w.say("go on");
-	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: none. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.");
+	assert.equal(lastText(w.requests[second]!), "[live ledger] Recovery reminder, not a new user request. Documents still needing inspection: none. Read them and apply them while continuing the newest actual user's questions and authorized actions. Do not substitute a reading reflection for that work. This reminder is issued once more.");
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
 	const third = w.requests.length;
 	await w.say("and again");
@@ -766,7 +766,7 @@ test("ruling 5: a kill in the middle of a compaction (the account stored, the co
 	assert.deepEqual([first.role, first.content[0]!.text], ["user", account]);
 	// And the agent is asked what jumps out on its next request.
 	await w.say("carry on", w.root, OPERATOR);
-	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Your context was compacted."));
+	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Recovery context, not a new user request."));
 });
 
 // ─── Round 7 (the second outside check): pacing, what a pass reads, a rewind that never fails, a slow broker ────────
@@ -1290,7 +1290,7 @@ test("round 10: messages rewound away that no fold had read (an aborted run, a r
 	for (const word of ["alpha: list the files.", "beta: name the largest.", "epsilon: sort them."]) assert.ok(account.includes(word), `${word}: ${account}`);
 	const requests = w.requests.length;
 	await w.say("zeta: carry on.", next, OPERATOR);
-	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Your context was compacted."), "the ask after a compaction is unchanged");
+	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Recovery context, not a new user request."), "compaction supplies recovery context, not a replacement assignment");
 });
 
 test("round 10: a rewind reads the entries it reads without Live Ledger", async () => {
@@ -1427,8 +1427,8 @@ test("round 11: nothing the add-on puts in front of a model carries the word Rya
 	const asks = [...new Set(w.requests.map(lastText).filter((text) => text.startsWith("[live ledger]")))];
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context is at ")), "the ask for a note was made");
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your note is saved")), "its second form was made");
-	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context was ")), "the ask after the compaction was made");
-	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your answer after ")), "the ask was made once more");
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Recovery context")), "recovery context was supplied");
+	assert.ok(asks.some((text) => text.startsWith("[live ledger] Recovery reminder")), "the reminder was supplied once more");
 	const entries = await w.entries();
 	const results = entries.filter((entry) => entry.kind === "pi.tool-result").map(textOf);
 	assert.ok(results.some((text) => text.startsWith("LIVE LEDGER · as of entry ")) && results.some((text) => text.startsWith("Note saved")), "both tools answered");

@@ -1111,7 +1111,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.ok(account.includes("Ryan typed with this compact: keep the plan"));
 	assert.ok(account.includes("Ryan: List the files in the store folder and say which is the largest."), "his words, exact");
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\./);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Recovery context, not a new user request\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
@@ -1128,7 +1128,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	// The fork is the thread as it stood just after the compaction, before the agent had answered what jumps out: the compaction's own
 	// ask is made there, as it was then. That is the compaction's rule, not the rewind's.
 	const third = await say("Now name the smallest file.", "l4", fork.conversationId);
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\./);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Recovery context, not a new user request\./);
 	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Carry on from where you left off."));
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
 	// A rewind where no compaction is waiting for its answer: the next request ends with the next message, as on a thread with
