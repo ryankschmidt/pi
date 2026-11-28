@@ -63,6 +63,12 @@ test('large first reads and ordinary repeats return a menu; explicit tail reads 
   assert.ok(saved.next);
   const largeOutput=JSON.parse((await call('bash',{command:"printf '%70000s' '' | tr ' ' z"})).split('\n')[0]);
   assert.equal((await readFile(largeOutput.producer_full_output,'utf8')).length,70000);
+  assert.ok((await call('read',{path:largeOutput.producer_full_output,byte_offset:69000,byte_limit:1000})).startsWith('z'.repeat(1000)));
+  await writeFile(join(dir,'unicode.txt'),'é'.repeat(7000));
+  const unicode=await call('read',{path:'unicode.txt',byte_offset:0,byte_limit:5});
+  assert.ok(unicode.startsWith('éé'));
+  assert.ok(!unicode.includes('�'));
+  assert.ok(unicode.includes('"byte_offset":4'));
   assert.ok(!(await root.agent(context)).tools.some(t=>t.name==='throughline__t3_thread_read'));
   const joined=await call('codemode',{code:'const blocks=await tools.throughline__t3_thread_read({}); console.log(JSON.parse(blocks[0].text).tail);'});
   assert.ok(joined.includes('TAIL EVIDENCE'));

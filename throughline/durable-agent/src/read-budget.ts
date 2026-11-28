@@ -7,11 +7,12 @@ import { getOrThrow, type BinaryReader } from '@earendil-works/pi-durable/env';
 import { createReadTool, type ReadToolOptions } from '@earendil-works/pi-durable/tools';
 import { lit, num, obj, opt, str, union } from '@earendil-works/pi-schema';
 import type { Context } from '@earendil-works/chord/context';
+import { characterEnd } from '@earendil-works/chord/output';
 
 export const DEFAULT_TEXT_BYTES = 4000;
 export const MAX_TEXT_BYTES = 12000;
 type Question = { id: string; question: string; offset: number; limit: number };
-type Source = { path: string; hash: string; returned: { call: string; offset: number; limit: number }[]; questions: Question[] };
+type Source = { path: string; hash: string; returned: { call: string; offset?: number; limit?: number; byte_start?: number; byte_end?: number }[]; questions: Question[] };
 export const ReadSources = defineDoc<{ sources: Record<string, Source> }>({
  kind: 'throughline.read-sources', version: 1, scope: 'conversation', history: 'rewindable', fork: 'asOf',
  initial: () => ({sources:{}}), checkpointWhen: () => false,
@@ -21,10 +22,10 @@ const textResult = (text: string) => ({output:[{type:'text' as const,text}], str
 /** Install bounded native reads, saved-question lookup, and outer text-result preservation. */
 export function createReadBudgetExtension(storeDir: string, options: ReadToolOptions = {}) {
  const native = createReadTool(options);
- const parameters = obj({path:str(),offset:opt(num({minimum:1})),limit:opt(num({minimum:1})),mode:opt(union([lit('whole'),lit('menu')]))});
+ const parameters = obj({path:str(),offset:opt(num({minimum:1})),limit:opt(num({minimum:1})),byte_offset:opt(num({minimum:0})),byte_limit:opt(num({minimum:1})),mode:opt(union([lit('whole'),lit('menu')]))});
  const read = defineTool({
   name:'read', replay:'safe', parameters, structuredOutputSchema:{type:'string'},
-  description:'Read a file. Small first text reads return its body. Large or repeat ordinary reads return a receipt, saved questions and exact next calls. Request offset/limit for a passage or mode=whole for a moderate whole file. Text never exceeds 12000 UTF-8 bytes; images use native image handling.',
+  description:'Read a file. Small first text reads return its body. Large or repeat ordinary reads return a receipt, saved questions and exact next calls. Request offset/limit for a passage, byte_offset/byte_limit for a long single line, or mode=whole for a moderate whole file. Text never exceeds 12000 UTF-8 bytes; images use native image handling.',
   async execute(args,api,context) {
    if(!api.env) throw Error('read needs an execution environment');
    const env=api.env;
@@ -43,24 +44,37 @@ export function createReadBudgetExtension(storeDir: string, options: ReadToolOpt
     const offset=Math.trunc(args.offset??1),limit=args.limit===undefined?undefined:Math.trunc(args.limit);
     const scan=getOrThrow(await reader.scanLines({startLine:offset-1,...(limit===undefined?{}:{endLine:offset-1+limit})},context));
     if(offset>scan.newlines+1) throw Error(`Offset ${offset} is beyond the file's ${scan.newlines+1} lines`);
-    const explicit=args.offset!==undefined||args.limit!==undefined||args.mode==='whole';
+    const byByte=args.byte_offset!==undefined||args.byte_limit!==undefined;
+    if(byByte&&(args.offset!==undefined||args.limit!==undefined)) throw Error('Choose either line ranges or byte ranges, not both');
+    const byteStart=Math.trunc(args.byte_offset??0),byteEnd=Math.min(before.size,byteStart+Math.trunc(args.byte_limit??DEFAULT_TEXT_BYTES));
+    if(byByte&&byteStart>before.size) throw Error('Byte offset is beyond the file');
+    const explicit=byByte||args.offset!==undefined||args.limit!==undefined||args.mode==='whole';
     const repeated=source.returned.some(r=>r.call!==api.callId);
     const cap=explicit?MAX_TEXT_BYTES:DEFAULT_TEXT_BYTES;
-    const menu=args.mode==='menu'||(!explicit&&repeated)||scan.selectedBytes>cap;
+    const menu=args.mode==='menu'||(!explicit&&repeated)||(byByte?byteEnd-byteStart:scan.selectedBytes)>cap;
     let body:string|undefined;
-    if(!menu) body=await selectedText(reader,scan.start,scan.end,context);
+    let byteRange:{byte_start:number;byte_end:number}|undefined;
+    if(!menu&&byByte) {
+     const bytes=getOrThrow(await reader.read(byteStart,Math.min(before.size-byteStart,byteEnd-byteStart+4),context));
+     let begin=0; while(begin<bytes.length&&(bytes[begin]!&0xc0)===0x80) begin++;
+     const end=characterEnd(bytes,byteEnd-byteStart);
+     if(end<=begin&&byteEnd<before.size) throw Error('Byte window is shorter than one character; use byte_limit of at least 4');
+     body=Buffer.from(bytes.subarray(begin,end)).toString('utf8');
+     byteRange={byte_start:byteStart+begin,byte_end:byteStart+end};
+    } else if(!menu) body=await selectedText(reader,scan.start,scan.end,context);
     const after=getOrThrow(await reader.info(context));
     if(after.size!==before.size||after.mtimeMs!==before.mtimeMs) throw Error('File changed while reading; request it again');
     if(body!==undefined&&Buffer.byteLength(body)>cap) throw Error('Decoded passage exceeds text budget; request fewer lines');
+    const returnedRange=byteRange??{offset,limit:Math.min(limit??Infinity,scan.newlines+2-offset)};
     await api.commit(async tx=>{
      const state=await tx.doc(ReadSources,api.conversationId);
      const current=state.sources[key];
      if(current?.hash===hash) {
-      if(body!==undefined&&!current.returned.some(r=>r.call===api.callId)) current.returned.push({call:api.callId,offset,limit:limit??scan.newlines+2-offset});
-     } else state.sources[key]={...source,returned:body===undefined?[]:[{call:api.callId,offset,limit:limit??scan.newlines+2-offset}]};
+      if(body!==undefined&&!current.returned.some(r=>r.call===api.callId)) current.returned.push({call:api.callId,...returnedRange});
+     } else state.sources[key]={...source,returned:body===undefined?[]:[{call:api.callId,...returnedRange}]};
     },context);
-    if(body!==undefined) return textResult(body);
-    return textResult(JSON.stringify({message:'File text is available by question or passage.',path,sha256:hash,bytes:before.size,lines:scan.newlines+1,reason:args.mode==='menu'?'menu requested':!explicit&&repeated?'ordinary repeat read':'requested text exceeds the read budget',questions:source.questions.slice(0,8).map(q=>({...q,call:{tool:'file_query',arguments:{path,question_id:q.id}}})),more_questions:source.questions.length>8,next:[{tool:'file_query',arguments:{path}},{tool:'read',arguments:{path,offset,limit:Math.min(limit??40,40)}},{tool:'file_query',arguments:{path,question:'Label the question this passage answers',offset,limit:1}}]}));
+    if(body!==undefined) return {...textResult(body),...(byteRange===undefined?{}:{diagnostics:byteRange.byte_end<before.size?[{severity:'info' as const,message:`Continue with read(${JSON.stringify({path,byte_offset:byteRange.byte_end,byte_limit:args.byte_limit??DEFAULT_TEXT_BYTES})})`}]:[]})};
+    return textResult(JSON.stringify({message:'File text is available by question or passage.',path,sha256:hash,bytes:before.size,lines:scan.newlines+1,reason:args.mode==='menu'?'menu requested':!explicit&&repeated?'ordinary repeat read':'requested text exceeds the read budget',questions:source.questions.slice(0,8).map(q=>({...q,call:{tool:'file_query',arguments:{path,question_id:q.id}}})),more_questions:source.questions.length>8,next:[{tool:'file_query',arguments:{path}},{tool:'read',arguments:{path,offset,limit:Math.min(limit??40,40)}},{tool:'read',arguments:{path,byte_offset:byByte?byteStart:scan.start,byte_limit:DEFAULT_TEXT_BYTES}},{tool:'file_query',arguments:{path,question:'Label the question this passage answers',offset,limit:1}}]}));
    } finally {await reader.close(context);}
   },
  });
