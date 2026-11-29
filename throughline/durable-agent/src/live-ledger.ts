@@ -1159,7 +1159,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
 			if (!answeredAfter(Number(compaction.id))) {
-				return "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.";
+				return "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Before you act, settle the user's last request, what you already delivered for it, and whether anything that arrived afterwards changes what is owed. If nothing is owed, say so and hold. An older item in the account is history, not your next action, unless the newest message asks for it. A missing proof limits what you may claim; it does not create a task. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
@@ -1178,7 +1178,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const now = current();
 		if (tokens < boundaryAt - now.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down what only you know and the account cannot hold: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. Call ledger_note with it. It comes back to you word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account already holds what Ryan asked, his corrections, what you said you would do, and the files you wrote and read; call ledger_view to see it. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
 		}
 		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
@@ -1212,7 +1212,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	const noteTool = defineTool({
 		name: LEDGER_NOTE_TOOL,
 		description:
-			"Save a note to yourself for after your context is compacted: what you are in the middle of, what you worked out and have not written anywhere, what you would check first. The live ledger already keeps what was asked, corrected, promised and written, so do not repeat those.",
+			"Save a note to yourself for after your context is compacted, saying where you are stopping: the user's last request, what you already delivered for it, what is still owed or that nothing is, what may arrive late and must not restart finished work, which items were your proposal and not the user's decision, and what you worked out and have not written anywhere. The live ledger already keeps every ask, correction, promise and file word for word, so point to them; do not copy them out.",
 		parameters: { type: "object", properties: { note: { type: "string", minLength: 1 } }, required: ["note"], additionalProperties: false } as const,
 		replay: "safe",
 		execute: async (input: unknown, api: ToolExecutionApi, context: Context) => {

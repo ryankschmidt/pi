@@ -137,14 +137,14 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	assert.ok(account.includes(MARK), account.slice(0, 200));
 	assert.ok(account.includes("Ryan typed with this compact: check the tests before anything else"));
 	assert.ok(account.includes("sender not recorded: First, list the files in the store folder."), "the ask in the sender's exact words");
-	assert.ok(account.includes("J · You wrote no note before this boundary."));
+	assert.ok(account.includes("RESUME HERE · You wrote no note before this boundary."));
 	assert.ok(account.includes("shape statements: not on this host"));
 	assert.equal(w.summaries(), 0, "the faux provider received no request with the summarizer's system prompt");
 
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Recovery context, not a new user request. Read the newest actual user message and its annotations first; it remains the assignment. Before you act, settle the user's last request, what you already delivered for it, and whether anything that arrived afterwards changes what is owed. If nothing is owed, say so and hold. An older item in the account is history, not your next action, unless the newest message asks for it. A missing proof limits what you may claim; it does not create a task. Read each relevant document under READ THESE in full and apply it to that assignment. Do not end with a reading reflection instead of answering the user's questions or executing authorized work. Reconcile every question and action in that message before your reply; an older note cannot cancel it.");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -186,7 +186,7 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	await w.say("Keep going.");
 	const ask = lastText(w.requests[asked]!);
 	assert.match(ask, /^\[live ledger\] Your context is at [\d,]+ tokens\. At 2,250 it is compacted: you keep the last 400 tokens word for word and get the ledger's account of everything before them\. /);
-	assert.ok(ask.endsWith("Call ledger_note with it. It comes back to you word for word."));
+	assert.ok(ask.includes("Write down where you are stopping, which the account cannot hold: the user's last request") && ask.endsWith("Call ledger_note with it. It comes back to you first, word for word."));
 	const results = (await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
 	const view = results.find((text) => text.startsWith("LIVE LEDGER · as of entry "))!;
 	assert.ok(view, results.join("\n---\n").slice(0, 400));
@@ -200,8 +200,12 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	assert.equal((await w.doc()).note?.words, note);
 	await w.compact();
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction" && textOf(entry).includes(MARK)));
-	assert.ok(account.includes(`\n${note}\nK · `) || account.includes(`\n${note}\nL · `) || account.includes(`\n${note}\nM · `), "the note, byte for byte, under J");
-	assert.match(account, /\nJ · YOUR NOTE, word for word/);
+	// Live Ledger 0.5.6 prints the note first, under RESUME HERE, before section A.
+	const accountLines = account.split("\n");
+	const resume = accountLines.findIndex((line) => line.startsWith("RESUME HERE · YOUR NOTE, word for word"));
+	assert.ok(resume > 0, "the note has its heading");
+	assert.equal(accountLines.slice(resume + 1, resume + 1 + note.split("\n").length).join("\n"), note, "the note, byte for byte, under RESUME HERE");
+	assert.ok(!accountLines.slice(0, resume).some((line) => /^[A-M] · /.test(line)), "no ledger section comes before the note");
 	// An empty note is refused and the stored note stays.
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("ledger_note", { note: "  \n " }), { stopReason: "toolUse" }));
 	await w.say("One more.");
