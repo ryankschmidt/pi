@@ -164,7 +164,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -185,7 +185,7 @@ test("an answer after a compaction that JEV reads as a repeat is asked for once 
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
 	const second = w.requests.length;
 	await w.say("go on");
-	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: none. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.");
+	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: none. Read them in full, and tell me what jumps out at you about them? How does the material map to the work you are doing?");
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
 	const third = w.requests.length;
 	await w.say("and again");
@@ -625,7 +625,7 @@ test("a named document that cannot be read is not listed, JEV's own list that ca
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 	assert.ok(account.includes(MARK), w.logs.join("\n"));
 	assert.ok(!account.includes(`READ ${named}`), "a document nobody can open is not one to read back");
-	assert.ok(account.includes("READ THESE — nothing is listed"));
+	assert.ok(account.includes("READBACK LIST — nothing is listed"));
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nThen tell me which step is the largest\.\n/);
 	assert.equal(w.summaries(), 0, "no model wrote a summary");
 	assert.ok(w.logs.some((line) => line.startsWith("live ledger: JEV's reading list was not picked for this compaction: ")), w.logs.join("\n"));
@@ -885,7 +885,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const reading = at("WHERE THE WORK STANDS — as an outside reader (stand-in at none effort) read it with Ryan's re-entry template: the whole conversation, 3 turns, entries ");
 	// The reader's own text, as it gave it: here the stand-in's index, one row per message with the speaker it was told.
 	assert.deepEqual(lines.slice(at("## Turn index") + 1, at("## Turn index") + 4), [`1. **agent-sent, E${first}** — about turn 1`, `2. **ryan, E${second}** — about turn 2`, `3. **agent-sent, E${third}** — about turn 3`]);
-	const read = at("READ THESE — each with why it is listed");
+	const read = at("READBACK LIST — each with why it is listed");
 	assert.deepEqual(lines.slice(read + 1, read + 3), [
 		`READ ${lens} | named by Ryan at entry ${second}; not opened by you so far | 11 characters`,
 		`READ ${order} | named by Ryan at entry ${second} (first named at entry ${first} by the agent that started this thread (thread 708f03b5)); you last opened it at entry ${opened} | 30 characters`,
@@ -901,7 +901,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const asked = w.requests.length;
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");
@@ -983,7 +983,7 @@ test("by default the agent is asked once more when it answered before opening a 
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
 	const second = w.requests.length;
 	await w.say("go on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[second]!), `[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: ${plan}. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.`);
+	assert.equal(lastText(w.requests[second]!), `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${plan}. Read them in full, and tell me what jumps out at you about them? How does the material map to the work you are doing?`);
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
 	const third = w.requests.length;
 	await w.say("and again", w.root, OPERATOR);
@@ -1345,7 +1345,7 @@ test("round 8: a compaction's reading covers the messages typed before the ledge
 		await w.say("epsilon: and what jumps out at you?", w.root, OPERATOR);
 		const compared = w.jev.seen.slice(beforeAnswer).filter((request) => request.state.includes("LIVE LEDGER ACCOUNT v1"));
 		assert.ok(compared.length > 0, "the answer was compared with the account");
-		assert.ok(compared.every((request) => !request.state.includes("A reading of") && !request.state.includes("RYAN'S LAST MESSAGE") && request.state.includes("READ THESE")));
+		assert.ok(compared.every((request) => !request.state.includes("A reading of") && !request.state.includes("RYAN'S LAST MESSAGE") && request.state.includes("READBACK LIST")));
 		assert.ok(!mentionsEarlier(w, beforeAnswer));
 	} finally {
 		rmSync(shapes, { recursive: true, force: true });

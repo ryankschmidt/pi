@@ -204,10 +204,10 @@ type LedgerModule = {
 	/** The message an agent receives after a compaction; its first line carries MARK. */
 	renderBoundary(
 		ledger: Ledger,
-		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; messages: Received[]; after: Lite[]; reading: TemplateReading; documents: string[]; cwd?: string },
+		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; messages: Received[]; after: Lite[]; reading: TemplateReading; documents: string[]; cwd?: string; lens?: string | null },
 	): string;
 	/** The documents to read again, from the record: named in the note, named in a message, or kept by the agent. */
-	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null }): string[];
+	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null }): string[];
 	/** The reading recorded in an account's own text (its READING line), or undefined for an account that has none. */
 	parseReaderLine(account: string): { ok: boolean } | undefined;
 	/** ledger_view's text: the thread's record as code keeps it, and JEV's sections after it when its filing is switched on. */
@@ -1324,7 +1324,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				const gathered = await gather(read, jsonl);
 				const messages = module.messagesOf(gathered.kept);
 				// The documents to read again, from the record: named in the note, named in a message, or kept by the agent.
-				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths() });
+				// Ryan's design lens is first on every readback list (Ryan, Nov 30, 2026: "The lens is too important to hope it makes
+				// it into every list"); the settings file's designDocument names it, and "" leaves it off.
+				const lens = now.designDocument === "" ? null : now.designDocument;
+				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths(), lens });
 				if (now.jev) {
 					// The retiring path: JEV's own picks follow the record's, each on its own line, when its filing is switched on.
 					try {
@@ -1374,6 +1377,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 					reading: template,
 					documents,
 					cwd: options.cwd,
+					lens,
 				});
 				return { summary: await api.memo<string>(ACCOUNT_MEMO, text, context) };
 			} catch (error) {
@@ -1410,12 +1414,21 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
 			if (!answeredAfter(Number(compaction.id))) {
-				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.";
+				// Ryan, Nov 30, 2026, thread 708f03b5: "It should say something like, your context was compacted. You need to
+				// restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your
+				// read back list in full, and tell me what jumps out at you about them, how they map, and how the material maps to
+				// the work you are doing?" And: "don't say, use your own words. Just keep it casual like I just said it. End with how
+				// this material maps to the work you are doing, with a question mark, not a period."
+				// The question as he then wrote it, which governs: "Read each document under your read back list in full, and tell
+				// me what jumps out at you about them? How does the material map to the work you are doing?"
+				// And: "The lens is too important to hope it makes it into every list and hope the agent says what jumps out at it
+				// about it. I'm willing to bake it into the hidden message *and* main message".
+				return "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
 				const unread = [...new Set(boundary.reading.filter((listed) => !listed.read).map((listed) => listed.path))];
-				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these listed documents: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them, then say in your own words what jumps out at you and how it bears on the work. This is asked once more and not again.`;
+				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them in full, and tell me what jumps out at you about them? How does the material map to the work you are doing?`;
 			}
 		}
 		// For a note: the request's newest assistant message names the model; its usage plus what came after is the context.
