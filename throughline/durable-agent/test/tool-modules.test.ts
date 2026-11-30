@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { TOOL_FEATURES } from "../src/shipped.ts";
-import { loadToolModules, toolModule } from "../src/tool-modules.ts";
+import { AFTER_RUN_TASK, loadToolModules, runSteps, toolModule } from "../src/tool-modules.ts";
 import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
 
 const roots: string[] = [];
@@ -95,6 +95,7 @@ test("an absent folder gives no tools and says so; a bad module costs only its o
 		["the same name twice", moduleSource([tool("x_one"), tool("x_one")]), /declares x_one twice/],
 		["piFiles outside the folder", `${moduleSource([tool("x_one")])}export const piFiles = ["../other.js"];\n`, /piFiles entry "\.\.\/other\.js" is not a path inside the component/],
 		["piFiles naming a file that is not there", `${moduleSource([tool("x_one")])}export const piFiles = ["dist/gone.js"];\n`, /piFiles names dist\/gone\.js, which is not in the copy/],
+		["a hook export that is not a function", `${moduleSource([tool("x_one")])}export const piAfterTool = "text";\n`, /piAfterTool is not a function/],
 	];
 	for (const [name, source, reason] of cases) {
 		const dir = pinned();
@@ -161,5 +162,29 @@ test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ to
 });
 
 test("the program loads the tool modules the features manifest names, each from its own Ship Warden folder", () => {
-	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")]]);
+	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")], ["image-notes", join(homedir(), "core-root/src/tools/image-notes")]]);
+});
+
+test("hooks from shipped components: only modules that offer them get a hook; the run-end task is defined in every form of the extension; a run's entries become plain steps", async () => {
+	const dir = pinned();
+	writeModule(join(dir, "plain"), [tool("plain_read", { readOnly: true })]);
+	writeModule(join(dir, "seer"), [tool("seer_read", { readOnly: true })], `${moduleSource([tool("seer_read", { readOnly: true })])}export async function piAfterTool() { return undefined; }\nexport async function piAfterRun() {}\n`);
+	const loaded = await loadToolModules("/work", { dir });
+	assert.deepEqual(loaded.hooks, { afterTool: ["seer"], afterRun: ["seer"] });
+	assert.equal(loaded.extension.hooks?.length, 2, "one afterTool hook and one afterRun hook for all modules");
+	const none = await loadToolModules("/work", { dir: join(pinned(), "not-there") });
+	for (const form of [loaded.extension, loaded.empty, none.extension]) assert.ok((form.tasks ?? []).some((task) => task.definition.name === AFTER_RUN_TASK), "a store holding the task finds its definition");
+	const withoutHooks = pinned();
+	writeModule(join(withoutHooks, "plain"), [tool("plain_read", { readOnly: true })]);
+	assert.equal((await loadToolModules("/work", { dir: withoutHooks })).extension.hooks?.length ?? 0, 0, "no module with hooks, no hook");
+	const at = Date.UTC(2026, 10, 30, 2, 0, 0);
+	const steps = runSteps([
+		{ id: 3, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", model: "claude-opus-5-5", timestamp: at, content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "Looking." }, { type: "toolCall", id: "toolu_1", name: "read", arguments: { path: "a.png" } }] }] },
+		{ id: 4, conversationId: 1, kind: "pi.toolResult", model: [{ role: "toolResult", toolCallId: "toolu_1", toolName: "read", timestamp: at, content: [{ type: "text", text: "Read image file" }, { type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "[image-notes] row" }] }] },
+	] as never);
+	assert.deepEqual(steps, [
+		{ kind: "text", text: "Looking.", at: "2026-11-30T02:00:00.000Z", who: "claude-opus-5-5 (Pi Durable)" },
+		{ kind: "call", id: "toolu_1", name: "read", input: { path: "a.png" }, at: "2026-11-30T02:00:00.000Z", who: "claude-opus-5-5 (Pi Durable)" },
+		{ kind: "result", id: "toolu_1", text: "Read image file\n[image-notes] row" },
+	]);
 });

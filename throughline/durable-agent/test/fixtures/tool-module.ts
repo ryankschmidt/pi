@@ -49,3 +49,28 @@ export function probeSource(): string {
 		"",
 	].join("\n");
 }
+
+/**
+ * A module offering the two hook exports (tool-modules.ts, "Hooks from shipped components"). piAfterTool adds one line to
+ * every `read` result, naming what it was given. piAfterRun writes what it was given to run-attempts.txt in the run's
+ * working folder, waits for as long as a file named `hold-run` is there, then writes the same line to runs-recorded.txt.
+ */
+export function hooksProbeSource(): string {
+	return [
+		'import { appendFileSync, existsSync } from "node:fs";',
+		'import { join } from "node:path";',
+		`export const piTools = ${JSON.stringify([{ name: "probe_hooks", description: "The hooks probe.", parameters: PROBE_SCHEMA, readOnly: true }])};`,
+		'export async function runPiTool() { return { text: "probe" }; }',
+		"export async function piAfterTool(call, result, ctx) {",
+		'\tif (call.name !== "read") return undefined;',
+		"\treturn { append: `HANDED ${call.name} ${call.arguments.path} id=${call.callId} images=${result.images} error=${result.isError} cwd=${ctx.cwd} text=${JSON.stringify(result.text)}` };",
+		"}",
+		"export async function piAfterRun(run) {",
+		'\tconst line = JSON.stringify({ session: run.session, cwd: run.cwd, steps: run.steps.map((s) => (s.kind === "result" ? { kind: s.kind, id: s.id, handed: s.text.includes("HANDED") } : s.kind === "call" ? { kind: s.kind, id: s.id, name: s.name, input: s.input, who: s.who } : { kind: s.kind, text: s.text, who: s.who })) });',
+		'\tappendFileSync(join(run.cwd, "run-attempts.txt"), `${line}\\n`);',
+		'\twhile (existsSync(join(run.cwd, "hold-run"))) await new Promise((resolve) => setTimeout(resolve, 25));',
+		'\tappendFileSync(join(run.cwd, "runs-recorded.txt"), `${line}\\n`);',
+		"}",
+		"",
+	].join("\n");
+}

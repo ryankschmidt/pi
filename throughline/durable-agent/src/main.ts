@@ -204,13 +204,14 @@ try {
 }
 // Tools shipped components offer (tool-modules.ts), loaded once this program's own tool names are known: a component
 // that takes one of them is left out and named. Their read-only tools pass approvals like read.
-const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)) });
+const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
 for (const line of toolModules.missing) log(line);
 if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
 	readOnlyTools.push(...toolModules.readOnly);
 	approvals.readOnly = new Set(readOnlyTools);
 	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
+	if (toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}`);
 }
 // What this program loaded, as it loaded it: the read socket's status reports it (Interface-Owner-Status.md).
 const loaded = loadedAtStart({

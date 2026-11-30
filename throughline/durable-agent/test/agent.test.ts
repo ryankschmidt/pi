@@ -34,7 +34,7 @@ import { MANIFEST_PATH, SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME_SKILL } from "../s
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
-import { moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
+import { hooksProbeSource, moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const APPEND_MARKER = "APPEND-MARKER-7f3c: operator bootstrap for this test";
@@ -1293,6 +1293,44 @@ test("a tool module's writing tool is asked about; killed mid-call, it is not ru
 	assert.equal(((await second.call("wait", { submissionId })) as { status: string }).status, "done", second.stderr());
 	assert.equal(witness(setup.cwd).length, 1, "the writing call was not run again");
 	assert.match(JSON.stringify(model.bodies[1]?.messages), /interrupted/i, "the model's next request carries the interrupted result");
+	await stop(second);
+});
+
+// Hooks from shipped components (tool-modules.ts): the probe adds a line to each read's result and records each finished run.
+const lines = (cwd: string, file: string) => (existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), "utf8").split("\n").filter(Boolean) : []);
+test("a tool module's hooks: its afterTool text reaches the model with the read's result; killed while its afterRun records the run, the restarted program records the run again and the turn ends", { timeout: 90_000 }, async () => {
+	const model = await modelEndpoint([{ tool: "read", args: { path: "note.txt" } }, { text: "read it" }]);
+	const setup = layout(model.port, { images: "none", toolModules: { hooks: hooksProbeSource() } });
+	writeFileSync(join(setup.cwd, "note.txt"), "hello from the note\n");
+	writeFileSync(join(setup.cwd, "hold-run"), "");
+	const first = setup.start();
+	await first.hello;
+	const { submissionId } = (await first.call("submit", { conversationId: await first.root(), content: "read the note", requestId: "hk1" })) as { submissionId: number };
+	await until(() => lines(setup.cwd, "run-attempts.txt").length === 1, "the run-end task's first attempt");
+	assert.match(first.stderr(), /tool module hooks: afterTool hooks; afterRun hooks/);
+	const handed = JSON.stringify(model.bodies[1]?.messages);
+	assert.match(handed, /HANDED read note\.txt id=call_1 images=0 error=false cwd=\S+ text=\\"hello from the note/, "the model's next request carries the added line, given the call id, the result's text and the folder");
+	assert.equal(lines(setup.cwd, "runs-recorded.txt").length, 0, "held: nothing recorded yet");
+	first.kill();
+	await first.exited;
+	rmSync(join(setup.cwd, "hold-run"));
+	const second = setup.start();
+	await second.hello;
+	assert.equal(((await second.call("wait", { submissionId })) as { status: string }).status, "done", second.stderr());
+	await until(() => lines(setup.cwd, "runs-recorded.txt").length === 1, "the run recorded after the restart");
+	const attempts = lines(setup.cwd, "run-attempts.txt");
+	assert.equal(attempts.length, 2, "the run-end task ran again after the kill");
+	assert.equal(attempts[0], attempts[1], "with the same run");
+	assert.deepEqual(lines(setup.cwd, "runs-recorded.txt"), [attempts[0]], "and the run is recorded once");
+	const run = JSON.parse(attempts[0]!) as { session: string; cwd: string; steps: { kind: string; id?: string; name?: string; input?: unknown; text?: string; handed?: boolean; who?: string }[] };
+	assert.match(run.session, /^durable:[^#]+#\d+$/);
+	assert.equal(realpathSync(run.cwd), realpathSync(setup.cwd));
+	const call = run.steps.find((step) => step.kind === "call");
+	assert.deepEqual([call?.name, call?.id, call?.input], ["read", "call_1", { path: "note.txt" }]);
+	assert.match(call?.who ?? "", /\(Pi Durable\)$/);
+	assert.equal(run.steps.find((step) => step.kind === "result")?.handed, true, "the stored result is the one with the added line");
+	assert.equal(run.steps.at(-1)?.text, "read it");
+	assert.equal(model.bodies.length, 2, "the restart asked the model nothing again");
 	await stop(second);
 });
 

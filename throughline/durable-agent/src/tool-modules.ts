@@ -3,6 +3,22 @@
 //   piTools    [{ name, description, parameters (a JSON Schema object), readOnly, deferred? }]
 //   runPiTool  (name, args, { cwd, signal, callId }) => { text, isError? }
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
+//   piAfterTool (optional) (call, result, ctx) => { append? } | undefined: text to add to a top-level tool call's result
+//   piAfterRun  (optional) (run, ctx) => unknown: what a finished run did, as plain steps, for the component to record
+// Hooks from shipped components (added Nov 29, 2026, for image-notes): the two hook exports arrive the way tools do, so
+// a component that needs to see a tool's result or a finished run ships them and nothing in this program changes. The
+// program installs one `afterTool` hook on ToolTask and one `afterRun` hook on GenerationTask for all of them:
+//   afterTool  for a call the model made (not a nested one), the component gets the tool's name, arguments and call id,
+//              the result's text, how many images it holds and whether it failed, and the conversation's working
+//              folder; text it returns is added to the result before the result is committed, so it is stored with the
+//              call and a replay or a fork shows the same text;
+//   afterRun   a run's end asks for one task, `tool-modules.after-run`, whose input is the run's first and last entry. The
+//              task reads those entries from the store, turns them into plain steps ({kind: "call", id, name, input, at,
+//              who}, {kind: "result", id, text}, {kind: "text", text, at, who}), and gives each component
+//              { session, cwd, steps }. A program killed while the task runs starts it again after the restart: a
+//              component's afterRun must be safe to run twice for one run. The run waits for the task, so each
+//              component gets at most AFTER_RUN_LIMIT_MS; one that throws or takes longer costs only its own record.
+// A hook that throws is caught and logged; it never costs the call's result or the run.
 // The program loads each component's pi-tools.mjs from the folder Ship Warden ships it to (shipped.ts) when it starts;
 // a running program keeps what it loaded. A component that does not load or breaks the contract never stops the agent:
 // it starts without that component's tools and says why. `ryan ship check durable` and `ryan ship status durable` run
@@ -17,29 +33,73 @@
 // until they are moved onto this one.
 
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join, normalize } from "node:path";
+import { basename, isAbsolute, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import { compile, type JsonSchema } from "@earendil-works/pi-schema";
 import {
+	AgentDoc,
 	defineExtension,
+	defineTask,
 	defineTool,
+	type EntryId,
+	type EntryRecord,
 	type Extension,
+	GenerationTask,
+	hook,
+	runEndTask,
 	type ToolExecutionApi,
 	type ToolRegistration,
+	ToolTask,
 } from "@earendil-works/pi-durable";
 import { TOOL_FEATURES } from "./shipped.ts";
 
 /** The file a shipped component offers its tools in. */
 export const TOOL_MODULE_FILE = "pi-tools.mjs";
 const EXTENSION_NAME = "tool-modules";
+/** The run-end task's name; defined in every form of the extension, so a store holding one always finds it. */
+export const AFTER_RUN_TASK = "tool-modules.after-run";
+/** How long one component's afterRun may hold a run's end: the run waits for its task. */
+export const AFTER_RUN_LIMIT_MS = 30_000;
+
+type RunRange = { first: number; last: number };
+type AfterRunCaller = (range: RunRange, runtime: { conversationId: unknown; entries: (...args: never[]) => unknown; snapshot: (...args: never[]) => unknown }, context: Context) => Promise<void>;
+const done = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+/** The run-end task: `call` records the run; with no component to give it to, it ends at once. */
+function afterRunTask(call: AfterRunCaller | undefined) {
+	return defineTask<RunRange, { phase: "record" }, null>({
+		name: AFTER_RUN_TASK,
+		version: 1,
+		initial: () => ({ phase: "record" }),
+		phases: {
+			record: async (running, runtime, context) => {
+				if (call !== undefined) await call(running.input, runtime as never, context);
+				return runtime.commit(() => done, context);
+			},
+		},
+		abort: async (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }) as const, context),
+	});
+}
+
 /** The extension with no tools: what holds the modules' place in the registry until they are loaded. */
-export const NO_TOOL_MODULES: Extension = defineExtension({ name: EXTENSION_NAME });
+export const NO_TOOL_MODULES: Extension = defineExtension({ name: EXTENSION_NAME, tasks: [afterRunTask(undefined)] });
 /** ThroughLine's own tools arrive under this prefix (throughline-extensions.ts); a component may not take a name in it. */
 const THROUGHLINE_PREFIX = "throughline__";
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 type RunPiTool = (name: string, args: unknown, ctx: { cwd: string; signal: AbortSignal | undefined; callId: string }) => Promise<unknown>;
+/** What a component's piAfterTool is given, and may answer. */
+export type AfterTool = (
+	call: { name: string; arguments: Record<string, unknown>; callId: string },
+	result: { text: string; images: number; isError: boolean },
+	ctx: { cwd: string },
+) => Promise<{ append?: unknown } | undefined>;
+/** One step of a finished run, as a component's piAfterRun is given it. */
+export type RunStep =
+	| { kind: "call"; id: string; name: string; input: Record<string, unknown>; at: string; who: string }
+	| { kind: "result"; id: string; text: string }
+	| { kind: "text"; text: string; at: string; who: string };
+export type AfterRun = (run: { session: string; cwd: string; steps: RunStep[] }, ctx: { signal: AbortSignal | undefined }) => Promise<unknown>;
 
 /** One component's tools as this program runs them. */
 export type ToolModule = {
@@ -48,6 +108,9 @@ export type ToolModule = {
 	readOnly: string[];
 	/** What an install pins of the component: pi-tools.mjs, then its piFiles. */
 	files: string[];
+	/** Its hook exports, when it offers them. */
+	afterTool?: AfterTool;
+	afterRun?: AfterRun;
 };
 
 /**
@@ -66,10 +129,21 @@ export async function toolModule(dir: string, defaultCwd: string): Promise<ToolM
 		return `the copy at ${dir} did not load (${message(error)})`;
 	}
 	try {
-		return { ...toolsOf(exports, defaultCwd), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)] };
+		return { ...toolsOf(exports, defaultCwd), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooksOf(exports) };
 	} catch (error) {
 		return `the copy at ${dir} does not provide usable tools (${message(error)})`;
 	}
+}
+
+/** The optional hook exports; a name that is present and not a function breaks the contract. */
+function hooksOf(exports: Record<string, unknown>): { afterTool?: AfterTool; afterRun?: AfterRun } {
+	for (const name of ["piAfterTool", "piAfterRun"]) {
+		if (exports[name] !== undefined && typeof exports[name] !== "function") throw new Error(`${name} is not a function`);
+	}
+	return {
+		...(typeof exports.piAfterTool === "function" ? { afterTool: exports.piAfterTool as AfterTool } : {}),
+		...(typeof exports.piAfterRun === "function" ? { afterRun: exports.piAfterRun as AfterRun } : {}),
+	};
 }
 
 function filesOf(exports: Record<string, unknown>, dir: string): string[] {
@@ -134,6 +208,8 @@ export type LoadedToolModules = {
 	unavailable: { module: string; reason: string }[];
 	/** What the start says: one line per unavailable component, or one line when no component is pinned. */
 	missing: string[];
+	/** The components whose hooks are installed, by hook. */
+	hooks: { afterTool: string[]; afterRun: string[] };
 };
 
 /**
@@ -141,18 +217,20 @@ export type LoadedToolModules = {
  * already offers: a component that declares one of them, or a name an earlier component declared, is left out whole,
  * since half of a component's tools would be a different capability than the one it ships.
  */
-export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string> } = {}): Promise<LoadedToolModules> {
+export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string>; storeDir?: string; log?: (line: string) => void } = {}): Promise<LoadedToolModules> {
 	const empty = NO_TOOL_MODULES;
 	// The components the features manifest names, each in its own Tier 2 folder; a test names one folder of stand-ins.
 	const modules = options.dir === undefined ? TOOL_FEATURES.map((feature) => ({ name: feature.id, dir: feature.folder })) : foldersIn(options.dir);
 	if (modules.length === 0) {
-		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
+		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
 	}
 	const owner = new Map<string, string>();
 	const tools: ToolRegistration[] = [];
 	const readOnly: string[] = [];
 	const loaded: LoadedToolModules["loaded"] = [];
 	const unavailable: LoadedToolModules["unavailable"] = [];
+	const afterTools: { module: string; run: AfterTool }[] = [];
+	const afterRuns: { module: string; run: AfterRun }[] = [];
 	for (const { name: folder, dir } of modules) {
 		const module = await toolModule(dir, defaultCwd);
 		if (typeof module === "string") {
@@ -165,12 +243,116 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 			continue;
 		}
 		for (const tool of module.tools) owner.set(tool.name, folder);
+		if (module.afterTool) afterTools.push({ module: folder, run: module.afterTool });
+		if (module.afterRun) afterRuns.push({ module: folder, run: module.afterRun });
 		tools.push(...module.tools);
 		readOnly.push(...module.readOnly);
 		loaded.push({ module: folder, tools: module.tools.map((tool) => tool.name) });
 	}
 	const missing = unavailable.map(({ module, reason }) => `tool module ${module} unavailable: ${reason}`);
-	return { extension: defineExtension({ name: EXTENSION_NAME, tools }), empty, readOnly, loaded, unavailable, missing };
+	const parts = componentHooks(afterTools, afterRuns, defaultCwd, options.storeDir ?? defaultCwd, options.log ?? (() => {}));
+	return {
+		extension: defineExtension({ name: EXTENSION_NAME, tools, tasks: [parts.task], hooks: parts.hooks }),
+		empty,
+		readOnly,
+		loaded,
+		unavailable,
+		missing,
+		hooks: { afterTool: afterTools.map((entry) => entry.module), afterRun: afterRuns.map((entry) => entry.module) },
+	};
+}
+
+// ─── Hooks from shipped components ─────────────────────────────────────────────────────────────────────────────────
+
+/** The conversation's working folder, from its agent document; the program's own when the agent names none. */
+async function cwdOf(reader: { snapshot: (...args: never[]) => unknown }, conversationId: unknown, defaultCwd: string, context: Context): Promise<string> {
+	const state = (await (reader.snapshot as (doc: unknown, id: unknown, context: Context) => Promise<unknown>)(AgentDoc, conversationId, context)) as { cwd?: unknown } | undefined;
+	return typeof state?.cwd === "string" && state.cwd.length > 0 ? state.cwd : defaultCwd;
+}
+const textOf = (content: unknown): string =>
+	Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => (part.type === "text" && typeof part.text === "string" ? [part.text] : [])).join("\n") : typeof content === "string" ? content : "";
+
+/** A run's entries as plain steps: what the model said and called, and each call's result text; images are left out. */
+export function runSteps(entries: readonly EntryRecord[]): RunStep[] {
+	const steps: RunStep[] = [];
+	for (const entry of entries) {
+		for (const message of entry.model ?? []) {
+			const m = message as { role?: string; content?: unknown; model?: string; timestamp?: number; toolCallId?: string };
+			const at = new Date(typeof m.timestamp === "number" ? m.timestamp : 0).toISOString();
+			if (m.role === "assistant" && Array.isArray(m.content)) {
+				const who = `${m.model ?? "an agent"} (Pi Durable)`;
+				for (const part of m.content as { type?: string; text?: string; id?: string; name?: string; arguments?: unknown }[]) {
+					if (part.type === "text" && part.text) steps.push({ kind: "text", text: part.text, at, who });
+					else if (part.type === "toolCall" && part.id && part.name) steps.push({ kind: "call", id: part.id, name: part.name, input: (part.arguments ?? {}) as Record<string, unknown>, at, who });
+				}
+			} else if (m.role === "toolResult" && typeof m.toolCallId === "string") steps.push({ kind: "result", id: m.toolCallId, text: textOf(m.content) });
+		}
+	}
+	return steps;
+}
+
+function componentHooks(afterTools: { module: string; run: AfterTool }[], afterRuns: { module: string; run: AfterRun }[], defaultCwd: string, storeDir: string, log: (line: string) => void) {
+	const hooks = [];
+	if (afterTools.length > 0) {
+		hooks.push(
+			hook(ToolTask, {
+				afterTool: async (call, result, api, context) => {
+					// A nested call's result goes to the tool that made it, not to the model.
+					if (call.parent !== undefined) return undefined;
+					const output = result.output ?? [];
+					const facts = {
+						text: output.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+						images: output.filter((part) => part.type === "image").length,
+						isError: result.isError === true,
+					};
+					let cwd: string | undefined;
+					const added: string[] = [];
+					for (const { module, run } of afterTools) {
+						try {
+							cwd ??= await cwdOf(api, api.conversationId, defaultCwd, context);
+							const answer = await run({ name: call.name, arguments: (call.arguments ?? {}) as Record<string, unknown>, callId: call.id }, facts, { cwd });
+							if (answer !== undefined && typeof answer.append === "string" && answer.append.length > 0) added.push(answer.append);
+						} catch (error) {
+							log(`tool module ${module}: its afterTool failed on ${call.name} (${message(error)}); the result is unchanged`);
+						}
+					}
+					return added.length === 0 ? undefined : { ...result, output: [...output, ...added.map((text) => ({ type: "text" as const, text }))] };
+				},
+			}),
+		);
+	}
+	const record: AfterRunCaller | undefined =
+		afterRuns.length === 0
+			? undefined
+			: async (range, runtime, context) => {
+					const read = runtime.entries as unknown as (query: object, limit: number, cursor: unknown, context: Context) => Promise<{ items: EntryRecord[]; next?: unknown }>;
+					const entries: EntryRecord[] = [];
+					let cursor: unknown;
+					do {
+						const page = await read({ order: "ascending", minEntryId: range.first as EntryId, maxEntryId: range.last as EntryId }, 100, cursor, context);
+						entries.push(...page.items);
+						cursor = page.next;
+					} while (cursor !== undefined && cursor !== null);
+					const run = { session: `durable:${basename(storeDir)}#${String(runtime.conversationId)}`, cwd: await cwdOf(runtime, runtime.conversationId, defaultCwd, context), steps: runSteps(entries) };
+					for (const { module, run: give } of afterRuns) {
+						let timer: ReturnType<typeof setTimeout> | undefined;
+						try {
+							await Promise.race([
+								give(run, { signal: context.abortSignal }),
+								new Promise((_, reject) => {
+									timer = setTimeout(() => reject(new Error(`no answer within ${AFTER_RUN_LIMIT_MS / 1000} seconds`)), AFTER_RUN_LIMIT_MS);
+								}),
+							]);
+						} catch (error) {
+							log(`tool module ${module}: its afterRun failed for entries ${range.first} to ${range.last} (${message(error)}); the run is unchanged`);
+						} finally {
+							clearTimeout(timer);
+						}
+					}
+				};
+	const task = afterRunTask(record);
+	if (record !== undefined) hooks.push(hook(GenerationTask, { afterRun: (run) => ({ tasks: [runEndTask(task, { first: Number(run.first), last: Number(run.last) })] }) }));
+	return { hooks, task };
 }
 
 /** The folders of `dir` that hold a pi-tools.mjs, in name order, as modules named by their folder. */
