@@ -1,6 +1,6 @@
 // One store with Live Ledger's add-on, a faux model and a fake JEV broker, for test/live-ledger.test.ts and for
 // test/fixtures/live-ledger-kill-program.ts, the child process the kill tests start on the same store folder.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -27,6 +27,7 @@ import { admit } from "../../src/program.ts";
 import { rewind as rewindTo } from "../../src/rewind.ts";
 import { harnessSettings } from "../../src/setup.ts";
 import { builtLiveLedgerModule } from "./live-ledger-module.ts";
+import { standInReader } from "./stand-in-reader.ts";
 
 export const context = BACKGROUND_CONTEXT;
 export const MARK = "LIVE LEDGER ACCOUNT v1 ·";
@@ -143,8 +144,12 @@ export async function world(options: WorldOptions = {}) {
 	const settingsFile = join(tmp, "live-ledger.json");
 	// No corpus on this host: the reading list asks JEV nothing. The note is asked for only at the boundary line itself.
 	const none = join(tmp, "none");
+	// The handoff reader is a stand-in in the world's own folder (stand-in-reader.ts); `readerControl` says how it answers.
+	const reader = standInReader(tmp);
+	// JEV's filing is switched on here: most of this suite was written for it, the path the `jev` setting keeps
+	// reachable. The tests of what an agent gets by default pass `jev: false`.
 	if (options.settings !== undefined || !existsSync(settingsFile)) {
-		writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), ...options.settings }));
+		writeFileSync(settingsFile, JSON.stringify({ noteWindowTokens: 0, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), jev: true, reader: reader.path, ...options.settings }));
 	}
 	const logs: string[] = [];
 	const reports: Report[] = [];
@@ -172,6 +177,14 @@ export async function world(options: WorldOptions = {}) {
 	const extras = defineExtension({
 		name: "test-tools",
 		tools: [
+			// The agent's own read tool, by its name and its `path` argument: what the ledger counts as a document opened.
+			defineTool({
+				name: "read",
+				description: "Read a file.",
+				parameters: { type: "object", properties: { path: { type: "string" } } } as never,
+				replay: "safe",
+				execute: async (args: unknown) => ({ output: [{ type: "text", text: readFileSync((args as { path: string }).path, "utf8") }] }),
+			}),
 			defineTool({
 				name: "subagent",
 				description: "Run one task in a child conversation this call owns.",
@@ -190,6 +203,10 @@ export async function world(options: WorldOptions = {}) {
 		],
 	});
 	const base = {
+		/** How the stand-in reader answers from now on. */
+		readerControl: reader.control,
+		/** What the stand-in reader was given, one record for each time it was started. */
+		readerCalls: reader.calls,
 		tmp,
 		storeDir,
 		file: join(storeDir, "live-ledger.json"),

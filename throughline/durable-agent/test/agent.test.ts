@@ -34,6 +34,7 @@ import { MANIFEST_PATH, SHIPPED_IMAGE_MODULE, SHIPPED_SHOW_ME_SKILL } from "../s
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
+import { standInReader } from "./fixtures/stand-in-reader.ts";
 import { hooksProbeSource, moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -221,7 +222,7 @@ function claudeHome(root: string) {
 }
 
 /** The program copied as an install lays it out, a pi agent folder pointing at the endpoint, and a working folder. */
-function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number }; toolModules?: Record<string, string>; entry?: string }) {
+function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number; jev?: boolean }; toolModules?: Record<string, string>; entry?: string }) {
 	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
@@ -301,14 +302,18 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	 * Live Ledger's logic module where Ship Warden ships it, and its settings file in pi's agent folder: the
 	 * broker is the local one, no corpus is on this host, and little is kept at a compaction so a short thread can be compacted.
 	 * Called later than the layout, it is an install of Live Ledger on a store that already ran without it.
+	 * The handoff reader is the stand-in of test/fixtures/stand-in-reader.ts, started by the real program as it starts
+	 * the real one. `jev` is what the settings file says of JEV's filing: on by default here, because these tests were
+	 * written for it (the path the setting keeps reachable); the test of what an agent gets by default passes false.
 	 */
-	const pinLiveLedger = (jevPort: number): void => {
+	const reader = standInReader(root);
+	const pinLiveLedger = (jevPort: number, jev = true): void => {
 		const module = builtLiveLedgerModule();
 		for (const part of ["dist", "commands", "package.json"]) cpSync(join(module, part), join(shipped, "live-ledger", part), { recursive: true });
 		const none = join(root, "no-corpus");
-		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md") }));
+		writeFileSync(join(agentDir, "live-ledger.json"), JSON.stringify({ jevBroker: `http://127.0.0.1:${jevPort}/`, keepRecentTokens: 100, shapes: none, corrections: none, lenses: none, designDocument: join(none, "d.md"), jev, reader: reader.path }));
 	};
-	if (options.liveLedger !== undefined) pinLiveLedger(options.liveLedger.jevPort);
+	if (options.liveLedger !== undefined) pinLiveLedger(options.liveLedger.jevPort, options.liveLedger.jev);
 	writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), `${APPEND_MARKER}\n`);
 
 	writeFileSync(join(cwd, "AGENTS.md"), "Project rule: keep answers short.\n");
@@ -322,7 +327,7 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 		programs.push(started);
 		return started;
 	};
-	return { start, cwd, showMe, root, claude, pinLiveLedger };
+	return { start, cwd, showMe, root, claude, pinLiveLedger, reader };
 }
 
 
@@ -1109,7 +1114,13 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
 	assert.ok(account.includes("Ryan typed with this compact: keep the plan"));
-	assert.ok(account.includes("Ryan: List the files in the store folder and say which is the largest."), "his words, exact");
+	// His last message whole, and the conversation as the handoff reader read it: the real program started the reader
+	// (here the stand-in) as a child process and printed what it wrote.
+	assert.ok(account.includes("RYAN'S LAST MESSAGE, whole — entry ") && account.includes("Show me the ledger before you go on."), "his last message, exact");
+	assert.ok(account.includes("A reading of 2 turns by the stand-in reader."), account);
+	const given = laid.reader.calls();
+	assert.equal(given.length, 1, "the reader was started once");
+	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given[0]!.facts[`E${line.id}`]?.speaker]), [["List the files in the store folder and say which is the largest.", "ryan"], ["Show me the ledger before you go on.", "ryan"]]);
 	const second = await say("Carry on from where you left off.", "l3");
 	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
@@ -1186,18 +1197,61 @@ test("Live Ledger installed on a thread that already ran: the real program asks 
 	assert.deepEqual(file.open.map((item) => item.words), ["Third, name the smallest file."]);
 	assert.ok(jev.states.length > 0, "the new run was read");
 	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nothing typed before Live Ledger began was sent to the broker");
-	// A compaction: the account carries the two earlier messages whole, under their own heading.
+	// A compaction: the reading covers the two earlier messages too.
 	await program.call("compact", { conversationId: root, wait: true });
 	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
 	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
-	assert.match(account, new RegExp(`BEFORE THE LEDGER BEGAN — entries up to ${newest}; 2 messages, \\d+ characters, typed before the ledger began on this thread and not read by JEV`));
-	// This program stored who sent them even while Live Ledger was absent, so they are named; a store written by a
-	// program that kept no sender record prints "sender not recorded" (test/live-ledger.test.ts).
-	assert.ok(account.includes("] Ryan: First of all, list the files in the store folder.") && account.includes("] Ryan: Second, say which is the largest."), account);
-	assert.ok(account.includes("Ryan: Third, name the smallest file."));
+	assert.ok(account.includes("A reading of 3 turns by the stand-in reader.") && !account.includes("BEFORE THE LEDGER BEGAN"), account);
+	// This program stored who sent them even while Live Ledger was absent, so the reader is told they are Ryan's; a
+	// store written by a program that kept no sender record gives "sender-not-recorded" (test/live-ledger.test.ts).
+	const given = laid.reader.calls().at(-1)!;
+	assert.deepEqual(given.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given.facts[`E${line.id}`]?.speaker]), [["First of all, list the files in the store folder.", "ryan"], ["Second, say which is the largest.", "ryan"], ["Third, name the smallest file.", "ryan"]]);
+	assert.ok(account.includes("RYAN'S LAST MESSAGE, whole — entry ") && account.includes("Third, name the smallest file."));
 	await say(program, root, "Carry on.", "e4");
 	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nor after the compaction, inside the account an answer is compared with");
+	await stop(program);
+});
+
+test("by default the real program asks JEV nothing: each run is recorded by code, a compaction carries the reader's reading, and the agent is asked what jumps out", { timeout: 120_000 }, async () => {
+	const jev = await jevEndpoint();
+	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
+	const model = await modelEndpoint((body) => (userTexts(body).at(-1)?.includes("Show me the ledger") && body.messages.at(-1)?.role === "user" ? { tool: "ledger_view", args: {} } : { text: long }));
+	const laid = layout(model.port, { images: "none", liveLedger: { jevPort: jev.port, jev: false } });
+	const program = laid.start();
+	await program.hello;
+	const root = await program.root();
+	const say = async (content: string, requestId: string, sender: Record<string, unknown>) => {
+		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number };
+		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
+		for (;;) {
+			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
+			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	};
+	const ryan = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m" };
+	const lead = { by: "agent", source: "delegate", threadId: "708f03b5", scheduledTaskId: null, messageId: null };
+	await say("Your whole order is one file. Read it first.", "d1", lead);
+	await say("Show me the ledger before you go on.", "d2", ryan);
+	assert.equal(jev.states.length, 0, "no request reached the broker");
+	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { runs: number; pending: unknown[]; open: unknown[] };
+	assert.deepEqual([file.runs, file.pending, file.open], [2, [], []]);
+	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · what code holds for this thread · as of entry \d+/);
+	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /\[entry \d+\] another agent \(thread 708f03b5\) · [^·]* · 44 characters · “Your whole order is one file\. Read it first\.”/);
+	await program.call("compact", { conversationId: root, wait: true });
+	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
+	const account = String((compaction?.model?.[0]?.content as { text?: string }[] | undefined)?.[0]?.text ?? "");
+	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
+	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nShow me the ledger before you go on\.\n/);
+	assert.ok(account.includes("A reading of 2 turns by the stand-in reader."), account);
+	const given = laid.reader.calls();
+	assert.equal(given.length, 1);
+	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "ryan", from: null }]);
+	await say("Carry on from where you left off.", "d3", ryan);
+	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\. Before any other work: read each document under READ THESE in full\./);
+	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
+	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);
 });
 

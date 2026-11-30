@@ -6,9 +6,12 @@
 //           before-ledger    the fold's requests are answered and stored; dies before the commit that writes the ledger
 //           after-ledger     dies when that commit is durable, before the file beside the store is written
 //   compaction     before-placement the account is stored with the compaction task; dies before the commit that places the compaction
+//                  during-reader    the handoff reader (the world's stand-in) has been started and has not answered; nothing is stored yet
 //   rewind  before-fork      dies before the commit that creates the fork
 //           after-fork       dies when that commit is durable, before any answer could leave
 // The kill is the process killing itself at a storage commit (or inside the broker's answer), so the point is exact.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Storage, StorageWrite } from "@earendil-works/pi-durable";
 import { fakeJev, OPERATOR, userEntry, world } from "./live-ledger-world.ts";
 
@@ -68,6 +71,13 @@ if (scenario === "fold") {
 	jev.refusing = true;
 	await w.say("Then tell me which is the largest.\nNever delete one.", w.root, OPERATOR);
 	jev.refusing = false;
+	if (point === "during-reader") {
+		// The stand-in reader records that it was started, then waits; the program dies while the compaction waits for it.
+		w.readerControl({ mode: "slow", ms: 4000 });
+		setInterval(() => {
+			if (existsSync(join(root, "reader-calls.jsonl"))) die();
+		}, 5);
+	}
 	await w.compact("check the tests before anything else");
 } else if (scenario === "rewind") {
 	await w.say("alpha: list the files.", w.root, OPERATOR);

@@ -127,9 +127,12 @@ const toolLink = new ToolLink();
 // Installed empty under its name; the program installs the stored list before it resumes, and each changed list.
 const tools = createThroughLineToolsExtension([], toolLink);
 const storeDir = resolve(values.store);
-// Live Ledger (live-ledger.ts): the ledger of what was asked and promised, the text of every compaction, and the note and
-// "what jumps out" asks around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
-const liveLedger = await loadLiveLedger({ storeDir, cwd, log });
+// Live Ledger (live-ledger.ts): the text of every compaction (the agent's note, Ryan's last message, the reading with
+// his re-entry template, the documents to read again), the record of each one, and the note and "what jumps out" asks
+// around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
+// PI_LIVE_LEDGER_SETTINGS names another settings file than the one in pi's agent folder, which every running agent
+// reads again whenever it changes: a proof on a throwaway store uses it so that it changes no other agent's settings.
+const liveLedger = await loadLiveLedger({ storeDir, cwd, log, ...(process.env.PI_LIVE_LEDGER_SETTINGS ? { settingsFile: process.env.PI_LIVE_LEDGER_SETTINGS } : {}) });
 if (liveLedger.boundary !== undefined) {
 	// Its boundary settings take the place of pi's compaction keys (setup.ts, `boundaryCompaction`); say which set keys that leaves unread.
 	const ignored = ignoredCompactionKeys(settings);
