@@ -1237,7 +1237,7 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	assert.equal(jev.states.length, 0, "no request reached the broker");
 	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { runs: number; pending: unknown[]; open: unknown[] };
 	assert.deepEqual([file.runs, file.pending, file.open], [2, [], []]);
-	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · what code holds for this thread · as of entry \d+/);
+	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · this thread's record · as of entry \d+/);
 	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /\[entry \d+\] another agent \(thread 708f03b5\) · [^·]* · 44 characters · “Your whole order is one file\. Read it first\.”/);
 	await program.call("compact", { conversationId: root, wait: true });
 	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");

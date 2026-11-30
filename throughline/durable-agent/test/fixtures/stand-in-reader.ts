@@ -2,7 +2,7 @@
 // real script the add-on starts the way it starts the real reader (the node that runs the program, the script's path,
 // the reader's arguments), so the tests cover the child process, its limit and its files. It records what it was given
 // in `reader-calls.jsonl` beside itself and answers as `reader-control.json` says: `ok` writes a small reading with one
-// index row per message, `fail` exits 3 with the real reader's kind of line, `slow` waits `ms` first. No model is called.
+// index row per message of the file it was given, `fail` exits 3 with the real reader's kind of line, `slow` waits `ms` first. No model is called.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,9 +21,11 @@ if (control.mode === "slow") await new Promise((resolve) => setTimeout(resolve, 
 const out = one("--out-dir");
 mkdirSync(join(out, "session-md"), { recursive: true });
 const users = lines.filter((line) => line.type === "message" && line.message.role === "user");
-writeFileSync(join(out, "Reentry.md"), "# " + one("--title") + "\\n\\n## Resume here — as of the last visible turn\\n\\n### What this thread owes at the cutoff\\nA reading of " + users.length + " turns by the stand-in reader.\\n\\n## Turn index\\n" + users.map((user, i) => (i + 1) + ". **" + (facts["E" + user.id]?.speaker ?? "no fact") + ", E" + user.id + "** — gist " + (i + 1)).join("\\n") + "\\n");
-writeFileSync(join(out, "Reader-Run.json"), JSON.stringify({ model: "stand-in", effort: "none", turns: users.length, first_turn: "E" + users[0].id, last_turn: "E" + users.at(-1).id, passes: [{}] }));
+writeFileSync(join(out, "Reentry.md"), "# " + one("--title") + "\\n\\n## Resume here — as of the last visible turn\\n\\n### What this thread owes at the cutoff\\nA reading of " + users.length + " turns by the stand-in reader.\\n\\n## Turn index\\n" + users.map((user, i) => (i + 1) + ". **" + (facts["E" + user.id]?.speaker ?? "no fact") + ", E" + user.id + "** — about turn " + (i + 1)).join("\\n") + "\\n");
+writeFileSync(join(out, "Reader-Run.json"), JSON.stringify({ model: "stand-in", effort: "none", turns: users.length, first_turn: "E" + users[0].id, last_turn: "E" + users.at(-1).id, passes: [{}], continues_from: args.includes("--continues") ? "E" + users[0].id : null }));
+writeFileSync(join(out, "Reader-Prompt-Pass-1.txt"), "what the stand-in reader was sent\\n");
 writeFileSync(join(out, "Reader-Answers.json"), "{}");
+if (args.includes("--continues")) writeFileSync(join(out, "Checked-Against-The-Last-Compaction.md"), "the stand-in reader's check of " + (users.length - 1) + " later turns against the message of the last compaction\\n");
 `;
 
 export type ReaderCall = { args: string[]; note: string | null; facts: Record<string, { speaker: string; from: string | null }>; lines: { type: string; id?: string; message?: { role: string; content: unknown } }[] };

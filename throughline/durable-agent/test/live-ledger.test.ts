@@ -141,18 +141,19 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// No sender was recorded for these two messages, so the last one the thread received is carried whole, and said to be nobody's by the record.
 	assert.match(account, /\nTHE LAST MESSAGE THIS THREAD RECEIVED, whole — from sender not recorded, entry \d+, [^\n]*; no message here is recorded as typed by Ryan\nThen tell me which is the largest\.\n/);
 	// The conversation as the handoff reader read it (here a stand-in), printed as the reader gave it.
-	assert.match(account, /\nTHE CONVERSATION, READ WITH RYAN'S RE-ENTRY TEMPLATE — written by an outside reader \(stand-in at none effort\) from all 2 turns, entries \d+ to \d+;[^\n]*\n# ThroughLine thread test-agent\n/);
+	assert.match(account, /\nWHERE THE WORK STANDS — as an outside reader \(stand-in at none effort\) read it with Ryan's re-entry template: the whole conversation, 2 turns, entries \d+ to \d+\.[^\n]*\n# ThroughLine thread test-agent\n/);
 	assert.ok(account.includes("### What this thread owes at the cutoff\nA reading of 2 turns by the stand-in reader.\n"));
-	assert.match(account, /\nREADER · ok · 2 turns, entries \d+ to \d+ · 1 pass · \d+ seconds · answers kept at [^\n]*Reader-Answers\.json\n/);
+	assert.match(account, /\nREADING · entries \d+ to \d+ · 2 turns · 1 pass · \d+ seconds · what went in and what came out: [^\n]*\/live-ledger-reader\/through-entry-\d+\n/);
 	// The reader was started once, on the whole conversation as one JSON line per message, with no note.
 	assert.equal(w.readerCalls().length, 1);
 	const call = w.readerCalls()[0]!;
 	assert.deepEqual(call.lines.filter((line) => line.message?.role === "user").map((line) => line.message!.content), ["First, list the files in the store folder.", "Then tell me which is the largest."]);
 	assert.equal(call.note, null);
 	assert.equal(call.args[call.args.indexOf("--format") + 1], "pi");
-	// What it left beside the store: its answers and its run, which a later read of only the newer turns starts from; not the conversation again.
+	// What is left beside the store, in one folder a person can open: what the reader was sent and what it wrote. Not the conversation's entries again.
 	const kept = call.args[call.args.indexOf("--out-dir") + 1]!;
-	assert.ok(existsSync(join(kept, "Reader-Answers.json")) && existsSync(join(kept, "Reentry.md")));
+	assert.match(kept, /\/store\/live-ledger-reader\/through-entry-\d+$/);
+	for (const file of ["Reader-Prompt-Pass-1.txt", "Reentry.md", "Reader-Answers.json", "Reader-Run.json", "turn-facts.json"]) assert.ok(existsSync(join(kept, file)), file);
 	assert.ok(!existsSync(call.args[call.args.indexOf("--transcript") + 1]!) && !existsSync(join(kept, "session-md")), "the copy of the conversation made for the reader is removed");
 	// JEV's filing is switched on in this world (the retiring path), so its own reading list lines follow the record's.
 	assert.ok(account.includes("shape statements: not on this host"));
@@ -205,12 +206,12 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	assert.match(ask, /^\[live ledger\] Your context is at [\d,]+ tokens\. At 2,250 it is compacted: you keep the last 400 tokens word for word and get the ledger's account of everything before them\. /);
 	assert.ok(ask.includes("Write down where you are stopping, which the account cannot hold: the user's last request") && ask.endsWith("Call ledger_note with it. It comes back to you first, word for word."));
 	const results = (await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
-	assert.ok(ask.includes("The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows what code holds now: every message with its sender and entry number, and the files you wrote and read."), "the one sentence of the note request that says what the account and ledger_view hold");
-	const view = results.find((text) => text.startsWith("LIVE LEDGER · what code holds for this thread · as of entry "))!;
+	assert.ok(ask.includes("The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read."), "the one sentence of the note request that says what the account and ledger_view hold");
+	const view = results.find((text) => text.startsWith("LIVE LEDGER · this thread's record · as of entry "))!;
 	assert.ok(view, results.join("\n---\n").slice(0, 400));
 	assert.ok(view.includes("MESSAGES THIS THREAD RECEIVED — 3; each with its entry number, sender, time and first words"));
 	assert.match(view, /\n\[entry \d+\] sender not recorded · [^\n]* · 11 characters · “Keep going\.”\n/);
-	// With JEV's filing switched on, its sections follow what code holds.
+	// With JEV's filing switched on, its sections follow the thread's record.
 	assert.ok(view.includes("FILED BY JEV — ") && view.includes("STILL OPEN — asked for and not reported done"));
 	const facts = JSON.parse(view.split("\n").at(-1)!) as { context_tokens: number; note_asked_from: number; boundary_at: number; note_saved_chars: number };
 	assert.deepEqual([facts.note_asked_from, facts.boundary_at, facts.note_saved_chars], [50, 2250, 0]);
@@ -227,7 +228,7 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	assert.ok(resume > 0, "the note has its heading");
 	assert.equal(accountLines.slice(resume + 1, resume + 1 + note.split("\n").length).join("\n"), note, "the note, byte for byte, under its heading");
 	assert.ok(resume < accountLines.findIndex((line) => line.startsWith("THE LAST MESSAGE THIS THREAD RECEIVED")), "the note is what comes back first");
-	assert.ok(resume < accountLines.findIndex((line) => line.startsWith("THE CONVERSATION, READ WITH")), "before the reading");
+	assert.ok(resume < accountLines.findIndex((line) => line.startsWith("WHERE THE WORK STANDS — ")), "before the reading");
 	assert.equal(w.readerCalls().at(-1)!.note, note, "the reader is given the note as the agent's own file, to compare with what came after it");
 	// An empty note is refused and the stored note stays.
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("ledger_note", { note: "  \n " }), { stopReason: "toolUse" }));
@@ -847,7 +848,7 @@ test("by default the settings a new agent starts with name the shipped reader, t
 	assert.ok(settings.reader.endsWith("/core-root/src/tools/handoff-reader/dist/handoff-reader.js"));
 });
 
-test("by default a compaction carries the note first, Ryan's last message whole, the reader's reading with each message's recorded sender, and the documents the record names; the agent is asked what jumps out; ledger_view shows what code holds", async () => {
+test("by default a compaction carries the note first, Ryan's last message whole, the reader's reading with each message's recorded sender, and the documents the record names; the agent is asked what jumps out; ledger_view shows the thread's record", async () => {
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
 	const order = join(w.tmp, "Work-Order.md");
 	const lens = join(w.tmp, "Lens.md");
@@ -879,13 +880,13 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const his = at(`RYAN'S LAST MESSAGE, whole — entry ${second}, `);
 	assert.deepEqual(lines.slice(his + 1, his + 3), [`Hold the lens ${lens} beside \`${order}\` while you build.`, "Do not ship."]);
 	assert.equal(lines[his + 3], `AFTER IT — 1 message not typed by Ryan arrived: [entry ${third}] another agent (thread 708f03b5): “A lead's follow-up: the review is in.”`);
-	const reading = at("THE CONVERSATION, READ WITH RYAN'S RE-ENTRY TEMPLATE — written by an outside reader (stand-in at none effort) from all 3 turns");
+	const reading = at("WHERE THE WORK STANDS — as an outside reader (stand-in at none effort) read it with Ryan's re-entry template: the whole conversation, 3 turns, entries ");
 	// The reader's own text, as it gave it: here the stand-in's index, one row per message with the speaker it was told.
-	assert.deepEqual(lines.slice(at("## Turn index") + 1, at("## Turn index") + 4), [`1. **agent-sent, E${first}** — gist 1`, `2. **ryan, E${second}** — gist 2`, `3. **agent-sent, E${third}** — gist 3`]);
+	assert.deepEqual(lines.slice(at("## Turn index") + 1, at("## Turn index") + 4), [`1. **agent-sent, E${first}** — about turn 1`, `2. **ryan, E${second}** — about turn 2`, `3. **agent-sent, E${third}** — about turn 3`]);
 	const read = at("READ THESE — each with why it is listed");
 	assert.deepEqual(lines.slice(read + 1, read + 3), [
-		`READ ${lens} | named by Ryan at entry ${second}; no read of it by you is on record | 11 characters`,
-		`READ ${order} | named by Ryan at entry ${second} (first named at entry ${first} by another agent (thread 708f03b5)); you last opened it at entry ${opened} | 30 characters`,
+		`READ ${lens} | named by Ryan at entry ${second}; not opened by you so far | 11 characters`,
+		`READ ${order} | named by Ryan at entry ${second} (first named at entry ${first} by the agent that started this thread (thread 708f03b5)); you last opened it at entry ${opened} | 30 characters`,
 	]);
 	const back = at("LOOKING BACK — search_history shows any earlier entry whole by its number");
 	assert.deepEqual([note, his, reading, read, back], [...[note, his, reading, read, back]].sort((a, b) => a - b), "in that order");
@@ -899,23 +900,75 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
 	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
-	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; answers: string }; answer: { asked: boolean; ownWords: number | null } };
+	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");
-	assert.deepEqual([boundary.reader.ok, boundary.reader.turns], [true, 3]);
-	assert.ok(existsSync(boundary.reader.answers), "the answers a later read of only the newer turns would start from are kept, and the record says where");
+	assert.deepEqual([boundary.reader.ok, boundary.reader.turns, boundary.reader.from], [true, 3, null]);
+	assert.ok(existsSync(join(boundary.reader.folder, "Reader-Prompt-Pass-1.txt")) && existsSync(join(boundary.reader.folder, "Reentry.md")), "the compaction's record says where what went in and what came out can be opened");
 	assert.deepEqual([boundary.answer.asked, boundary.answer.ownWords], [true, null], "whether the answer repeated the account is JEV's question and was not asked");
 	const next = w.requests.length;
 	await w.say("go on", w.root, OPERATOR);
 	assert.equal(lastText(w.requests[next]!), "go on");
-	// ledger_view: what code holds.
+	// ledger_view: the thread's record.
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("ledger_view", {}), { stopReason: "toolUse" }));
 	await w.say("show me", w.root, OPERATOR);
-	const view = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.tool-result" && textOf(entry).startsWith("LIVE LEDGER · what code holds for this thread"))!);
+	const view = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.tool-result" && textOf(entry).startsWith("LIVE LEDGER · this thread's record"))!);
 	assert.ok(view.includes("MESSAGES THIS THREAD RECEIVED — 6; each with its entry number, sender, time and first words"), view);
 	assert.match(view, new RegExp(`\\n\\[entry ${second}\\] Ryan · [^\\n]* characters · “Hold the lens `));
-	assert.match(view, new RegExp(`\\n\\[entry ${Number(compaction.id)}\\] compacted by /compact · [^\\n]* · your note of 50 characters · template reading of 3 turns in \\d+ seconds · listed documents opened: 2 of 2\\n`));
-	assert.ok(view.includes("NOT KEPT — no list of asks, corrections or promises is kept") && !view.includes("STILL OPEN"));
+	assert.match(view, new RegExp(`\\n\\[entry ${Number(compaction.id)}\\] compacted by /compact · [^\\n]* · your note of 50 characters · reading of the conversation to entry \\d+, kept in [^\\n]*through-entry-\\d+ · listed documents opened: 2 of 2\\n`));
+	assert.ok(view.includes("NO LIST OF OPEN ASKS OR PROMISES IS KEPT — ") && !view.includes("STILL OPEN"));
+	assert.equal(w.jev.seen.length, 0);
+});
+
+// Ryan, Nov 29, 2026, ThroughLine thread 708f03b5: "I don't want the entire conversation processed again by a Terra agent.
+// A Terra agent has already processed everything up to the last compacting." And: "The inputs are that full message, plus
+// everything that happened from compacting one to compacting two". And: "on compacting number three, we would give Terra
+// the exact message that was given to the agent after the 2nd compacting, plus everything that happened from compacting
+// 2 to compacting 3".
+test("the second and third compactions: the reader is given the whole message the agent received at the compaction before, word for word, and everything since, and nothing older; a compaction that made no reading is not such a start", async () => {
+	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
+	const typed = (call: ReturnType<typeof w.readerCalls>[number]) => call.lines.filter((line) => line.message?.role === "user").map((line) => (Array.isArray(line.message!.content) ? (line.message!.content as { text: string }[])[0]!.text : String(line.message!.content)));
+	const compactions = async () => (await w.entries()).filter((entry) => entry.kind === "pi.compaction");
+	await w.say("alpha: list the files.", w.root, OPERATOR);
+	await w.say("beta: name the largest.", w.root, OPERATOR);
+	// One: the whole conversation.
+	await w.compact();
+	const first = (await compactions()).at(-1)!;
+	assert.deepEqual([w.readerCalls()[0]!.args.includes("--continues"), typed(w.readerCalls()[0]!)], [false, ["alpha: list the files.", "beta: name the largest."]]);
+	assert.ok(textOf(first).includes("read it with Ryan's re-entry template: the whole conversation, 2 turns, entries "));
+	await w.say("gamma: and the smallest.", w.root, OPERATOR);
+	await w.say("delta: count the lines.", w.root, AGENT);
+	// Two: the message of compaction one, exactly as it is stored, then gamma and delta. Alpha and beta are not given again.
+	await w.compact();
+	const second = (await compactions()).at(-1)!;
+	const two = w.readerCalls()[1]!;
+	assert.ok(two.args.includes("--continues"));
+	assert.deepEqual(typed(two), [textOf(first), "gamma: and the smallest.", "delta: count the lines."]);
+	assert.equal(two.lines.find((line) => line.message?.role === "user")!.id, String(Number(first.id)), "the page starts at the compaction's own entry: no second copy of that message is kept anywhere");
+	assert.ok(!JSON.stringify(two.lines.slice(2)).includes("alpha: list the files."), "nothing older than the compaction is among the entries given");
+	assert.ok(textOf(second).includes(`read it with Ryan's re-entry template: the message you received at your last compaction (entry ${Number(first.id)}) and the 2 turns since, to entry `), textOf(second).slice(0, 900));
+	assert.match(textOf(second), new RegExp(`\\nREADING · entries ${Number(first.id)} to \\d+ · 3 turns · 1 pass · \\d+ seconds · continued from the compaction at entry ${Number(first.id)} · what went in and what came out: [^\\n]*through-entry-\\d+\\n`));
+	// The record of who sent what still covers the whole thread: the reader is told the sender of every message.
+	assert.equal(Object.values(two.facts).filter((fact) => fact.speaker === "ryan").length, 3);
+	// Three, after a compaction at which the reader gave nothing: that one is not a start, so the page starts at compaction two.
+	await w.say("epsilon: sort them.", w.root, OPERATOR);
+	w.readerControl({ mode: "fail" });
+	await w.compact();
+	const failed = (await compactions()).at(-1)!;
+	assert.ok(textOf(failed).includes("READING · none · "));
+	assert.ok(w.readerCalls()[2]!.args.includes("--continues") && typed(w.readerCalls()[2]!)[0] === textOf(second), "the reading that failed was itself started from compaction two");
+	w.readerControl({ mode: "ok" });
+	await w.say("zeta: carry on.", w.root, OPERATOR);
+	await w.compact();
+	const four = w.readerCalls()[3]!;
+	assert.deepEqual(typed(four).map((text) => text.slice(0, 60)), [textOf(second), "epsilon: sort them.", textOf(failed), "zeta: carry on."].map((text) => text.slice(0, 60)));
+	assert.equal(typed(four)[0], textOf(second), "the exact message given to the agent after the second compaction");
+	// Each reading has its own folder beside the store, named by the last entry it reaches, with what went in and what came out.
+	const folders = w.readerCalls().map((call) => call.args[call.args.indexOf("--out-dir") + 1]!);
+	assert.equal(new Set(folders).size, 4);
+	for (const folder of [folders[0]!, folders[1]!, folders[3]!]) assert.ok(existsSync(join(folder, "Reader-Prompt-Pass-1.txt")) && existsSync(join(folder, "Reentry.md")), folder);
+	// A reading that continues from a compaction leaves the reader's check of the later turns against that compaction's message in the same folder; the first reading has none.
+	assert.deepEqual([folders[0]!, folders[1]!, folders[3]!].map((folder) => existsSync(join(folder, "Checked-Against-The-Last-Compaction.md"))), [false, true, true]);
 	assert.equal(w.jev.seen.length, 0);
 });
 
@@ -938,7 +991,7 @@ test("by default the agent is asked once more when it answered before opening a 
 	assert.equal(w.jev.seen.length, 0);
 });
 
-test("when the reader fails, the compaction is still Live Ledger's: it says why, and carries the note, the last message and every message as a row of code's", async () => {
+test("when the reader fails, the compaction is still Live Ledger's: it says why, and carries the note, the last message and every message as one row", async () => {
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
 	w.readerControl({ mode: "fail" });
 	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
@@ -949,12 +1002,12 @@ test("when the reader fails, the compaction is still Live Ledger's: it says why,
 	assert.ok(account.includes(MARK));
 	assert.equal(w.summaries(), 0, "no model wrote a summary in its place");
 	const lines = account.split("\n");
-	const at = lines.findIndex((line) => line.startsWith("THE CONVERSATION — the reading with Ryan's re-entry template failed: the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in. What code holds follows"));
+	const at = lines.findIndex((line) => line.startsWith("WHERE THE WORK STANDS — no reading of the conversation was made at this compaction: the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in. Every message this thread received follows, one row each"));
 	assert.ok(at > 0, account);
 	assert.deepEqual(lines.slice(at + 1, at + 3).map((line) => line.replace(/\[entry \d+\]/, "[entry N]").replace(/ · [A-Z][a-z]{2} \d+, \d{4}, [^·]* · /, " · ")), ["1. [entry N] Ryan · “First, list the files in the store folder.”", "2. [entry N] another agent (thread 708f03b5) · “A lead's follow-up: the review is in.”"]);
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nFirst, list the files in the store folder\.\nAFTER IT — 1 message not typed by Ryan arrived: /);
-	assert.ok(account.includes("\nREADER · failed · the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in\n"));
-	assert.ok(w.logs.some((line) => line === "live ledger: the compaction carries what code holds; the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in"), w.logs.join("\n"));
+	assert.ok(account.includes("\nREADING · none · the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in\n"));
+	assert.ok(w.logs.some((line) => line === "live ledger: no reading of the conversation was made at this compaction; the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in"), w.logs.join("\n"));
 	// The ask follows as after any compaction of Live Ledger's, and the record keeps why there was no reading.
 	const asked = w.requests.length;
 	await w.say("carry on", w.root, OPERATOR);
@@ -962,7 +1015,7 @@ test("when the reader fails, the compaction is still Live Ledger's: it says why,
 	assert.deepEqual(((await w.doc()).boundaries.at(-1)! as unknown as { reader: unknown }).reader, { ok: false, reason: "the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in" });
 });
 
-test("a reader that does not answer is stopped at the limit the settings file gives, and the compaction goes on with what code holds", { timeout: 60_000 }, async () => {
+test("a reader that does not answer is stopped at the limit the settings file gives, and the compaction goes on without a reading", { timeout: 60_000 }, async () => {
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400, readerTotalSeconds: 1 } });
 	w.readerControl({ mode: "slow", ms: 30_000 });
 	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
@@ -971,11 +1024,11 @@ test("a reader that does not answer is stopped at the limit the settings file gi
 	await w.compact();
 	assert.ok(Date.now() - started < 6000, `the compaction waited ${Date.now() - started} ms`);
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
-	assert.ok(account.includes(MARK) && account.includes("the reading with Ryan's re-entry template failed: the reader was stopped after 1 seconds without an answer."), account);
+	assert.ok(account.includes(MARK) && account.includes("no reading of the conversation was made at this compaction: the reader was stopped after 1 seconds without an answer."), account);
 	assert.equal(w.summaries(), 0);
 });
 
-test("with no reader on disk the agent starts, says so once, and a compaction carries what code holds", async () => {
+test("with no reader on disk the agent starts, says so once, and a compaction goes on without a reading", async () => {
 	const missing = join(tmpdir(), "no-such-handoff-reader.js");
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400, reader: missing } });
 	assert.deepEqual(w.logs, [`live ledger: the handoff reader is not at ${missing}; until it is, a compaction carries what code holds, without the reading of Ryan's re-entry template`]);
@@ -983,7 +1036,7 @@ test("with no reader on disk the agent starts, says so once, and a compaction ca
 	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
 	await w.compact();
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
-	assert.ok(account.includes(MARK) && account.includes(`the reading with Ryan's re-entry template failed: the handoff reader is not at ${missing}.`), account);
+	assert.ok(account.includes(MARK) && account.includes(`no reading of the conversation was made at this compaction: the handoff reader is not at ${missing}.`), account);
 });
 
 test("the jev setting is read at each run end: switched on in the file, the next run is filed by JEV with no restart; a run that ended while it was off is not read afterwards", async () => {
@@ -1279,7 +1332,11 @@ test("round 8: a compaction's reading covers the messages typed before the ledge
 		await w.compact();
 		const second = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 		assert.match(second, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\ndelta: count the lines\.\n/);
-		assert.equal(w.readerCalls().at(-1)!.lines.filter((line) => line.message?.role === "user").length, 5, "three earlier messages, the first compaction, and delta");
+		// The second reading is given the message of the first compaction and what came after it, and nothing older.
+		const again = w.readerCalls().at(-1)!;
+		assert.ok(again.args.includes("--continues"));
+		const said = again.lines.filter((line) => line.message?.role === "user").map((line) => (Array.isArray(line.message!.content) ? (line.message!.content as { text: string }[])[0]!.text : String(line.message!.content)));
+		assert.deepEqual(said, [account, "delta: count the lines."], "the first compaction's message as it is stored, then what came after it");
 		assert.ok(w.jev.seen.length > asked && !mentionsEarlier(w, asked), "the reading list's requests carry nothing from before the ledger began");
 		// The next run's fold compares the agent's answer with that account (rule 14, JEV's filing being on here). The
 		// account's reading covers the whole thread, so on a ledger that began later it goes to JEV without its last
@@ -1304,7 +1361,7 @@ test("round 8: ledger_view lists every message with its entry number, the ones t
 		() => fauxAssistantMessage(LONG),
 	);
 	await w.say("epsilon: show me the ledger.", w.root, OPERATOR);
-	const view = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.tool-result" && textOf(entry).startsWith("LIVE LEDGER · what code holds for this thread · as of entry")));
+	const view = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.tool-result" && textOf(entry).startsWith("LIVE LEDGER · this thread's record · as of entry")));
 	const rows = view.split("\n").filter((line) => /^\[entry \d+\] /.test(line) && line.includes(" characters · “"));
 	assert.deepEqual(rows.slice(0, 5).map((line) => line.replace(/^\[entry \d+\] /, "").replace(/ · [A-Z][a-z]{2} \d+, \d{4}, [^·]* · /, " · ")), [
 		...EARLIER.map((text) => `sender not recorded · ${text.length} characters · “${text}”`),
@@ -1667,7 +1724,7 @@ test("round 11: nothing the add-on puts in front of a model carries the word Rya
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your answer after ")), "the ask was made once more");
 	const entries = await w.entries();
 	const results = entries.filter((entry) => entry.kind === "pi.tool-result").map(textOf);
-	assert.ok(results.some((text) => text.startsWith("LIVE LEDGER · what code holds for this thread · as of entry ")) && results.some((text) => text.startsWith("Note saved")), "both tools answered");
+	assert.ok(results.some((text) => text.startsWith("LIVE LEDGER · this thread's record · as of entry ")) && results.some((text) => text.startsWith("Note saved")), "both tools answered");
 	const account = textOf(entries.findLast((entry) => entry.kind === "pi.compaction")!);
 	assert.ok(account.includes(MARK));
 	const tools = (w.ledger.extension.tools ?? []).map((tool) => `${tool.name}: ${tool.description}`);
@@ -1675,7 +1732,7 @@ test("round 11: nothing the add-on puts in front of a model carries the word Rya
 	const shown = [...asks, ...results, account, ...tools, ...w.logs];
 	assert.deepEqual(shown.flatMap((text) => withWord(text, WORD_SHOWN)), []);
 	// The numbers ledger_view ends with: no key carries the word.
-	const facts = results.find((text) => text.startsWith("LIVE LEDGER · what code holds for this thread · as of entry "))!.split("\n").at(-1)!;
+	const facts = results.find((text) => text.startsWith("LIVE LEDGER · this thread's record · as of entry "))!.split("\n").at(-1)!;
 	assert.deepEqual(withWord(facts, WORD_NAMED), []);
 });
 

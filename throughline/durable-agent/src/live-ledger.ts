@@ -19,7 +19,11 @@
 //     Ryan, Nov 29, 2026, ThroughLine thread 708f03b5: "I want the main message an agent receives post-compact to match
 //     the output of the obsidian web clipper". The reader (tools/handoff-reader) is one child process started with the
 //     node that runs this program; this file writes the conversation for it, gives it the recorded sender of every
-//     message, waits for it up to a limit, and falls back to what code holds, with the reason, when it gives nothing;
+//     message, waits for it up to a limit, and falls back to what code holds, with the reason, when it gives nothing.
+//     A thread's first reading is of the whole conversation. Every later one is given the message the agent received
+//     at the compaction before, word for word, and everything since, and nothing older: Ryan, the same day, "I don't
+//     want the entire conversation processed again by a Terra agent. A Terra agent has already processed everything
+//     up to the last compacting." That message is the compaction's own entry, so no second copy of it is kept;
 //   - JEV is switched off by default (`jev` in the settings file): the fold records each run by code alone (files,
 //     the note's place, each compaction's record, which listed documents were opened) and sends no request. Ryan, the
 //     same day, on the filing of each line of each message as an ask or a rule: "This is wrong. This is an improper use
@@ -163,7 +167,7 @@ type ReadingSettings = { shapes: string; corrections: string; lenses: string; de
 type Received = { entry: number; at: number; kind: "message" | "compaction"; by: string; from: string | null; text: string };
 /** What the handoff reader gave at a compaction: Ryan's template filled out, or why there is none. */
 type TemplateReading =
-	| { ok: true; text: string; model: string; turns: number; firstEntry: number; lastEntry: number; passes: number; seconds: number; answers: string | null }
+	| { ok: true; text: string; model: string; turns: number; firstEntry: number; lastEntry: number; passes: number; seconds: number; folder: string | null; from: number | null }
 	| { ok: false; reason: string };
 
 type LedgerModule = {
@@ -204,7 +208,9 @@ type LedgerModule = {
 	): string;
 	/** The documents to read again, from the record: named in the note, named in a message, or kept by the agent. */
 	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null }): string[];
-	/** ledger_view's text: what code holds, and JEV's sections after it when its filing is switched on. */
+	/** The reading recorded in an account's own text (its READING line), or undefined for an account that has none. */
+	parseReaderLine(account: string): { ok: boolean } | undefined;
+	/** ledger_view's text: the thread's record as code keeps it, and JEV's sections after it when its filing is switched on. */
 	renderLedgerView(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; pendingEntries: Record<number, Lite[]>; cwd?: string; jev: boolean }): string;
 	sendRequests(requests: unknown[], post: Post, memo?: Memo): Promise<{ answers: unknown; failures: { command: string; reason: string }[]; stats: { sentLineChars: number } }>;
 	fetchPost(broker: string | null): Post;
@@ -1136,27 +1142,40 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		return { ...(model as object), content: content.map((part: { type?: string }) => (part?.type === "image" ? { ...part, data: "" } : part)) };
 	};
 	/**
-	 * The whole conversation, read once, a page at a time: written to `file` in the form `ryan session show` gives the
-	 * transcript converter (one JSON line per message, its entry id as the line's id), and the entries that say who
-	 * sent what (each message, each sender record, each compaction) kept for the module. A reset shows the model nothing
-	 * from before it (rewind.ts), so both start again above one.
+	 * The conversation, read once, a page at a time. Two things come of it. The entries that say who sent what (each
+	 * message, each sender record, each compaction) of the whole conversation, kept for the module. And `file`: what the
+	 * reader is to read, in the form `ryan session show` gives the transcript converter (one JSON line per message, its
+	 * entry id as the line's id). That is the whole conversation until a reading exists; from then on it starts at the
+	 * newest compaction entry that carries one (`from`), which is the message the agent received then, and holds
+	 * everything since and nothing older. A compaction whose text has no reading (the reader gave nothing, an account an
+	 * earlier version wrote, a summary the model wrote) is not such a start: nothing has read what lies before it.
+	 * A reset shows the model nothing from before it (rewind.ts), so everything starts again above one.
 	 */
-	const gather = async (read: Reader, file: string): Promise<Lite[]> => {
+	const gather = async (read: Reader, file: string): Promise<{ kept: Lite[]; from: number | null }> => {
 		const header = `${JSON.stringify({ type: "session", version: 3, id: `durable:${basename(storeDir)}`, timestamp: new Date().toISOString(), cwd: options.cwd })}\n`;
 		let fd = openSync(file, "w");
 		let kept: Lite[] = [];
 		let parent: string | null = null;
+		let from: number | null = null;
+		const again = () => {
+			closeSync(fd);
+			fd = openSync(file, "w");
+			writeSync(fd, header);
+			parent = null;
+		};
 		try {
 			writeSync(fd, header);
 			for await (const page of readPages(read, 1, undefined)) {
 				for (const entry of page) {
 					if (entry.kind === ResetEntry.kind) {
-						closeSync(fd);
-						fd = openSync(file, "w");
-						writeSync(fd, header);
+						again();
 						kept = [];
-						parent = null;
+						from = null;
 						continue;
+					}
+					if (entry.kind === "pi.compaction" && module.parseReaderLine(entryText(entry))?.ok === true) {
+						again();
+						from = Number(entry.id);
 					}
 					if (entry.kind === "pi.user" || entry.kind === "throughline.sender" || entry.kind === "pi.compaction") kept.push(lite(entry));
 					for (const model of entry.model ?? []) {
@@ -1170,7 +1189,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		} finally {
 			closeSync(fd);
 		}
-		return kept;
+		return { kept, from };
 	};
 	/** A file's length in characters, or null when the path is not a file now; each path is looked at once for one list. */
 	const fileLengths = (): ((path: string) => number | null) => {
@@ -1224,17 +1243,20 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	 * error: the account then carries what code holds and says the reason.
 	 */
 	const readWithTemplate = async (
-		run: { dir: string; jsonl: string; messages: Received[]; note: string | undefined; title: string; source: string },
+		run: { dir: string; jsonl: string; messages: Received[]; note: string | undefined; title: string; source: string; from: number | null },
 		now: LiveLedgerSettings,
 		signal: AbortSignal | undefined,
 	): Promise<TemplateReading> => {
 		if (now.reader === "") return { ok: false, reason: "no reader is named in Live Ledger's settings file" };
 		if (!existsSync(now.reader)) return { ok: false, reason: `the handoff reader is not at ${now.reader}` };
-		const out = join(run.dir, "reader");
-		mkdirSync(out, { recursive: true });
+		// What the reader is given and what it writes stay in this one folder: the prompt exactly as it was sent
+		// (Reader-Prompt-Pass-N.txt), the template filled out (Reentry.md), its answers and its run.
+		const out = run.dir;
 		const facts = join(run.dir, "turn-facts.json");
 		writeFileSync(facts, `${JSON.stringify(module.turnFacts(run.messages))}\n`);
 		const argv = [now.reader, "--transcript", run.jsonl, "--format", "pi", "--out-dir", out, "--turn-facts", facts, "--title", run.title, "--source", run.source, "--pass-timeout-ms", String(now.readerPassSeconds * 1000)];
+		// The second and later readings of a thread: the file starts at the message of the compaction before.
+		if (run.from !== null) argv.push("--continues");
 		if (run.note !== undefined) {
 			const note = join(run.dir, "note.txt");
 			writeFileSync(note, run.note);
@@ -1243,7 +1265,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const started = Date.now();
 		const ran = await child(process.execPath, argv, now.readerTotalSeconds * 1000, signal);
 		signal?.throwIfAborted();
-		// The reading copy the reader made is the store's own entries again; only the reader's answers are kept.
+		// The reading copy the converter made is in the prompt the reader kept; it is not kept a second time.
 		rmSync(join(out, "session-md"), { recursive: true, force: true });
 		if (ran.atLimit) return { ok: false, reason: `the reader was stopped after ${numbers(now.readerTotalSeconds)} seconds without an answer` };
 		if (ran.code !== 0) {
@@ -1251,7 +1273,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			return { ok: false, reason: `the reader exited ${ran.code === null ? "without a code" : ran.code}${said ? `: ${said}` : ""}` };
 		}
 		try {
-			const record = JSON.parse(readFileSync(join(out, "Reader-Run.json"), "utf8")) as { model: string; effort: string; turns: number; first_turn: string; last_turn: string; passes: unknown[] };
+			const record = JSON.parse(readFileSync(join(out, "Reader-Run.json"), "utf8")) as { model: string; effort: string; turns: number; first_turn: string; last_turn: string; passes: unknown[]; continues_from?: string | null };
 			const entry = (turn: string) => Number(turn.replace(/^\D+/, ""));
 			return {
 				ok: true,
@@ -1262,7 +1284,8 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				lastEntry: entry(record.last_turn),
 				passes: record.passes.length,
 				seconds: Math.round((Date.now() - started) / 1000),
-				answers: join(out, "Reader-Answers.json"),
+				folder: out,
+				from: typeof record.continues_from === "string" ? entry(record.continues_from) : null,
 			};
 		} catch (error) {
 			return { ok: false, reason: `the reader's output could not be read: ${message(error)}` };
@@ -1279,12 +1302,15 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// The entries no fold has read yet: the files they wrote and read count, and the note's age is read from them.
 				const { after } = await tail(read, ledger);
 				const newest = Number((await api.entries({ order: "descending" }, 1, undefined, context)).items[0]?.id ?? ledger.processedThrough);
-				// One folder for this try beside the store. A try a kill ended leaves its folder; the next try makes its own,
-				// so a reader the kill left running never writes where the new one reads.
-				const dir = join(storeDir, "live-ledger-reader", `${newest}-${Date.now()}`);
+				// One folder for this reading beside the store, named by the last entry it reaches. A try a kill ended leaves
+				// its folder; the next try makes its own, so a reader the kill left running never writes where the new one reads.
+				const readings = join(storeDir, "live-ledger-reader");
+				let dir = join(readings, `through-entry-${newest}`);
+				for (let n = 2; existsSync(dir); n++) dir = join(readings, `through-entry-${newest}-try-${n}`);
 				mkdirSync(dir, { recursive: true });
 				const jsonl = join(dir, "conversation.jsonl");
-				const messages = module.messagesOf(await gather(read, jsonl));
+				const gathered = await gather(read, jsonl);
+				const messages = module.messagesOf(gathered.kept);
 				// The documents to read again, from the record: named in the note, named in a message, or kept by the agent.
 				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths() });
 				if (now.jev) {
@@ -1310,12 +1336,12 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				}
 				const agentId = (await api.snapshot(Binding, context))?.agentId ?? "";
 				const template = await readWithTemplate(
-					{ dir, jsonl, messages, note: ledger.note?.words, title: agentId === "" ? "This thread's conversation" : `ThroughLine thread ${agentId}`, source: `Pi Durable store ${storeDir}, conversation ${Number(api.conversationId)}` },
+					{ dir, jsonl, messages, note: ledger.note?.words, title: agentId === "" ? "This thread's conversation" : `ThroughLine thread ${agentId}`, source: `Pi Durable store ${storeDir}, conversation ${Number(api.conversationId)}`, from: gathered.from },
 					now,
 					context.abortSignal,
 				);
 				rmSync(jsonl, { force: true });
-				if (!template.ok) log(`live ledger: the compaction carries what code holds; ${template.reason}`);
+				if (!template.ok) log(`live ledger: no reading of the conversation was made at this compaction; ${template.reason}`);
 				const text = module.renderBoundary(ledger, {
 					reason: compaction.reason,
 					firstKept: Number(compaction.firstKept),
@@ -1381,7 +1407,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const now = current();
 		if (tokens < boundaryAt - now.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows what code holds now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
 		}
 		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
@@ -1392,7 +1418,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	const viewTool = defineTool({
 		name: LEDGER_VIEW_TOOL,
 		description:
-			"See what the live ledger holds for this thread: every message it received with its sender and entry number, your note, each compaction, and the files you wrote and read. Call it before writing a note, and whenever you need the entry number of a message.",
+			"See this thread's record: every message it received with its sender and entry number, your note, each compaction, and the files you wrote and read. Call it before writing a note, and whenever you need the entry number of a message.",
 		parameters: { type: "object", properties: {}, additionalProperties: false } as const,
 		replay: "safe",
 		execute: async (_input: unknown, api: ToolExecutionApi, context: Context) => {
