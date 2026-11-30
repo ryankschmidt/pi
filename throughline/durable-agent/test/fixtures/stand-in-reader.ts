@@ -25,7 +25,6 @@ writeFileSync(join(out, "Reentry.md"), "# " + one("--title") + "\\n\\n## Resume 
 writeFileSync(join(out, "Reader-Run.json"), JSON.stringify({ model: "stand-in", effort: "none", turns: users.length, first_turn: "E" + users[0].id, last_turn: "E" + users.at(-1).id, passes: [{}], continues_from: args.includes("--continues") ? "E" + users[0].id : null }));
 writeFileSync(join(out, "Reader-Prompt-Pass-1.txt"), "what the stand-in reader was sent\\n");
 writeFileSync(join(out, "Reader-Answers.json"), "{}");
-if (args.includes("--continues")) writeFileSync(join(out, "Checked-Against-The-Last-Compaction.md"), "the stand-in reader's check of " + (users.length - 1) + " later turns against the message of the last compaction\\n");
 `;
 
 export type ReaderCall = { args: string[]; note: string | null; facts: Record<string, { speaker: string; from: string | null }>; lines: { type: string; id?: string; message?: { role: string; content: unknown } }[] };

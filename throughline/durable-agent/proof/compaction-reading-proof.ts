@@ -11,7 +11,7 @@
 // the proof says which reader to start. PI_DURABLE_FEATURES names the features manifest when the module under proof is
 // not the shipped one. Nothing here decides pass or fail: it records what happened, in results.json and beside it.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgentProgram, startProgram } from "../src/client.ts";
@@ -88,6 +88,9 @@ async function compactAndGoOn(n: number, lastTyped: string, goOn: string) {
 	const line = (start: string) => message.split("\n").find((text) => text.startsWith(start)) ?? null;
 	const reading = line("READING · ");
 	const folder = reading === null ? null : (/what went in and what came out: (.+)$/.exec(reading)?.[1] ?? null);
+	// What the reader was sent and what it wrote, copied beside the message so both can be opened after the throwaway store is gone.
+	const copy = join(evidenceDir, `Reading-${n}-What-Went-In-And-Came-Out`);
+	if (folder !== null && existsSync(folder)) cpSync(folder, copy, { recursive: true });
 	return {
 		entries_before: before.length,
 		entry: compaction === undefined ? null : Number(compaction.id),
@@ -106,6 +109,7 @@ async function compactAndGoOn(n: number, lastTyped: string, goOn: string) {
 			reading_line: reading,
 		},
 		reading_folder: folder,
+		reading_folder_copied_to: folder !== null && existsSync(folder) ? copy : null,
 		reading_folder_holds: folder === null || !existsSync(folder) ? [] : readdirSync(folder).sort(),
 		after: { turn, read_calls: reads, answer_chars: answer === undefined ? 0 : textOf(answer).length, answer_file: join(evidenceDir, `Answer-After-Compaction-${n}.txt`) },
 	};

@@ -19,7 +19,7 @@
 //     Ryan, Nov 29, 2026, ThroughLine thread 708f03b5: "I want the main message an agent receives post-compact to match
 //     the output of the obsidian web clipper". The reader (tools/handoff-reader) is one child process started with the
 //     node that runs this program; this file writes the conversation for it, gives it the recorded sender of every
-//     message, waits for it up to a limit, and falls back to what code holds, with the reason, when it gives nothing.
+//     message, waits for it up to a limit, and says no reading was made, with the reason, when it gives nothing.
 //     A thread's first reading is of the whole conversation. Every later one is given the message the agent received
 //     at the compaction before, word for word, and everything since, and nothing older: Ryan, the same day, "I don't
 //     want the entire conversation processed again by a Terra agent. A Terra agent has already processed everything
@@ -286,7 +286,7 @@ export type LiveLedgerSettings = {
 	 * JEV replaces it.
 	 */
 	jev: boolean;
-	/** The handoff reader the compaction step starts; an empty string means none, and the account then carries what code holds. */
+	/** The handoff reader the compaction step starts; an empty string means none, and the message then says no reading was made. */
 	reader: string;
 	/** How long one model call of the reader may take, in seconds (the reader's --pass-timeout-ms). */
 	readerPassSeconds: number;
@@ -611,7 +611,7 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 	if (typeof module === "string") return off(module);
 	// Said once at start, so a missing reader is known before the first compaction needs it.
 	const reader = current().reader;
-	if (reader !== "" && !existsSync(reader)) options.log(`live ledger: the handoff reader is not at ${reader}; until it is, a compaction carries what code holds, without the reading of Ryan's re-entry template`);
+	if (reader !== "" && !existsSync(reader)) options.log(`live ledger: the handoff reader is not at ${reader}; until it is, the message after a compaction has no reading of the conversation with Ryan's re-entry template`);
 	const parts = build(module, current, options);
 	return {
 		extension: parts.extension,
@@ -1240,7 +1240,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	 * The conversation read with Ryan's re-entry template by the handoff reader: one child process, started with the
 	 * node that runs this program, that converts `jsonl`, makes the model call through the governed Pi launcher by its
 	 * absolute path, and writes the template filled out. Every way it can give nothing becomes a reason, never a thrown
-	 * error: the account then carries what code holds and says the reason.
+	 * error: the message then says no reading was made, and why.
 	 */
 	const readWithTemplate = async (
 		run: { dir: string; jsonl: string; messages: Received[]; note: string | undefined; title: string; source: string; from: number | null },

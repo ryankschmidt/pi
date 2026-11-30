@@ -967,8 +967,6 @@ test("the second and third compactions: the reader is given the whole message th
 	const folders = w.readerCalls().map((call) => call.args[call.args.indexOf("--out-dir") + 1]!);
 	assert.equal(new Set(folders).size, 4);
 	for (const folder of [folders[0]!, folders[1]!, folders[3]!]) assert.ok(existsSync(join(folder, "Reader-Prompt-Pass-1.txt")) && existsSync(join(folder, "Reentry.md")), folder);
-	// A reading that continues from a compaction leaves the reader's check of the later turns against that compaction's message in the same folder; the first reading has none.
-	assert.deepEqual([folders[0]!, folders[1]!, folders[3]!].map((folder) => existsSync(join(folder, "Checked-Against-The-Last-Compaction.md"))), [false, true, true]);
 	assert.equal(w.jev.seen.length, 0);
 });
 
@@ -1031,7 +1029,7 @@ test("a reader that does not answer is stopped at the limit the settings file gi
 test("with no reader on disk the agent starts, says so once, and a compaction goes on without a reading", async () => {
 	const missing = join(tmpdir(), "no-such-handoff-reader.js");
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400, reader: missing } });
-	assert.deepEqual(w.logs, [`live ledger: the handoff reader is not at ${missing}; until it is, a compaction carries what code holds, without the reading of Ryan's re-entry template`]);
+	assert.deepEqual(w.logs, [`live ledger: the handoff reader is not at ${missing}; until it is, the message after a compaction has no reading of the conversation with Ryan's re-entry template`]);
 	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
 	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
 	await w.compact();
