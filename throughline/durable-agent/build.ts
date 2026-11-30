@@ -6,8 +6,9 @@
 //
 // Writes into <out folder>, after emptying it:
 //   main.mjs            the program in one file: this folder's src/main.ts with the workspace packages' built dist and
-//                       node_modules, Photon's WebAssembly, and the reaper's own built source, which it starts with
-//                       `node -e`. A running program reads nothing from this folder after it starts.
+//                       node_modules, Photon's WebAssembly, the reaper's own built source, which it starts with
+//                       `node -e`, and Code Mode's QuickJS WebAssembly and worker module (src/codemode-sandbox.ts).
+//                       A running program reads nothing from this folder after it starts.
 //   pi/                 the coding agent's package.json, README.md and docs/ (the prompt names them, and the
 //                       coding agent reads its package.json as it loads; built-env.ts points it here)
 //   pi-durable/         Pi Durable's package.json, README.md and docs/ (the prompt names them)
@@ -112,7 +113,7 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 		write: false,
 	});
 	const wasm = readFileSync(require.resolve("@silvia-odwyer/photon/photon_rs_bg.wasm"));
-	const value = { commit, durableVersion: durable.version, reaperSource: reaper.outputFiles[0].text, photonWasm: wasm.toString("base64") };
+	const value = { commit, durableVersion: durable.version, reaperSource: reaper.outputFiles[0].text, photonWasm: wasm.toString("base64"), ...(await codemodeParts()) };
 	await esbuild.build({
 		...common(),
 		entryPoints: [join(PROGRAM, "src/main.ts")],
@@ -139,6 +140,22 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 	};
 	writeFileSync(join(out, "Build-Record.json"), `${JSON.stringify(record, null, 2)}\n`);
 	return record;
+}
+
+/**
+ * Code Mode's two parts that a one-file program cannot find beside itself: QuickJS's WebAssembly and the worker module
+ * each script runs in. src/codemode-sandbox.ts hands them to the codemode package through its `wasm` and `workerUrl` options.
+ */
+export async function codemodeParts(): Promise<{ quickjsWasm: string; codemodeWorkerSource: string }> {
+	const codemode = join(FORK, "packages/codemode");
+	const worker = await esbuild.build({
+		...common(),
+		entryPoints: [join(codemode, "dist/runtime/worker.js")],
+		define: { PI_DURABLE_BUILD: "undefined" },
+		write: false,
+	});
+	const wasm = readFileSync(createRequire(join(codemode, "package.json")).resolve("quickjs-wasi/quickjs.wasm"));
+	return { quickjsWasm: wasm.toString("base64"), codemodeWorkerSource: worker.outputFiles[0].text };
 }
 
 function common() {

@@ -16,7 +16,6 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createReadBudgetExtension } from "./read-budget.ts";
 import { createPhotonImages } from "@earendil-works/pi-durable/images";
@@ -43,6 +42,7 @@ import {
 	ModelRuntime,
 	SettingsManager,
 } from "./setup.ts";
+import { checkCodeMode, createCodeSandbox } from "./codemode-sandbox.ts";
 import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { storeReadCommand } from "./store-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
@@ -76,15 +76,17 @@ const { values } = parseArgs({
 // the store read-only, starts no agent and no other process.
 if (values["read-store"] !== undefined) process.exit(await storeReadCommand({ ...values, "read-store": values["read-store"] }));
 // `--check-components`: whether each shipped component this program loads at start would load (component-check.ts),
-// as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent. `claude_code` is the Claude Code
+// and whether Code Mode runs a script, as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent. `claude_code` is the Claude Code
 // version a Claude subscription request of this program announces, found by sending one request through the same
 // models and wiring the program hands the harness (below), caught before it leaves the machine; the build record takes
 // it from here (build.ts), and `ryan model check` reads it there.
 if (values["check-components"]) {
 	const result = await checkComponents(resolve(values.cwd ?? process.cwd()));
+	// One Code Mode script in this program's own sandbox: a build that cannot run one is refused here (codemode-sandbox.ts).
+	const codeMode = await checkCodeMode(BUILD);
 	const claudeCode = await claudeCodeFacts(await ModelRuntime.create()).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
-	process.stdout.write(`${JSON.stringify({ build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion }, ...result, claude_code: claudeCode })}\n`);
-	process.exit(result.ok && !("error" in claudeCode) ? 0 : 1);
+	process.stdout.write(`${JSON.stringify({ build: BUILD === undefined ? null : { commit: BUILD.commit, durable_version: BUILD.durableVersion }, ...result, ok: result.ok && codeMode.ok, code_mode: codeMode, claude_code: claudeCode })}\n`);
+	process.exit(result.ok && codeMode.ok && !("error" in claudeCode) ? 0 : 1);
 }
 if (!values.store || !values.agent?.trim()) {
 	process.stderr.write(
@@ -169,7 +171,7 @@ let readsUnavailable: string | undefined;
 // and search_history read it.
 const threads = new ConversationThreadMap();
 const threadOf = (conversationId: number) => threads.of(conversationId);
-const codeSandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
+const codeSandbox = createCodeSandbox(BUILD);
 const registryWith = (imageExtension: typeof images.extension) =>
 	createAgentRegistry(resources, storeDir, values.agent!, {
 		readsUnavailable: () => readsUnavailable,

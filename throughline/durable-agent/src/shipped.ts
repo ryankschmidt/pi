@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Values `build.ts` writes into a built program; undefined when the program runs from its source. */
-declare const PI_DURABLE_BUILD: { commit: string; durableVersion: string; reaperSource: string; photonWasm: string } | undefined;
+declare const PI_DURABLE_BUILD: { commit: string; durableVersion: string; reaperSource: string; photonWasm: string; quickjsWasm: string; codemodeWorkerSource: string } | undefined;
 
 /** What a built program was built from; undefined when the program runs from its source. */
 export const BUILD = typeof PI_DURABLE_BUILD === "undefined" ? undefined : PI_DURABLE_BUILD;
