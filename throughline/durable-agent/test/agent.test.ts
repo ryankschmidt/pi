@@ -1249,7 +1249,7 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	assert.equal(given.length, 1);
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "ryan", from: null }]);
 	await say("Carry on from where you left off.", "d3", ryan);
-	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\. Before any other work: read each document under READ THESE in full\./);
+	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. The account above replaced everything before the entries that follow it\. Before any other work: read each document under READ THESE in full \(a row that says the document is more than the guide: the parts your work needs\)\./);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);

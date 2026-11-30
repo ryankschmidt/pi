@@ -55,7 +55,7 @@
 // and 7).
 
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -302,7 +302,13 @@ export const DEFAULT_SETTINGS: LiveLedgerSettings = {
 	boundaryTokens: 500000,
 	boundaryFraction: 0.75,
 	modelBoundaryTokens: {},
-	keepRecentTokens: 20000,
+	// Ryan, Nov 29, 2026: "I don't want the 20,000 tokens kept word for word and given to an agent post compact if we're
+	// giving it the terra output." The reading, his last message whole and the agent's note carry the conversation, so the
+	// only thing kept word for word is the last message: Pi Durable keeps whole messages from the end until it has kept this
+	// many tokens, so 1 keeps exactly the newest message, and with it the result of a tool call that message made, which
+	// the model's API refuses to receive without the call. In a compaction that fires in the middle of a step, that is the
+	// step in progress.
+	keepRecentTokens: 1,
 	noteWindowTokens: 32768,
 	shapes: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/shape-adapter/corpus"),
 	corrections: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/calibration-adapter/corpus"),
@@ -329,7 +335,7 @@ const RULES: { [K in keyof LiveLedgerSettings]: { ok: (value: unknown) => boolea
 		ok: (v) => typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every(([key, n]) => key.length > 0 && isInteger(n, 1000)),
 		is: "an object of model names to integers of 1,000 or more",
 	},
-	keepRecentTokens: { ok: (v) => isInteger(v, 100), is: "an integer of 100 or more" },
+	keepRecentTokens: { ok: (v) => isInteger(v, 1), is: "an integer of 1 or more" },
 	noteWindowTokens: { ok: (v) => isInteger(v, 0), is: "an integer of 0 or more" },
 	shapes: { ok: (v) => typeof v === "string", is: "a string" },
 	corrections: { ok: (v) => typeof v === "string", is: "a string" },
@@ -1275,9 +1281,15 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		try {
 			const record = JSON.parse(readFileSync(join(out, "Reader-Run.json"), "utf8")) as { model: string; effort: string; turns: number; first_turn: string; last_turn: string; passes: unknown[]; continues_from?: string | null };
 			const entry = (turn: string) => Number(turn.replace(/^\D+/, ""));
+			const text = readFileSync(join(out, "Reentry.md"), "utf8");
+			// What is kept of a reading: what went in (the prompt as sent), what came out (Reentry.md, also the body of the
+			// message the store keeps) and how it ran (Reader-Run.json). The reader's other files repeat these: Handoff.md is
+			// Reentry.md under a header for /handoff, the answers files are the reading before it was put in the template's
+			// places, the index file is in Reentry.md, and the note and the sender facts are in the store.
+			for (const file of readdirSync(out)) if (!/^(Reader-Prompt-Pass-\d+\.txt|Reentry\.md|Reader-Run\.json)$/.test(file)) rmSync(join(out, file), { recursive: true, force: true });
 			return {
 				ok: true,
-				text: readFileSync(join(out, "Reentry.md"), "utf8"),
+				text,
 				model: `${record.model} at ${record.effort} effort`,
 				turns: record.turns,
 				firstEntry: entry(record.first_turn),
@@ -1335,12 +1347,22 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 					}
 				}
 				const agentId = (await api.snapshot(Binding, context))?.agentId ?? "";
+				// The thread's sidebar title is ThroughLine's and never reaches this program. A delegated thread's store id is a
+				// long launch id nobody can read, so it is named by the thread that started it, which the first message's recorded
+				// sender gives; any other thread by the start of its own id, as the sidebar's thread links show it.
+				const opener = messages.find((m) => m.kind === "message");
+				const short = (id: string) => { const bare = id.replace(/^pi-/, ""); return /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(bare) ? bare.slice(0, 8) : bare; };
+				const title = opener !== undefined && opener.by === "other-agent" && opener.from
+					? `A thread started by ThroughLine thread ${short(opener.from)}`
+					: agentId === "" ? "This thread's conversation" : `ThroughLine thread ${short(agentId)}`;
 				const template = await readWithTemplate(
-					{ dir, jsonl, messages, note: ledger.note?.words, title: agentId === "" ? "This thread's conversation" : `ThroughLine thread ${agentId}`, source: `Pi Durable store ${storeDir}, conversation ${Number(api.conversationId)}`, from: gathered.from },
+					{ dir, jsonl, messages, note: ledger.note?.words, title, source: `Pi Durable store ${storeDir}, conversation ${Number(api.conversationId)}`, from: gathered.from },
 					now,
 					context.abortSignal,
 				);
 				rmSync(jsonl, { force: true });
+				// A try that a kill or a restart ended left its own folder for this same entry; once a reading succeeded, they hold nothing.
+				if (template.ok) for (const name of readdirSync(readings)) if (name !== basename(dir) && (name === `through-entry-${newest}` || name.startsWith(`through-entry-${newest}-try-`))) rmSync(join(readings, name), { recursive: true, force: true });
 				if (!template.ok) log(`live ledger: no reading of the conversation was made at this compaction; ${template.reason}`);
 				const text = module.renderBoundary(ledger, {
 					reason: compaction.reason,
@@ -1388,7 +1410,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
 			if (!answeredAfter(Number(compaction.id))) {
-				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.";
+				return "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {

@@ -153,7 +153,9 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// What is left beside the store, in one folder a person can open: what the reader was sent and what it wrote. Not the conversation's entries again.
 	const kept = call.args[call.args.indexOf("--out-dir") + 1]!;
 	assert.match(kept, /\/store\/live-ledger-reader\/through-entry-\d+$/);
-	for (const file of ["Reader-Prompt-Pass-1.txt", "Reentry.md", "Reader-Answers.json", "Reader-Run.json", "turn-facts.json"]) assert.ok(existsSync(join(kept, file)), file);
+	// Only what went in, what came out and how it ran are kept; the reader's other files repeat them.
+	for (const file of ["Reader-Prompt-Pass-1.txt", "Reentry.md", "Reader-Run.json"]) assert.ok(existsSync(join(kept, file)), file);
+	for (const file of ["Handoff.md", "Reader-Answers.json", "Reader-Answers-Pass-1.json", "Turn-Index.json", "turn-facts.json"]) assert.ok(!existsSync(join(kept, file)), `${file} is removed`);
 	assert.ok(!existsSync(call.args[call.args.indexOf("--transcript") + 1]!) && !existsSync(join(kept, "session-md")), "the copy of the conversation made for the reader is removed");
 	// JEV's filing is switched on in this world (the retiring path), so its own reading list lines follow the record's.
 	assert.ok(account.includes("shape statements: not on this host"));
@@ -162,7 +164,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -899,7 +901,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const asked = w.requests.length;
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full. Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. The account above replaced everything before the entries that follow it. Before any other work: read each document under READ THESE in full (a row that says the document is more than the guide: the parts your work needs). Then tell me what jumps out at you and how this material maps to the work you are doing. Use your own words.");
 	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");
@@ -1739,6 +1741,6 @@ test("round 11: no source file of the add-on carries the word, as a word or insi
 	const files = ["src/live-ledger.ts", "src/setup.ts", "src/rewind.ts", "src/main.ts", "test/live-ledger.test.ts", "test/fixtures/live-ledger-world.ts", "test/fixtures/live-ledger-kill-program.ts", "test/rewind.test.ts"];
 	assert.deepEqual(files.flatMap((file) => withWord(readFileSync(join(root, file), "utf8"), WORD_NAMED).map((line) => `${file}: ${line}`)), []);
 	const set = await world({ settings: { boundaryTokens: 4000, boundaryFraction: 0.5, autoCompact: false } });
-	assert.deepEqual(set.ledger.boundary!(), { autoCompact: false, boundaryTokens: 4000, boundaryFraction: 0.5, modelBoundaryTokens: {}, keepRecentTokens: 20000 });
+	assert.deepEqual(set.ledger.boundary!(), { autoCompact: false, boundaryTokens: 4000, boundaryFraction: 0.5, modelBoundaryTokens: {}, keepRecentTokens: 1 });
 	assert.deepEqual(set.logs.filter((line) => line.startsWith("live ledger settings:")), []);
 });
