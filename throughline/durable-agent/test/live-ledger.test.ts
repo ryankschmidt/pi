@@ -190,7 +190,7 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	const results = (await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
 	const view = results.find((text) => text.startsWith("LIVE LEDGER · as of entry "))!;
 	assert.ok(view, results.join("\n---\n").slice(0, 400));
-	assert.ok(view.includes("A · STILL OPEN — asked for and not reported done"));
+	assert.ok(view.includes("STILL OPEN — asked for and not reported done"));
 	const facts = JSON.parse(view.split("\n").at(-1)!) as { context_tokens: number; note_asked_from: number; boundary_at: number; note_saved_chars: number };
 	assert.deepEqual([facts.note_asked_from, facts.boundary_at, facts.note_saved_chars], [50, 2250, 0]);
 	assert.ok(facts.context_tokens > 0);
@@ -454,7 +454,7 @@ test("ruling 1: with a broker that never answers, the next message is placed at 
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 	assert.ok(account.includes(MARK));
 	const lines = account.split("\n");
-	const at = lines.findIndex((line) => line.startsWith("I · NOT YET READ BY JEV — entries 1 to "));
+	const at = lines.findIndex((line) => line.startsWith("NOT YET READ BY JEV — entries 1 to "));
 	assert.ok(at > 0, account.slice(0, 600));
 	assert.deepEqual(lines.slice(at + 1, at + 4).map((line) => line.replace(/^\[entry \d+\] /, "")), ["Ryan: alpha: list the files.", "Ryan: beta: name the largest.", "Ryan: gamma: and the smallest."]);
 	// Closing does not wait for the broker.
@@ -760,7 +760,7 @@ test("ruling 5: a kill in the middle of a compaction (the account stored, the co
 	assert.ok(lines.includes("Ryan typed with this compact: check the tests before anything else"));
 	// The exact pending text: the run JEV did not answer, its message whole with its line break.
 	const second = userEntry(before, "Then tell me which is the largest.\nNever delete one.");
-	const at = lines.indexOf(`I · NOT YET READ BY JEV — entries ${pending[0]!.from} to ${pending[0]!.to}; messages whole, including the one you are working on`);
+	const at = lines.indexOf(`NOT YET READ BY JEV — entries ${pending[0]!.from} to ${pending[0]!.to}; messages whole, including the one you are working on`);
 	assert.ok(at > 0, account);
 	assert.deepEqual(lines.slice(at + 1, at + 3), [`[entry ${second}] Ryan: Then tell me which is the largest.`, "Never delete one."]);
 	// The resumed context: the account first, then the entries kept word for word.
@@ -1045,7 +1045,7 @@ test("round 8: a compaction carries the messages typed before the ledger began, 
 		const at = lines.indexOf(BEFORE(newest, earlierLines));
 		assert.ok(at > 0, account);
 		assert.deepEqual(lines.slice(at + 1, at + 4), earlierLines);
-		assert.ok(!account.includes("I · NOT YET READ BY JEV"), "they are not waiting to be read");
+		assert.ok(!account.includes("NOT YET READ BY JEV"), "they are not waiting to be read");
 		// No answer from before the ledger began was sent as the work to score a reading list against.
 		assert.equal(w.jev.seen.length, 0);
 		assert.ok(account.includes("no open work to score against"));

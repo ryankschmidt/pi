@@ -1086,7 +1086,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				if (kept !== undefined) return { summary: kept };
 				const read: Reader = (query, limit, cursor) => api.entries(query, limit, cursor, context);
 				const ledger = await aboveReset(read, Number(api.conversationId), ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context)));
-				// The committed ledger, and whole every message after it that no fold has read yet (section I of the account).
+				// The committed ledger, and whole every message after it that no fold has read yet (the account's NOT YET READ BY JEV section).
 				const { after, pendingEntries } = await tail(read, ledger);
 				// And whole every message typed before the ledger began on this thread, which JEV never reads.
 				const before = await earlier(read, ledger);
