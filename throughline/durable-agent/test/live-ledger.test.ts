@@ -164,7 +164,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -901,7 +901,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const asked = w.requests.length;
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");

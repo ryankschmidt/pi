@@ -1423,7 +1423,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// me what jumps out at you about them? How does the material map to the work you are doing?"
 				// And: "The lens is too important to hope it makes it into every list and hope the agent says what jumps out at it
 				// about it. I'm willing to bake it into the hidden message *and* main message".
-				return "[live ledger] Your context was compacted. You need to restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your readback list in full, and tell me what jumps out at you about them? How does the material map to the work you are doing? Read “Your Defensible Design Sucks” in full too, every time. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?";
+				// Ryan, Dec 1, 2026, 2:41 AM PST, thread 708f03b5, "Ship this:" — the text below, lens first. Two places were
+				// repaired as dictation: "the high fidelity context you must post" reads "you lost", and "lens in full too jumps out at
+				// you about it?" reads "lens in full. What jumps out at you about it?".
+				return "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {

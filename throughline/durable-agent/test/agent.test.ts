@@ -1122,7 +1122,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.equal(given.length, 1, "the reader was started once");
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given[0]!.facts[`E${line.id}`]?.speaker]), [["List the files in the store folder and say which is the largest.", "ryan"], ["Show me the ledger before you go on.", "ryan"]]);
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity you lost by doing this proper post boundary onboarding\./);
+	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
@@ -1249,7 +1249,7 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	assert.equal(given.length, 1);
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "ryan", from: null }]);
 	await say("Carry on from where you left off.", "d3", ryan);
-	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity you lost by doing this proper post boundary onboarding\. Read each document under your readback list in full, and tell me what jumps out at you about them\? How does the material map to the work you are doing\?/);
+	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);
