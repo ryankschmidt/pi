@@ -1426,6 +1426,8 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// Ryan, Dec 1, 2026, 2:41 AM PST, thread 708f03b5, "Ship this:" — the text below, lens first. Two places were
 				// repaired as dictation: "the high fidelity context you must post" reads "you lost", and "lens in full too jumps out at
 				// you about it?" reads "lens in full. What jumps out at you about it?".
+				// "gated" beside the main message's NO HOLD is on purpose; do not reconcile them. Ryan, Dec 1, 2026, 3:35 AM PST,
+				// thread 708f03b5: "this is no gap. Telling the agent their onboarded is gated but they may continue. It tells them there's eyes on them, and yeah, if they don't onboard properly, they will be stopped and their  work rejected. they can continue but I said gated on purpose to see what would happen in the wild".
 				return "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?";
 			}
 			const boundary = ledger.boundaries.at(-1);
