@@ -229,7 +229,8 @@ async function readOwner(store: string): Promise<Stored[]> {
 	}
 	return items;
 }
-const STORE_FILES = ["owner.lock", "owner-reads.v1", "store.sqlite", "store.sqlite-wal", "store.sqlite-shm"];
+// The program's own files; "telemetry" holds the harness's phase record the program writes as it runs (span-log.ts).
+const STORE_FILES = ["owner.lock", "owner-reads.v1", "store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "telemetry"];
 
 // Design brief 5, note B (build rounds 12 and 13): the agent answers reads on a socket its owner record names; each
 // connection carries one request; a read is fixed to the named conversation and its last entry at the first page.
