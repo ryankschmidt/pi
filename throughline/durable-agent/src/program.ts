@@ -36,6 +36,7 @@ import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
 import { type AddressedNow, type OwnerReads, type OwnerStatus, serveOwnerReads } from "./owner-read.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
+import { createSpanLog } from "./span-log.ts";
 import {
 	type Call,
 	CONVERSATION_METHODS,
@@ -290,7 +291,12 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		const storage = await openNodeSqliteStorage(join(options.storeDir, "store.sqlite"));
 		harness = await Harness.open(
 			storage,
-			{ ...options.harness, onReport: (report) => log(`durable report: ${report.kind} ${String(report.error)}`) },
+			{
+				// The harness's own phase record, beside the store (span-log.ts).
+				telemetry: createSpanLog(options.storeDir, log),
+				...options.harness,
+				onReport: (report) => log(`durable report: ${report.kind} ${String(report.error)}`),
+			},
 			context,
 		);
 		const opened = harness;

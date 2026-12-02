@@ -122,6 +122,12 @@ test("context usage follows the fork cutoff and falls after a real saved compact
 	assert.ok(before.usedTokens > usage.usedTokens);
 	await program.call("compact", { conversationId, wait: true });
 	assert.ok((await storedEntries(program, conversationId)).some(e => e.kind === "pi.compaction"));
+	// The span log beside the store says which compaction phases ran (span-log.ts). This fixture's beforeCompact hook gives
+	// the summary, as Live Ledger's does, so select places it and the summarize phase never runs.
+	const spans = (await readFile(join(store, "telemetry", "durable-spans.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { span?: string; metric?: string; attributes?: Record<string, unknown> });
+	const compaction = spans.filter((s) => s.span === "pi.durable.phase" && s.attributes?.["task.name"] === "pi.compaction").map((s) => `${String(s.attributes?.phase)}:${String(s.attributes?.outcome)}`);
+	assert.deepEqual(compaction, ["select:done"]);
+	assert.ok(spans.some((s) => s.metric === "pi.durable.tasks.active" && s.attributes?.task === "pi.compaction"), "the active-task counter is written too");
 	const after = await program.call("contextUsage", { conversationId }) as { usedTokens: number };
 	assert.ok(after.usedTokens < before.usedTokens, `${after.usedTokens} must be below ${before.usedTokens}`);
 	assert.deepEqual(await program.call("contextUsage", { conversationId: fork.conversationId }), usage);
