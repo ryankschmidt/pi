@@ -34,7 +34,8 @@ import { imageLimits, isAttachmentNote, prepareAttachedImages } from "./attachme
 import { Binding } from "./binding.ts";
 import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
-import { type AddressedNow, type OwnerReads, type OwnerStatus, serveOwnerReads } from "./owner-read.ts";
+import { type AddressedNow, type OwnerReads, type OwnerStatus, READ_LIMITS, serveOwnerReads } from "./owner-read.ts";
+import { openParentView } from "./parent-view.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import { createSpanLog } from "./span-log.ts";
 import {
@@ -274,7 +275,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 	async function startReads(addressed: AddressedNow, status: OwnerStatus): Promise<OwnerReads | undefined> {
 		let started: OwnerReads | undefined;
 		try {
-			started = await serveOwnerReads(options.storeDir, addressed, status, context);
+			started = await serveOwnerReads(options.storeDir, addressed, status, context, READ_LIMITS, (conversationId, readContext) => openParentView(harness!, conversationId as ConversationId, readContext));
 			await lock.setReads({ state: "ready", socket: started.socket });
 			return started;
 		} catch (error) {
@@ -321,7 +322,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		const follow = (next: Conversation) => {
 			if (followed?.id === next.id) return;
 			generation += 1;
-			reads?.abandon();
+			reads?.abandon(Number(next.id));
 			followed = next;
 		};
 		/** The program's status: the stdin `status` call and the read socket's `status` give these same fields. */
