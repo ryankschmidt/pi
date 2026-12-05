@@ -47,7 +47,7 @@ import {
 	type Extension,
 	GenerationTask,
 	hook,
-	runEndTask,
+	hookTask,
 	type ToolExecutionApi,
 	type ToolRegistration,
 	ToolTask,
@@ -351,7 +351,7 @@ function componentHooks(afterTools: { module: string; run: AfterTool }[], afterR
 					}
 				};
 	const task = afterRunTask(record);
-	if (record !== undefined) hooks.push(hook(GenerationTask, { afterRun: (run) => ({ tasks: [runEndTask(task, { first: Number(run.first), last: Number(run.last) })] }) }));
+	if (record !== undefined) hooks.push(hook(GenerationTask, { afterRun: (run) => ({ tasks: [hookTask(task, { first: Number(run.first), last: Number(run.last) })] }) }));
 	return { hooks, task };
 }
 

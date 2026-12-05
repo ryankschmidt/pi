@@ -1,5 +1,5 @@
 {
-  "purpose": "Independent advance approval records for stock-file growth; no approvals exist",
+  "purpose": "Independent advance approval records for stock-file growth and upstream pin transitions; each record binds its own measured baseline, scope and approver",
   "baseline": 0,
   "target": 0
 }

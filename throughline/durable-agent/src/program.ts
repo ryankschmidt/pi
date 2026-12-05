@@ -141,7 +141,7 @@ export async function admit(
 			const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
 			const seen = sender === undefined || requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
 			// The admission comes before this commit's own table write.
-			const id = await conversation.submit(tx, draft);
+			const id = await conversation.admit(tx, draft);
 			if (sender !== undefined && seen === undefined) {
 				await tx.appendEntry(conversation.id, {
 					kind: SENDER_ENTRY,

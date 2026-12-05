@@ -1,0 +1,11 @@
+{
+  "schema": "throughline.upstream-pin-transition.v1",
+  "requested_by": "Pi upgrade fork 0a04b29c",
+  "approved_by": "Pi Durable independent review delegate e1c0771c-9916-4a8e-a96a-5ccef8d39dac",
+  "reason": "Approve only the pin transition carrying the existing two-line schemaStep mount in packages/durable/src/storage/sqlite/storage.ts, with at most one stock-file difference and the zero-edit target unchanged. Independent enumeration and whole-blob reconstruction of staged tree 45869f809eea840f1063fd4254226ec8b5a93e91 establish that the sole stock delta is the same option and default-preserving dispatch carried at the prior pin. Upstream 1.8.0's inspected public SQLite storage open unconditionally runs migration, which attempts a write even on an existing schema, while its constructor is private; the fork-owned reader uses the public read-only database adapter and a read-only current-schema check. No equivalent public read-only storage open was found in the inspected release. This approval does not cover additional stock edits, the full upgrade, observer behavior, migration safety, installation, or consumer acceptance. The approval and final manifest change the staged tree; the unchanged governing checks must remeasure the final candidate. Independent evidence and limitations: pin-rebind/Decision.md.",
+  "from_pin": "b4afdddf44e059c67ccf5097e5317d913521b470",
+  "to_pin": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+  "merge_parent": "f64452f24e07323214415709e94365dbdd26899b",
+  "max_count": 1,
+  "approved_at": "2026-12-05T01:43:33Z"
+}

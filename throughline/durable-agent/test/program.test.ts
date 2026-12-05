@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Cursor } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type AgentProgram, startProgram } from "../src/client.ts";
 import { ENGINE, PROTOCOL_VERSION } from "../src/protocol.ts";
 
@@ -624,14 +627,20 @@ async function submitOnly(program: AgentProgram, content: string, requestId: str
 }
 const witnessLines = async (cwd: string) =>
 	existsSync(join(cwd, "witness.txt")) ? (await readFile(join(cwd, "witness.txt"), "utf8")).split("\n").filter(Boolean) : [];
-/** The store's tool tasks, read after the program stopped. The store keeps each task kind JSON-encoded. */
-function toolTasks(store: string): { status: string; restarts: number }[] {
-	const db = new DatabaseSync(join(store, "store.sqlite"), { readOnly: true });
+/** The stopped program's tool tasks, through the storage API rather than its private column encoding. */
+async function toolTasks(store: string): Promise<{ status: string; restarts: number }[]> {
+	const storage = await openNodeSqliteStorage(join(store, "store.sqlite"));
 	try {
-		const rows = db.prepare("select status, record from tasks where kind = json_quote('pi.tool') order by id").all() as { status: string; record: string }[];
-		return rows.map((row) => ({ status: row.status, restarts: (JSON.parse(row.record) as { restarts?: number }).restarts ?? 0 }));
+		const tasks: { status: string; restarts: number }[] = [];
+		let cursor: Cursor | undefined;
+		do {
+			const page = await storage.scanTasks({ kind: "pi.tool", order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+			tasks.push(...page.items.map((task) => ({ status: task.state.status, restarts: task.restarts ?? 0 })));
+			cursor = page.next;
+		} while (cursor !== undefined);
+		return tasks;
 	} finally {
-		db.close();
+		await storage.close(BACKGROUND_CONTEXT);
 	}
 }
 
@@ -648,7 +657,7 @@ test("(a) closing the input while an approval waits stops the program at once; t
 	assert.equal(typeof waiting[0]!.title, "string");
 	first.child.stdin?.end();
 	assert.equal(await first.exited, 0, first.stderr());
-	assert.deepEqual(toolTasks(store), [{ status: "pending", restarts: 0 }], "a close puts the call back without a restart");
+	assert.deepEqual(await toolTasks(store), [{ status: "pending", restarts: 0 }], "a close puts the call back without a restart");
 	const second = startApprovals(store, cwd);
 	const again = nextQuestion(second);
 	await second.hello;
@@ -671,7 +680,7 @@ test("(b) a SIGTERM is a close: six in a row (past the restart limit) count no r
 		assert.equal((await asked).key, "call-b");
 		program.child.kill("SIGTERM");
 		assert.equal(await program.exited, 0, program.stderr());
-		assert.deepEqual(toolTasks(store), [{ status: "pending", restarts: 0 }], `cycle ${cycle}`);
+		assert.deepEqual(await toolTasks(store), [{ status: "pending", restarts: 0 }], `cycle ${cycle}`);
 	}
 	const last = startApprovals(store, cwd);
 	const asked = nextQuestion(last);
@@ -697,7 +706,7 @@ test("(c) aborting the run while an approval waits ends it and the tool never ru
 	assert.deepEqual(await program.call("answer", { key: "call-c", answer: "accept" }), { matched: false }, "nothing asks any more");
 	await program.call("drain");
 	await program.exited;
-	assert.deepEqual(toolTasks(store).map((task) => task.status), ["terminal"]);
+	assert.deepEqual((await toolTasks(store)).map((task) => task.status), ["terminal"]);
 });
 
 test("(d) a decision stored before a crash is kept: the restarted program does not ask again and the tool runs once", async () => {

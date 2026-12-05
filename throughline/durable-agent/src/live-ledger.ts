@@ -80,7 +80,7 @@ import {
 	hook,
 	type JsonObject,
 	ResetEntry,
-	runEndTask,
+	hookTask,
 	type TaskId,
 	type TaskRuntime,
 	type ToolExecutionApi,
@@ -1307,7 +1307,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		beforeCompact: async (compaction, api, context) => {
 			try {
 				const kept = await api.memo<string>(ACCOUNT_MEMO, context);
-				if (kept !== undefined) return { summary: kept };
+				if (kept !== undefined) return { kind: "summary", summary: kept };
 				const now = current();
 				const read: Reader = (query, limit, cursor) => api.entries(query, limit, cursor, context);
 				const ledger = await aboveReset(read, Number(api.conversationId), ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context)));
@@ -1379,7 +1379,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 					cwd: options.cwd,
 					lens,
 				});
-				return { summary: await api.memo<string>(ACCOUNT_MEMO, text, context) };
+				return { kind: "summary", summary: await api.memo<string>(ACCOUNT_MEMO, text, context) };
 			} catch (error) {
 				// Pi Durable then writes its own summary, as without Live Ledger; the fold records the boundary as not Live Ledger's.
 				log(`live ledger: the account was not written, Pi Durable writes its own summary: ${message(error)}`);
@@ -1394,7 +1394,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		return now.autoCompact ? boundaryLine(model, now) : model.contextWindow - DURABLE_RESERVE;
 	};
 	const generationHook = hook(GenerationTask, {
-		afterRun: (run) => ({ tasks: [runEndTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
+		afterRun: (run) => ({ tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
 		beforeRequest: async (request, api, context) => {
 			try {
 				const text = await ask(request.messages, api, context);

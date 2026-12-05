@@ -9,7 +9,7 @@ models.setProvider(faux.provider);
 const model = faux.getModel();
 faux.setResponses(Array.from({ length: 12 }, () => fauxAssistantMessage("done")));
 const registry = createRegistry();
-registry.install({ name: "summary", hooks: [hook(CompactionTask, { beforeCompact: () => ({ summary: "Earlier work retained." }) })] });
+registry.install({ name: "summary", hooks: [hook(CompactionTask, { beforeCompact: () => ({ kind: "summary", summary: "Earlier work retained." }) })] });
 process.exit(await runProgram({
   storeDir: process.argv[2]!, agentId: "test-agent",
   initialAgent: { model: { provider: model.provider, modelId: model.id } },
