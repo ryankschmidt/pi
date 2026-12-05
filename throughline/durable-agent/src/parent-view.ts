@@ -5,6 +5,7 @@ import type { WatchEnd } from "@earendil-works/chord/watch";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ConversationId, ConversationView, Harness, Observer, TaskGraph } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode";
+import { WorkTask } from "./work.ts";
 
 type ApplicationData = { present: boolean; valueCount: number; revision: number };
 type TaskState = { status: string; waitingOn: number[] };
@@ -23,7 +24,7 @@ export type ParentView = {
 };
 
 const entryKinds = new Set(["pi.user", "pi.assistant", "pi.tool-result", "pi.system", "pi.reset", "pi.compaction", "pi.context"]);
-const taskKinds = new Set(["pi.generation", "pi.tool", "pi.compaction"]);
+const taskKinds = new Set(["pi.generation", "pi.tool", "pi.compaction", WorkTask.definition.name]);
 const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const count = (v: unknown): number => Array.isArray(v) ? v.length : 0;
 const number = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : 0;

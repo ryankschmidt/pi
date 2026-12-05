@@ -35,6 +35,7 @@ import {
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createBashTool, createEditTool, createReadTool, createWriteTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { packageFilesDir, SHIPPED_SHOW_ME, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
+import { createWorkExtension } from "./work.ts";
 
 export { ModelRuntime, SettingsManager };
 
@@ -420,6 +421,7 @@ export function createAgentRegistry(
 		})],
 	}));
 	registry.install(createPiPrompt(resources, storeDir, extra.readsUnavailable, extra.threadOf));
+	registry.install(createWorkExtension());
 	for (const extension of extra.after ?? []) registry.install(extension);
 	return registry;
 }

@@ -38,6 +38,8 @@ import { type AddressedNow, type OwnerReads, type OwnerStatus, READ_LIMITS, serv
 import { openParentView } from "./parent-view.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import { createSpanLog } from "./span-log.ts";
+import { initializeConversationWork, initializeExistingWork } from "./work.ts";
+import { observeWork, type WorkObservation } from "./work-observation.ts";
 import {
 	type Call,
 	CONVERSATION_METHODS,
@@ -247,6 +249,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 
 	let harness: Harness | undefined;
 	let reads: OwnerReads | undefined;
+	let workObservation: WorkObservation | undefined;
 	const watches = new Map<string, ConversationWatch>();
 	let stopping: Promise<number> | undefined;
 
@@ -261,6 +264,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			for (const watch of watches.values()) await watch.stop().catch(() => undefined);
 			watches.clear();
 			await reads?.close();
+			workObservation?.close();
 			if (harness) await harness.close(context);
 			await lock.release();
 			return finish(code);
@@ -290,12 +294,16 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 
 	try {
 		const storage = await openNodeSqliteStorage(join(options.storeDir, "store.sqlite"));
+		const telemetry = options.harness.telemetry ?? createSpanLog(options.storeDir, log);
 		harness = await Harness.open(
 			storage,
 			{
-				// The harness's own phase record, beside the store (span-log.ts).
-				telemetry: createSpanLog(options.storeDir, log),
 				...options.harness,
+				telemetry,
+				conversationCreated: async (tx, conversation) => {
+					await initializeConversationWork(tx, conversation);
+					await options.harness.conversationCreated?.(tx, conversation);
+				},
 				onReport: (report) => log(`durable report: ${report.kind} ${String(report.error)}`),
 			},
 			context,
@@ -334,6 +342,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				scheduling: inspection.scheduling,
 				liveTasks: inspection.tasks.length,
 				openSubmissions: inspection.submissions.length,
+				work: { observedConversations: workObservation?.conversations ?? 0, graphObserved: workObservation?.graphObserved ?? false, commitsObserved: workObservation?.commitsObserved ?? false, telemetryErrors: workObservation?.telemetryErrors ?? 0 },
 			};
 		};
 		// The read socket's `status` (Interface-Owner-Status.md): the status above, the named conversation's live document
@@ -401,6 +410,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		await options.beginLedger?.(opened, context).catch((error: unknown) => log(`live ledger: ${error instanceof Error ? error.message : String(error)}`));
 		// A kill can leave Live Ledger's file behind its document; it is written again here, before anything resumes.
 		await options.syncThreadFile?.(opened, context).catch((error: unknown) => log(`thread file: ${error instanceof Error ? error.message : String(error)}`));
+		const workConversations = await initializeExistingWork(opened, context);
+		workObservation = await observeWork(opened, workConversations, telemetry, context, log);
 		opened.resume();
 
 		send({
@@ -735,11 +746,32 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		// A signal is a close too: Durable puts a waiting call back to pending without counting a restart.
 		if (options.stop?.aborted) void stop(EXIT.ok);
 		options.stop?.addEventListener("abort", () => void stop(EXIT.ok), { once: true });
+		// Shutdown uses fresh native ownership facts, not the health or last value of a diagnostic observer.
+		const foregroundWork = async (inspection: Awaited<ReturnType<Harness["inspect"]>>): Promise<boolean> => {
+			const tasks = new Map(inspection.tasks.map(({ record }) => [Number(record.id), record]));
+			const conversations = new Set(inspection.tasks.filter(({ record }) => record.owner === undefined && !record.background).map(({ record }) => record.conversationId));
+			const owners = await opened.commit(async (tx) => {
+				const result = new Map<ConversationId, TaskId>();
+				for (const id of conversations) { const owner = (await tx.conversation(id))?.owner; if (owner !== undefined) result.set(id, owner.taskId); }
+				return result;
+			}, context);
+			return inspection.tasks.some(({ record }) => {
+				let task = record;
+				while (!task.background) {
+					const owner = task.owner ?? owners.get(task.conversationId);
+					const parent = owner === undefined ? undefined : tasks.get(Number(owner));
+					if (parent === undefined) return true;
+					task = parent;
+				}
+				return false;
+			});
+		};
 		const closeBetweenTurns = async () => {
 			log("a new build was shipped: closing once between turns");
 			while (!stopping) {
 				const inspection = await opened.inspect(context);
-				if (inspection.submissions.length === 0 && inspection.tasks.every((task) => task.record.background)) {
+				// A background boundary covers its child tasks and owned conversations, not only the flagged root.
+				if (inspection.submissions.length === 0 && !(await foregroundWork(inspection))) {
 					log("between turns: closing so the next turn starts on the new build");
 					void stop(EXIT.ok);
 					return;

@@ -30,6 +30,7 @@ import { checkComponents, loadedAtStart } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
 import { loadLiveLedger } from "./live-ledger.ts";
+import { WORK_TOOL_NAMES } from "./work.ts";
 import { EXIT, runProgram } from "./program.ts";
 import {
 	AgentResources,
@@ -138,9 +139,8 @@ if (liveLedger.boundary !== undefined) {
 	const ignored = ignoredCompactionKeys(settings);
 	if (ignored.length > 0) log(`live ledger sets where the context is compacted; these pi settings are set and not read: ${ignored.join(", ")}`);
 }
-// Tools approvals pass like read: the read-only image tools, search_history, and Live Ledger's two, which write nothing
-// but the agent's own ledger document.
-const readOnlyTools = [...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL, ...liveLedger.readOnlyTools, "file_query", "codemode"]; // Nested calls still pass their own approval hook.
+// Native work and ledger tools change only the conversation's own state; like read, they need no external-effect approval.
+const readOnlyTools = [...READ_ONLY_IMAGE_TOOLS, SEARCH_HISTORY_TOOL, ...liveLedger.readOnlyTools, ...WORK_TOOL_NAMES, "file_query", "codemode"]; // Nested calls still pass their own approval hook.
 approvals.readOnly = new Set(readOnlyTools);
 // The first SIGTERM or SIGINT closes the program as closing stdin does; a second one ends it outright.
 const stop = new AbortController();
