@@ -55,13 +55,14 @@
 // and 7).
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -85,6 +86,7 @@ import {
 	type TaskRuntime,
 	type ToolExecutionApi,
 	type Tx,
+	type YieldDecision,
 } from "@earendil-works/pi-durable";
 import { isAttachmentNote } from "./attachments.ts";
 import { Binding } from "./binding.ts";
@@ -480,10 +482,38 @@ function foldTask(pass: (pass: number, runtime: FoldRuntime, context: Context) =
 	});
 }
 
+type KeepWorking = { compaction: number; words: string };
+type KeepRuntime = TaskRuntime<KeepWorking, { phase: "keep" }, YieldDecision, object>;
+/**
+ * `liveledger.keep-working`: the task the first answer after an automatic compaction asks for. Its one commit stores who
+ * sends the next message and completes with it, and Pi Durable then continues the same run on that message. A task and
+ * not the hook's own continuation, because only a commit can store the sender, and a message this program writes is
+ * never left for a reader to take as someone's typing.
+ */
+function keepWorkingTask(keep: (input: KeepWorking, runtime: KeepRuntime, context: Context) => Promise<void>) {
+	return defineTask<KeepWorking, { phase: "keep" }, YieldDecision>({
+		name: "liveledger.keep-working",
+		version: 1,
+		initial: () => ({ phase: "keep" }),
+		phases: { keep: (running, runtime, context) => keep(running.input, runtime, context) },
+		abort: async (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }) as const, context),
+	});
+}
+/**
+ * What the agent is sent once its answer to the onboarding question is saved. The hold line is the account's own, as the
+ * agent received it. Chosen by an agent, not dictated by Ryan (design note of Dec 5, 2026, Linear WCC-462).
+ */
+const keepWorkingWords = (hold: string | undefined): string =>
+	`[live ledger] Your answer is saved. ${hold === undefined ? "This compaction was automatic, so nothing holds you." : `The account you were given says: "${hold}" You have answered.`} Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.`;
+/** The sender stored with that message: the program, never a person. Live Ledger lists it as the system's. */
+const KEEP_WORKING_SENDER: SubmitSender = { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null };
+/** How that sender record's request id begins; the compaction's entry follows. */
+const KEEP_WORKING_REQUEST = "live-ledger:keep-working:";
+
 export type LiveLedger = {
 	/**
 	 * Always named `live-ledger`, so stored conversations resolve it after a restart. When Live Ledger is not running
-	 * it has no hook and no tool; its two task names are still defined, as tasks that end at once.
+	 * it has no hook and no tool; its task names are still defined, as tasks that end at once.
 	 */
 	extension: Extension;
 	/**
@@ -596,8 +626,9 @@ export async function loadLiveLedger(options: LiveLedgerOptions): Promise<LiveLe
 		options.log(missing);
 		const start = startTask(async (_run, runtime, context) => runtime.commit(() => done, context));
 		const fold = foldTask(async (_pass, runtime, context) => runtime.commit(() => done, context));
+		const keepWorking = keepWorkingTask(async (_input, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: {} } }) as const, context));
 		return {
-			extension: defineExtension({ name: EXTENSION_NAME, tasks: [start, fold] }),
+			extension: defineExtension({ name: EXTENSION_NAME, tasks: [start, fold, keepWorking] }),
 			boundary: undefined,
 			syncFile: undefined,
 			begin: undefined,
@@ -1002,6 +1033,18 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				},
 			);
 			const ctx = { cwd: agentCwd, exists: isFile, accounts };
+			// The message this program writes after an automatic compaction (keepWorking, below) is nobody's ask: the fold
+			// neither files it nor takes it for the start of a run. It is told by its sender record, which is stored just
+			// before it and so is always read first, not by its words.
+			const ownMessages = new Set<string>();
+			const liteOf = (entries: readonly EntryRecord[]): Lite[] => {
+				for (const entry of entries) {
+					const data = entry.kind === "throughline.sender" ? (entry.data as { requestId?: unknown; textSha256?: unknown } | undefined) : undefined;
+					if (typeof data?.requestId === "string" && data.requestId.startsWith(KEEP_WORKING_REQUEST) && typeof data.textSha256 === "string") ownMessages.add(data.textSha256);
+				}
+				const kept = ownMessages.size === 0 ? entries : entries.filter((entry) => !(entry.kind === "pi.user" && ownMessages.has(createHash("sha256").update(entryText(entry)).digest("hex"))));
+				return kept.map(lite);
+			};
 
 			/** Records a run without asking JEV: its place in order, its code facts, and a pending record with its senders (rule 15). */
 			const record = async (group: Group): Promise<void> => {
@@ -1018,7 +1061,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				let buffer = carried;
 				for await (const page of readPages(read, (buffer.at(-1)?.id ?? ledger.processedThrough) + 1, upTo)) {
 					await placeSenders(sendersIn(page));
-					buffer.push(...page.map(lite));
+					buffer.push(...liteOf(page));
 					// Every group but the last is complete: a later entry cannot change where an earlier run ended.
 					const groups = module.splitRuns(buffer, null);
 					for (const group of groups.slice(0, -1)) await record(group);
@@ -1039,7 +1082,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				carried = await walk(carried, run.first - 1);
 				const own = await readRange(read, (carried.at(-1)?.id ?? ledger.processedThrough) + 1, run.last);
 				await placeSenders(sendersIn(own));
-				const groups = module.splitRuns([...carried, ...own.map(lite)], { first: run.first, answer: run.answer });
+				const groups = module.splitRuns([...carried, ...liteOf(own)], { first: run.first, answer: run.answer });
 				carried = [];
 				for (const group of groups) {
 					if (run !== newest || unanswered || !jev) {
@@ -1059,7 +1102,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			if (!unanswered && jev) {
 				for (const pending of [...ledger.pending].sort((a, b) => a.run - b.run)) {
 					if (sentChars >= CATCH_UP_CHARS) break;
-					const run = (await readRange(read, pending.from, pending.to)).map(lite);
+					const run = liteOf(await readRange(read, pending.from, pending.to));
 					// Rule 15: a pending run's final answer is its last assistant entry with a text block that is not blank.
 					const answer = run.findLast((entry) => entry.kind === "pi.assistant" && entry.texts.some((text) => text.trim().length > 0))?.id ?? null;
 					const own = Object.fromEntries(Object.entries(pending.senders).map(([entry, who]) => [Number(entry), who]));
@@ -1393,7 +1436,52 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const now = current();
 		return now.autoCompact ? boundaryLine(model, now) : model.contextWindow - DURABLE_RESERVE;
 	};
+	// Ryan, Nov 30, 2026, thread 708f03b5, entry 3605: "If it's automatic compacting, we can keep trying where the agent keeps
+	// moving and doesn't have to stop." The account says so ("NO HOLD ... answer the question first, then keep working"),
+	// and in his environment the answer still ended the turn: of 7 automatic compactions read on Dec 4, 2026, the 6 with a
+	// finished answer all stopped there until someone wrote to the agent (Linear WCC-462). A final answer ends a run, and
+	// the question is the last thing the model was sent. So the first answer after an automatic compaction asks for the
+	// task that continues the run. It can happen once for a compaction: after it the answer is a stored entry, and a later
+	// answer is not the first. A compaction Ryan asked for with /compact holds, as its account says, and is left alone.
+	const keepWorking = keepWorkingTask(async (input, runtime, context) => {
+		await runtime.commit(async (tx) => {
+			await tx.appendEntry(runtime.conversationId, {
+				kind: "throughline.sender",
+				data: { requestId: `${KEEP_WORKING_REQUEST}${input.compaction}`, submissionId: 0, textSha256: createHash("sha256").update(input.words).digest("hex"), sender: KEEP_WORKING_SENDER },
+			});
+			return { status: "terminal", outcome: { status: "completed", result: { continue: input.words } } } as const;
+		}, context);
+	});
+	async function firstAnswerAfterAutomatic(answer: AssistantMessage, api: HookApi, context: Context): Promise<KeepWorking | undefined> {
+		// The same compaction, found the same way, as the one `ask` puts the onboarding question after.
+		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
+		const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
+		if (compaction === undefined) return undefined;
+		// Pi Durable's own record of why it compacted. A reason this code does not know ends the run as before.
+		const reason = (compaction.data as { reason?: unknown } | undefined)?.reason;
+		if (reason !== "threshold" && reason !== "overflow") return undefined;
+		if (recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry))) return undefined;
+		// An account too large for the room under the line is compacted again at the next request. Following each of those
+		// compactions would start the reader and the model again without end, so a compaction that comes after this
+		// program's last such message with no tool result in between is left to end the run, as every compaction did before.
+		const before = recent.filter((entry) => Number(entry.id) < Number(compaction.id));
+		const last = before.find((entry) => entry.kind === "throughline.sender" && String((entry.data as { requestId?: unknown } | undefined)?.requestId ?? "").startsWith(KEEP_WORKING_REQUEST));
+		if (last !== undefined && !before.some((entry) => entry.kind === "pi.tool-result" && Number(entry.id) > Number(last.id))) return undefined;
+		// The answer being given is not a stored entry yet; the same 400 characters decide whether it is one.
+		if (answer.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0) < 400) return undefined;
+		const hold = entryText(compaction).split("\n").map((line) => line.trim()).find((line) => line.startsWith("NO HOLD"));
+		return { compaction: Number(compaction.id), words: keepWorkingWords(hold) };
+	}
 	const generationHook = hook(GenerationTask, {
+		onYield: async (answer, api, context) => {
+			try {
+				const keep = await firstAnswerAfterAutomatic(answer, api, context);
+				return keep === undefined ? undefined : { kind: "tasks", tasks: [hookTask(keepWorking, keep)] };
+			} catch (error) {
+				log(`live ledger: an answer after a compaction was left to end its run: ${message(error)}`);
+				return undefined;
+			}
+		},
 		afterRun: (run) => ({ tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
 		beforeRequest: async (request, api, context) => {
 			try {
@@ -1502,7 +1590,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		},
 	});
 
-	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook], tasks: [start, fold] });
+	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook], tasks: [start, fold, keepWorking] });
 	const carryToFork = async (harness: Harness, from: ConversationId, at: number, context: Context) => {
 		const now = (await harness.snapshot(doc, from, context)) as JsonObject | undefined;
 		const through = now === undefined ? undefined : (now as { processedThrough?: unknown }).processedThrough;

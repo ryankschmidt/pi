@@ -193,6 +193,93 @@ test("an answer after a compaction that JEV reads as a repeat is asked for once 
 	assert.equal(lastText(w.requests[third]!), "and again");
 });
 
+/** A file one read of which is 2,375 tokens to the faux model: 9,500 characters. */
+const bigFile = (w: World): string => {
+	const big = join(w.tmp, "big.txt");
+	writeFileSync(big, "word ".repeat(1900));
+	return big;
+};
+/**
+ * The faux model reads the file again and again, so its context passes its boundary line in the middle of the run
+ * and Pi Durable compacts there. Once Live Ledger has written to it, it answers with `answer`.
+ */
+const readsPastTheLine = (w: World, answer: string = LONG): void => {
+	const big = bigFile(w);
+	for (let i = 0; i < 8; i++) w.script.push((transcript) => (lastText(transcript.messages).startsWith("[live ledger]") ? fauxAssistantMessage(answer) : fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" })));
+};
+const ASKED = "[live ledger] Your context was compacted. ";
+const KEEP_WORKING = '[live ledger] Your answer is saved. The account you were given says: "NO HOLD — this compaction was automatic: answer the question first, then keep working." You have answered. Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.';
+
+// Ryan, Nov 30, 2026, thread 708f03b5: "If it's automatic compacting, we can keep trying where the agent keeps moving and doesn't have to stop."
+test("after an automatic compaction the answer to the onboarding question does not end the run: it goes on once, on a message recorded as the system's", async () => {
+	// A window the account fits in with room to spare, as on every real model: the line is at 9,000 of 12,000 tokens.
+	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
+	readsPastTheLine(w);
+	const first = w.requests.length;
+	const settled = await w.say("Read big.txt until you know its last word.");
+	w.script.length = 0;
+	const entries = await w.entries();
+	assert.equal(entries.filter((entry) => entry.kind === "pi.compaction").length, 1, "the reads carried the run past the line and Pi Durable compacted, once");
+	const at = entries.findIndex((entry) => entry.kind === "pi.compaction");
+	const compaction = entries[at]!;
+	assert.equal((compaction.data as { reason?: string }).reason, "threshold", "an automatic compaction, by Pi Durable's own record");
+	const account = textOf(compaction);
+	assert.ok(account.includes(MARK) && account.includes("\nNO HOLD — this compaction was automatic: answer the question first, then keep working."), account.slice(-300));
+	// The onboarding question comes in the middle of the run; its answer is followed by one more request, the work going on.
+	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
+	assert.ok(asked > first, "the question was asked after the reads, in the same run");
+	assert.equal(w.requests.length, asked + 2, "the answer did not end the run");
+	assert.equal(lastText(w.requests[asked + 1]!), KEEP_WORKING, "the next request ends with the message, and no question is asked again");
+	// After the compaction: the answer, who sends the next message, the message, and the answer the run ends on.
+	const after = entries.slice(at + 1).filter((entry) => ["pi.assistant", "pi.user", "throughline.sender"].includes(entry.kind));
+	assert.deepEqual(after.map((entry) => entry.kind), ["pi.assistant", "throughline.sender", "pi.user", "pi.assistant"]);
+	assert.equal(textOf(after[2]), KEEP_WORKING);
+	const record = after[1]!.data as { textSha256?: string; sender?: unknown };
+	assert.equal(record.textSha256, textSha256(KEEP_WORKING), "the record carries the hash Live Ledger and the session command join a message to its sender by");
+	assert.deepEqual(record.sender, { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null });
+	assert.equal(settled.status, "done");
+	assert.deepEqual(w.reports, [], "nothing was reported by the hook or its task");
+	// JEV's filing is switched on in this world (the retiring path): the message is nobody's ask, and is not filed as one.
+	assert.deepEqual((await w.doc()).items.filter((item) => item.words.includes("[live ledger]")), []);
+	assert.equal((await w.doc()).runs, 1, "one run, not two");
+	// Once for a compaction: the next message is answered as any other, and no second message is written.
+	const next = w.requests.length;
+	await w.say("And the first word?");
+	assert.equal(w.requests.length, next + 1);
+	assert.equal(lastText(w.requests[next]!), "And the first word?");
+	assert.equal((await w.entries()).filter((entry) => entry.kind === "pi.user" && textOf(entry) === KEEP_WORKING).length, 1);
+});
+
+test("after an automatic compaction a short text is not the answer: the run ends on it as before, and the question is asked again", async () => {
+	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
+	readsPastTheLine(w, "Read.");
+	const first = w.requests.length;
+	await w.say("Read big.txt until you know its last word.");
+	w.script.length = 0;
+	assert.equal(((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!.data as { reason?: string }).reason, "threshold");
+	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
+	assert.equal(w.requests.length, asked + 1, "the run ended on the short text");
+	assert.ok(!(await w.entries()).some((entry) => textOf(entry).includes("[live ledger]")), "no message was written");
+	const next = w.requests.length;
+	await w.say("Go on.");
+	assert.ok(lastText(w.requests[next]!).startsWith(ASKED), "the question is still owed an answer");
+});
+
+test("an account too large for the room under the line: the compaction that follows the message at once ends the run, so nothing loops", async () => {
+	// A window of 3,000 tokens: the account, the answer and the message together pass the line of 2,250 again.
+	const w = await world({ settings: { keepRecentTokens: 400 } });
+	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: bigFile(w) }), { stopReason: "toolUse" }));
+	const first = w.requests.length;
+	const settled = await w.say("Read big.txt and tell me its last word.");
+	const entries = await w.entries();
+	const kinds = entries.slice(entries.findIndex((entry) => entry.kind === "pi.compaction")).filter((entry) => ["pi.compaction", "pi.assistant", "pi.user", "throughline.sender"].includes(entry.kind)).map((entry) => entry.kind);
+	assert.deepEqual(kinds, ["pi.compaction", "pi.assistant", "throughline.sender", "pi.user", "pi.compaction", "pi.assistant"], "the second compaction came with no work between, and its answer ended the run");
+	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && textOf(entry) === KEEP_WORKING).length, 1, "the message was written once");
+	assert.equal(w.requests.length, first + 3);
+	assert.ok(lastText(w.requests[first + 2]!).startsWith(ASKED));
+	assert.equal(settled.status, "done");
+});
+
 test("(f) the agent is asked for a note near the boundary line, ledger_note saves it, and it is in the next account byte for byte", async () => {
 	// Asked from 2,200 tokens before the boundary line of 2,250 (75 percent of 3,000): from a context of 50 tokens.
 	const w = await world({ settings: { keepRecentTokens: 400, noteWindowTokens: 2200 } });
@@ -301,8 +388,8 @@ test("(h) with the module folder absent the add-on has no hook and no tool, one 
 	assert.deepEqual(w.logs, [w.ledger.missing]);
 	assert.equal(w.ledger.extension.name, "live-ledger");
 	assert.deepEqual([w.ledger.extension.tools, w.ledger.extension.hooks], [undefined, undefined]);
-	// Its two task names stay defined, as tasks that end at once (a store may still hold one from an earlier start).
-	assert.deepEqual(w.ledger.extension.tasks?.map((task) => task.definition.name), ["liveledger.fold-start", "liveledger.fold"]);
+	// Its task names stay defined, as tasks that end at once (a store may still hold one from an earlier start).
+	assert.deepEqual(w.ledger.extension.tasks?.map((task) => task.definition.name), ["liveledger.fold-start", "liveledger.fold", "liveledger.keep-working"]);
 	assert.equal(w.ledger.boundary, undefined);
 	assert.equal(w.ledger.syncFile, undefined);
 	assert.deepEqual(w.ledger.readOnlyTools, []);
