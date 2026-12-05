@@ -188,7 +188,7 @@ const evidenceSchema = obj({ kind: oneOf(["entry", "file", "url"]), ref: text, n
 const blockerSchema = obj({ who: text, owes: text, to: text, blockedBy: text });
 const updateWork = defineTool({
 	name: "work_update",
-	description: "Update work at its current revision. Set open to resume an interrupted item or reopen settled work; a root can add steps. Blocked work requires who owes what to whom and what blocks it. Met needs evidence: file/entry references are checked; URLs are recorded without fetching or judging them. Settle or cancel each step before its parent. Native task failure never settles the deliverable.",
+	description: "Update work at its current revision. Set open to resume an interrupted item or reopen settled work; a root can add steps. Blocked work requires who owes what to whom and what blocks it. Met needs evidence: file/entry references are checked; URLs are recorded without fetching or judging them. Settle or cancel each step before its parent. Native task failure never settles the deliverable. Returns the changed item and its open direct steps; work_view reads the full retained history.",
 	parameters: obj({ id: text, revision: int({ minimum: 1 }), status: oneOf(["open", "blocked", "met", "cancelled"]), progress: text, evidence: opt(arr(evidenceSchema)), blocker: opt(blockerSchema), steps: opt(arr(stepSchema)) }),
 	replay: "safe",
 	execute: async (args, api, context) => {
@@ -320,12 +320,13 @@ function workItemView(item: Readonly<WorkItem>) {
 	return { id: item.id, parent: item.parent, title: item.title, deliverable: item.deliverable, source: item.source, status: item.status, progress: item.progress, evidence: item.evidence, blocker: item.blocker, revision: item.revision, runtimeIssue: item.runtimeIssue, runtimeOutcome: item.runtimeOutcome, settlementRequested: item.requested?.status ?? null };
 }
 
-async function viewWork(api: ToolExecutionApi, context: Context): Promise<string> {
+async function viewWork(api: ToolExecutionApi, context: Context, focus?: string): Promise<string> {
 	return api.commit(async (tx: Tx) => {
 		const recovered = await reconcileWorkState(tx, api.conversationId);
 		const doc = await tx.doc(WorkDoc, api.conversationId);
 		const items = [];
 		for (const item of Object.values(doc.items)) {
+			if (focus !== undefined && item.id !== focus && !(item.parent === focus && (item.status === "open" || item.status === "blocked"))) continue;
 			const task = await tx.task(item.taskId);
 			items.push({ ...workItemView(item), task: { id: item.taskId, conversationId: task?.conversationId ?? null, status: task?.state.status ?? "missing", abortRequested: task?.abortRequested ?? false, outcome: task?.state.status === "terminal" || task?.state.status === "completing" ? task.state.outcome : null } });
 		}
@@ -340,7 +341,7 @@ async function finishMutation(api: ToolExecutionApi, id: string, key: string, mu
 		const task = await api.getTask(mutation.taskId, context);
 		if (task !== undefined && task.state.status !== "terminal") await api.waitForTask(mutation.taskId, context);
 	}
-	const text = await viewWork(api, context);
+	const text = await viewWork(api, context, id);
 	const current = (await api.snapshot(WorkDoc, api.conversationId, context))?.items[id]?.mutations[key];
 	const failed = current?.outcome !== "applied";
 	return {

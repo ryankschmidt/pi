@@ -204,17 +204,28 @@ test("model-facing work data cannot forge a section boundary and round-trips wit
 	} finally { await w.harness.close(context); }
 });
 
-test("ordinary progress changes the document without waking an otherwise idle native work task", async () => {
+test("ordinary progress changes the document without waking its task or repeating settled history", async () => {
 	const w = await world();
 	try {
+		const history = await w.call("work_create", { title: "Earlier work", deliverable: "Retained settled history", source: { entryId: w.source.id, quote: words } });
+		const historyId = JSON.parse(history.text).id as string;
+		await w.call("work_update", { id: historyId, revision: 1, status: "met", progress: "Earlier delivery retained.", evidence: [{ kind: "entry", ref: String(w.source.id) }] });
 		const created = await w.create();
-		await sleeping(w.harness, Object.values((await w.doc())!.items).map((item) => item.taskId));
+		await sleeping(w.harness, Object.values((await w.doc())!.items).filter((item) => item.status === "open").map((item) => item.taskId));
 		const id = (await w.doc())!.items[created.id]!.taskId;
 		const before = await w.harness.getTask(id, context);
 		const changed = await w.call("work_update", { id: created.id, revision: 1, status: "open", progress: "A useful progress fact, not another execution." });
 		assert.ok(!changed.result.isError, changed.text);
 		assert.deepEqual(await w.harness.getTask(id, context), before, "progress needs no task signal or phase; the observed document already carries it");
 		assert.equal((await w.doc())!.items[created.id]!.progress, "A useful progress fact, not another execution.");
+		const ids = (text: string) => (JSON.parse(text) as { items: { id: string }[] }).items.map((item) => item.id);
+		assert.deepEqual(ids(changed.text), [created.id, ...created.stepIds], "a root update returns its current open steps, not unrelated settled work");
+		const settled = await w.call("work_update", { id: created.stepIds[0]!, revision: 1, status: "met", progress: "Step evidence retained.", evidence: [{ kind: "entry", ref: String(w.source.id) }] });
+		assert.deepEqual(ids(settled.text), created.stepIds, "a step update returns that step, even when it just settled");
+		const rootChanged = await w.call("work_update", { id: created.id, revision: 2, status: "open", progress: "The final deliverable remains owed." });
+		assert.deepEqual(ids(rootChanged.text), [created.id], "a root update need not repeat its already-settled steps");
+		const complete = await w.call("work_view", {});
+		assert.deepEqual(ids(complete.text), [historyId, created.id, ...created.stepIds], "the explicit history read still returns every retained item");
 	} finally { await w.harness.close(context); }
 });
 
@@ -268,6 +279,7 @@ test("explicit resumption repairs an aborted tree and reopening can add a newly 
 		const oldTask = (await w.doc())!.items[created.id]!.taskId;
 		const reopened = await w.call("work_update", { id: created.id, revision: 3, status: "open", progress: "Reopen for the additional verification.", steps: [{ title: "Additional verification", deliverable: "The missing consumer case is checked." }] });
 		assert.ok(!reopened.result.isError, reopened.text);
+		assert.deepEqual(JSON.parse(reopened.text).items.map((item: { id: string }) => item.id), [created.id, `${created.id}.2`], "reopening returns the new step without repeating the closed earlier one");
 		doc = (await w.doc())!;
 		assert.equal(doc.items[created.id]!.status, "open");
 		assert.notEqual(doc.items[created.id]!.taskId, oldTask);
