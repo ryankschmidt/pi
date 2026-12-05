@@ -4,8 +4,9 @@
 // owner.lock, no socket, no Harness, no copy. Interface: Interface-Store-Read.md in the Pi Durable commands program.
 //
 // Read-only is real: the database is opened with SQLite's read-only flag, and the storage's schema step is replaced by
-// `requireCurrentSchema`, which reads the recorded schema version once and refuses any but the current one, so a reader
-// never migrates (or writes to) a store. A read-only connection does not checkpoint the owner's write-ahead log on close.
+// a checked read-schema step. Schema 2 and 3 keep the same conversation/entry and document revision records; only indexed
+// strings changed. The shown-document lookup avoids that index. Unknown versions refuse; no read migrates a store.
+// A read-only connection does not checkpoint the owner's write-ahead log on close.
 // A store no program has open is left with SQLite's two sidecar files (`store.sqlite-shm`, `store.sqlite-wal`), which
 // hold no data; the next program to open the store removes them.
 
@@ -54,8 +55,9 @@ export type StoreReadSummary = { pages: number; entries: number; bytes: number; 
 /** The limits of one read: a page as the socket's (64 MiB), and the whole read at 1 GiB, after which `more` is true. */
 export const STORE_READ_LIMITS = { pageEntries: READ_LIMITS.pageEntries, replyBytes: READ_LIMITS.replyBytes, readBytes: 1024 * 1024 * 1024 };
 
-/** The schema step of a read-only open: one `SELECT version`, any version but the current one refused, nothing written. */
-export const requireCurrentSchema: NonNullable<SqliteStorageOptions["schemaStep"]> = async (db, schema) => {
+type SchemaStepArguments = Parameters<NonNullable<SqliteStorageOptions["schemaStep"]>>;
+/** Read and validate the actual source version. The explicit 2-to-3 compatibility does not extend to an unreviewed SDK schema. */
+async function readableSchemaVersion(db: SchemaStepArguments[0], schema: SchemaStepArguments[1]): Promise<number> {
 	let row: { version: number } | undefined;
 	try {
 		row = await db.get<{ version: number }>(`SELECT version FROM ${schema.tables.durableSchema} WHERE singleton = 1`);
@@ -63,18 +65,24 @@ export const requireCurrentSchema: NonNullable<SqliteStorageOptions["schemaStep"
 		throw new ReadRefused("NOT_A_STORE", `the file has no Pi Durable schema record: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	if (row === undefined) throw new ReadRefused("NOT_A_STORE", "the file has no Pi Durable schema version");
-	if (Number(row.version) !== CURRENT_SQLITE_SCHEMA_VERSION) {
+	const version = Number(row.version);
+	if (version !== CURRENT_SQLITE_SCHEMA_VERSION && !(CURRENT_SQLITE_SCHEMA_VERSION === 3 && version === 2)) {
 		throw new ReadRefused(
 			"SCHEMA_VERSION",
 			`the store's schema is version ${String(row.version)} and this reader knows version ${CURRENT_SQLITE_SCHEMA_VERSION}; read it with a program built for version ${String(row.version)}`,
 		);
 	}
-};
+	return version;
+}
 
-/** Open a store's SQLite file read-only; refused in words when there is no file or its schema is not the current one. */
-export async function openStoreReadOnly(file: string): Promise<SqliteStorage> {
+/** Open supported history without migration, returning the source version rather than labelling it as upgraded. */
+export async function openStoreReadOnly(file: string): Promise<{ storage: SqliteStorage; schemaVersion: number }> {
 	if (!existsSync(file)) throw new ReadRefused("NO_STORE", `no store file at ${file}`);
-	return SqliteStorage.open(await openNodeSqliteDatabase(file, { mode: "read-only" }), { schemaStep: requireCurrentSchema });
+	let schemaVersion = 0;
+	const storage = await SqliteStorage.open(await openNodeSqliteDatabase(file, { mode: "read-only" }), {
+		schemaStep: async (db, schema) => { schemaVersion = await readableSchemaVersion(db, schema); },
+	});
+	return { storage, schemaVersion };
 }
 
 /** The store folder and its SQLite file from a folder, a file, or the link form, and the conversation the link names. */
@@ -94,7 +102,7 @@ export function storeLocation(store: string): { folder: string; file: string; co
  */
 export async function readStore(request: StoreReadRequest, out: string | undefined): Promise<StoreReadSummary> {
 	const location = storeLocation(request.store);
-	const storage = await openStoreReadOnly(location.file);
+	const { storage, schemaVersion } = await openStoreReadOnly(location.file);
 	const partial = out === undefined ? undefined : `${out}.partial`;
 	try {
 		const conversations = await listConversations(storage);
@@ -107,7 +115,7 @@ export async function readStore(request: StoreReadRequest, out: string | undefin
 		const lastEntryId = request.lastEntryId ?? (await lastEntryOf(scan));
 		const after = request.after ?? 0;
 		const sink = partial === undefined ? process.stdout : createWriteStream(partial, { flags: "wx" });
-		const header: StoreReadHeader = { kind: "store-read", store: location.folder, conversationId, namedConversationId, lastEntryId, after, schemaVersion: CURRENT_SQLITE_SCHEMA_VERSION, conversations };
+		const header: StoreReadHeader = { kind: "store-read", store: location.folder, conversationId, namedConversationId, lastEntryId, after, schemaVersion, conversations };
 		let bytes = await write(sink, `${JSON.stringify(header)}\n`);
 		const summary: StoreReadSummary = { pages: 0, entries: 0, bytes, more: false, lastEntryId, lastWrittenId: after };
 		// Each page line's `more` says whether entries follow it up to the fixed end, as on the socket. The read stops at the

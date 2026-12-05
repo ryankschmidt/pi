@@ -136,7 +136,8 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	assert.ok(compaction, "a pi.compaction entry");
 	const account = textOf(compaction);
 	assert.ok(account.includes(MARK), account.slice(0, 200));
-	assert.ok(account.includes("Ryan typed with this compact: check the tests before anything else"));
+	assert.ok(account.includes("Instructions supplied with this compact: check the tests before anything else"));
+	assert.ok(!account.includes("Ryan typed with this compact"));
 	assert.ok(account.includes("YOUR NOTE — you wrote no note before this compaction."));
 	// No sender was recorded for these two messages, so the last one the thread received is carried whole, and said to be nobody's by the record.
 	assert.match(account, /\nTHE LAST MESSAGE THIS THREAD RECEIVED, whole — from sender not recorded, entry \d+, [^\n]*; no message here is recorded as typed by Ryan\nThen tell me which is the largest\.\n/);
@@ -785,7 +786,8 @@ test("ruling 5: a kill in the middle of a compaction (the account stored, the co
 	assert.equal(account.split(MARK).length - 1, 1);
 	assert.equal(w.summaries(), 0, "no model wrote a summary");
 	const lines = account.split("\n");
-	assert.ok(lines.includes("Ryan typed with this compact: check the tests before anything else"));
+	assert.ok(lines.includes("Instructions supplied with this compact: check the tests before anything else"));
+	assert.ok(!lines.includes("Ryan typed with this compact"));
 	// His last message, the one of the run JEV did not answer, whole with its line break.
 	const second = userEntry(before, "Then tell me which is the largest.\nNever delete one.");
 	const at = lines.findIndex((line) => line.startsWith(`RYAN'S LAST MESSAGE, whole — entry ${second}, `));

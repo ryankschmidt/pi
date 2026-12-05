@@ -31,7 +31,17 @@ export async function markShown(tx: Tx, conversationId: number): Promise<void> {
 
 /** The conversation the store records as shown, read through Pi Durable's public storage calls; null when never written. */
 export async function readShownConversation(storage: SqliteStorage): Promise<number | null> {
-	const record = await storage.findDocument({ kind: ShownConversation.definition.kind, scope: { kind: "session" } }, "current", BACKGROUND_CONTEXT);
+	// Schema 2's indexed kind/key strings are JSON-encoded; schema 3's are plain. The public scope scan returns
+	// the unchanged record JSON, so a history read can resolve the singleton in either schema without migration.
+	let record: Awaited<ReturnType<SqliteStorage["findDocument"]>>;
+	let cursor: Parameters<SqliteStorage["scanDocuments"]>[2];
+	do {
+		const page = await storage.scanDocuments({ scope: { kind: "session" }, at: "current" }, 500, cursor, BACKGROUND_CONTEXT);
+		for (const item of page.items) {
+			if (item.kind === ShownConversation.definition.kind && item.key === undefined && (record === undefined || item.createdAt > record.createdAt)) record = item;
+		}
+		cursor = page.next;
+	} while (cursor !== undefined);
 	if (record === undefined) return null;
 	const stored = await storage.document(record.id, "current", BACKGROUND_CONTEXT);
 	const value = stored?.value.conversationId;

@@ -1113,7 +1113,8 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
 	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
-	assert.ok(account.includes("Ryan typed with this compact: keep the plan"));
+	assert.ok(account.includes("Instructions supplied with this compact: keep the plan"));
+	assert.ok(!account.includes("Ryan typed with this compact"), "the native compact call supplied no attested requester");
 	// His last message whole, and the conversation as the handoff reader read it: the real program started the reader
 	// (here the stand-in) as a child process and printed what it wrote.
 	assert.ok(account.includes("RYAN'S LAST MESSAGE, whole — entry ") && account.includes("Show me the ledger before you go on."), "his last message, exact");

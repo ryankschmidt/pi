@@ -92,19 +92,29 @@ function lines(file: string): [StoreReadHeader, ...{ items: { id: number; kind: 
 test("the mount: a read-only open runs the schema step and writes nothing; Durable's own open on a read-only file still fails", async () => {
 	const { dir } = await rewoundStore();
 	const before = hashes(dir);
-	const storage = await openStoreReadOnly(join(dir, "store.sqlite"));
+	const { storage, schemaVersion } = await openStoreReadOnly(join(dir, "store.sqlite"));
+	assert.equal(schemaVersion, 3);
 	await storage.close(context);
 	await assert.rejects(openNodeSqliteStorage(join(dir, "store.sqlite"), { mode: "read-only" }), /readonly database/);
 	assertUnchanged(before, hashes(dir));
 });
 
-test("a rewound conversation reads as its lineage: the root up to the fork point, then the fork; the left-behind branch is absent", async () => {
+for (const schemaVersion of [3, 2]) test(`schema ${schemaVersion}: a rewound conversation reads its exact lineage without migration`, async () => {
 	const store = await rewoundStore();
-	const out = join(outs, `${store.fork}.jsonl`);
+	if (schemaVersion === 2) {
+		// Reverse only the documented v3 indexed-string conversion in this generated, closed fixture.
+		// The record JSON and revision payloads are identical in schema 2 and 3; this never touches a live store.
+		const db = new DatabaseSync(join(store.dir, "store.sqlite"));
+		db.exec("BEGIN; UPDATE tasks SET kind = json_quote(kind); UPDATE submissions SET request_id = json_quote(request_id) WHERE request_id IS NOT NULL; UPDATE documents SET kind = json_quote(kind), key_value = json_quote(key_value); UPDATE durable_schema SET version = 2 WHERE singleton = 1; COMMIT;");
+		db.close();
+	}
+	const original = hashes(store.dir);
+	const out = join(outs, `${store.fork}-v${schemaVersion}.jsonl`);
 	roots.push(out);
 	const summary = await readStore({ store: store.dir, conversationId: store.fork }, out);
 	const [header, ...pages] = lines(out);
 	assert.equal(header.kind, "store-read");
+	assert.equal(header.schemaVersion, schemaVersion, "the header reports the source store, not the reader's newest schema");
 	assert.equal(header.conversationId, store.fork);
 	assert.deepEqual(
 		header.conversations.map((c) => c.id),
@@ -139,6 +149,15 @@ test("a rewound conversation reads as its lineage: the root up to the fork point
 		lines(resumed).slice(1).flatMap((page) => (page as { items: { id: number }[] }).items.map((item) => item.id)),
 		ids.filter((id) => id > store.amber.answer),
 	);
+	assertUnchanged(original, hashes(store.dir));
+	const built = process.env.DURABLE_AGENT_TEST_ENTRY;
+	if (built !== undefined) {
+		const builtOut = join(outs, `${store.fork}-v${schemaVersion}-built.jsonl`);
+		const command = spawnSync(process.execPath, [built, "--read-store", store.dir, "--out", builtOut], { encoding: "utf8", timeout: 60_000 });
+		assert.equal(command.status, 0, command.stderr);
+		assert.deepEqual(readFileSync(builtOut, "utf8"), readFileSync(out, "utf8"));
+		assertUnchanged(original, hashes(store.dir));
+	}
 });
 
 test("the shown conversation: an admitted input records its conversation in the admitting commit; a store never named reads the root and lists the others", async () => {
