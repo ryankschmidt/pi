@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { type Conversation, type ConversationId, defineDoc, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
@@ -20,6 +21,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { forkConversation, rewind } from "../src/rewind.ts";
+import { createWorkCheckExtension, createWorkExtension } from "../src/work.ts";
 import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
 
 after(cleanup);
@@ -248,6 +250,30 @@ test("after an automatic compaction the answer to the onboarding question does n
 	assert.equal(w.requests.length, next + 1);
 	assert.equal(lastText(w.requests[next]!), "And the first word?");
 	assert.equal((await w.entries()).filter((entry) => entry.kind === "pi.user" && textOf(entry) === KEEP_WORKING).length, 1);
+});
+
+// Order A, Dec 6, 2026: the deliverables check is installed after Live Ledger (main.ts), because Durable takes the first
+// `onYield` result. With a message of Ryan's left untouched, keep-working still goes first, and the reminder after it.
+test("with the end-of-answer deliverables check installed after it, keep-working still fires once, and the reminder comes after", async () => {
+	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 }, after: [createWorkExtension(), createWorkCheckExtension()], owed: true });
+	const big = bigFile(w);
+	// The last user message: a changed section can follow it as a system message (the reminder fills in the entry).
+	const lastUser = (messages: Message[]) => lastText(messages.filter((message) => message.role === "user"));
+	for (let i = 0; i < 12; i++) w.script.push((transcript) => (/^\[(live ledger|deliverables)\]/.test(lastUser(transcript.messages)) ? fauxAssistantMessage(LONG) : fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" })));
+	const first = w.requests.length;
+	const settled = await w.say("Read big.txt until you know its last word.", w.root, { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: null });
+	w.script.length = 0;
+	assert.equal(settled.status, "done");
+	assert.equal((await w.entries()).filter((entry) => entry.kind === "pi.compaction").length, 1);
+	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
+	assert.ok(asked > first);
+	assert.equal(lastText(w.requests[asked + 1]!), KEEP_WORKING, "Live Ledger's continuation is first");
+	assert.ok(lastUser(w.requests[asked + 2]!).startsWith("[deliverables]"), "the deliverables reminder after it");
+	assert.equal(w.requests.length, asked + 3, "and then the run ended");
+	const users = (await w.entries()).filter((entry) => entry.kind === "pi.user").map(textOf);
+	assert.equal(users.filter((text) => text === KEEP_WORKING).length, 1);
+	assert.equal(users.filter((text) => text.startsWith("[deliverables]")).length, 1);
+	assert.deepEqual(w.logs.filter((line) => line.startsWith("owed work")), []);
 });
 
 test("after an automatic compaction a short text is not the answer: the run ends on it as before, and the question is asked again", async () => {

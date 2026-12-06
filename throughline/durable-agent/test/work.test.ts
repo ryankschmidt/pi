@@ -1,12 +1,19 @@
 // Conversation work is tested through the default registry and real Durable tasks/documents, with a faux model.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { defineTask, Harness, MemoryStorage, ToolResultEntry, UserEntry, type JsonObject } from "@earendil-works/pi-durable";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { defineExtension, defineTask, defineTool, Harness, MemoryStorage, ToolResultEntry, UserEntry, type JsonObject, type Storage, type SubmissionId } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { admit } from "../src/program.ts";
 import { AgentResources, createAgentRegistry, SettingsManager } from "../src/setup.ts";
-import { createWorkExtension, WorkDoc, WorkTask } from "../src/work.ts";
+import { createThroughLineToolsExtension, ToolLink } from "../src/throughline-extensions.ts";
+import { createWorkCheckExtension, createWorkExtension, followAdmission, initializeConversationWork, refreshConversationWork, WorkDoc, WorkTask } from "../src/work.ts";
 import { openParentView } from "../src/parent-view.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -317,5 +324,283 @@ test("a committed work projection restores exact source and current progress aft
 		assert.ok(sections.conversation_work.includes(words));
 		assert.ok(sections.conversation_work.includes("The consumer trial remains owed."));
 		assert.equal((await w.doc())!.items[created.id]!.revision, 2);
+	} finally { await w.harness.close(context); }
+});
+
+// ---- Order A, Dec 6, 2026: owed work is on the record without the agent choosing to put it there ----
+const RYAN = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: null } as const;
+const SERVER = { by: "agent", source: "server", threadId: null, scheduledTaskId: null, messageId: null } as const;
+/** The request's system messages, as text. */
+const promptOf = (request: { messages: readonly { role: string }[] }) => JSON.stringify(request.messages.filter((message) => message.role === "system"));
+
+/** The default registry, the end-of-answer check after it, ThroughLine's two delegation tools on a stand-in link. */
+async function owedWorld(options: { storage?: Storage; folder?: string } = {}) {
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const registry = createAgentRegistry(new TestResources(SettingsManager.inMemory({}), process.cwd()), "/unused-work-test-store", "work-test");
+	registry.install(createWorkCheckExtension());
+	const link = new ToolLink();
+	const answers: Record<string, unknown>[] = [];
+	link.connect((message) => { link.answer(message.id, { content: [{ type: "text", text: JSON.stringify(answers.shift() ?? {}) }] }); });
+	registry.install(createThroughLineToolsExtension([{ name: "delegate_task" }, { name: "task_status" }], link).extension);
+	const storage = options.folder === undefined ? (options.storage ?? new MemoryStorage()) : await openNodeSqliteStorage(join(options.folder, "store.sqlite"));
+	const harness = await Harness.open(storage, { models, registry, conversationCreated: initializeConversationWork }, context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const lost: unknown[] = [];
+	// As the program does: the admitting commit, then its follow-up (program.ts `submit`).
+	const send = async (content: string, sender: Parameters<typeof admit>[2] = RYAN, extra: Partial<{ whenBusy: "steer" | "followUp" }> = {}) => {
+		const id = await admit(root, { type: "input", content, ...extra }, sender, context, undefined, true, { lost: (error) => lost.push(error) });
+		const record = await (await harness.submission(id, context))!.status(context);
+		await followAdmission(harness, root.id, sender, content, id, record.entry !== undefined, context, (line) => lost.push(line));
+		return id;
+	};
+	const settle = async (id: SubmissionId) => { await (await harness.submission(id, context))!.wait(context); await root.waitForIdle(context); };
+	const doc = async (conversation = root.id) => (await harness.snapshot(WorkDoc, conversation, context))!;
+	const userTexts = async () => (await root.entries({ order: "ascending" }, 500, undefined, context)).items.filter((entry) => UserEntry.is(entry)).map((entry) => { const m = entry.model![0]!; return typeof m.content === "string" ? m.content : (m.content as { type: string; text?: string }[]).map((part) => part.text ?? "").join(""); });
+	return { faux, registry, harness, root, send, settle, doc, lost, answers, userTexts, storage };
+}
+
+test("a message of Ryan's is on the record in the commit that stores it, before the first request for it", async () => {
+	const w = await owedWorld();
+	try {
+		let seen = "";
+		let recorded = false;
+		w.faux.setResponses([async (request) => {
+			seen = promptOf(request);
+			recorded = Object.keys((await w.doc()).items).length === 1;
+			return fauxAssistantMessage(fauxToolCall("work_update", { id: Object.keys((await w.doc()).items)[0]!, revision: 1, status: "cancelled", progress: "Nothing owed: a greeting." }), { stopReason: "toolUse" });
+		}, fauxAssistantMessage("Hello.")]);
+		const id = await w.send("Hi, good morning.");
+		const item = (await w.doc()).items[`m${Number(id)}`];
+		assert.ok(item !== undefined, "recorded with no agent act");
+		assert.deepEqual([item.origin?.from, item.origin?.submissionId, item.parent, item.status], ["ryan", Number(id), null, "open"]);
+		assert.match(item.title, /^Ryan's message: “Hi, good morning\.”$/);
+		await w.settle(id);
+		assert.ok(recorded, "the item existed when the first request was made");
+		assert.ok(seen.includes(`m${Number(id)}`), "the first request's conversation_work lists it");
+		const settled = (await w.doc()).items[`m${Number(id)}`]!;
+		assert.equal(settled.status, "cancelled", "a greeting costs one call");
+		assert.equal(typeof settled.source?.entryId, "number", "the item learned the entry the message was placed as");
+		assert.equal((await w.userTexts()).filter((text) => text.startsWith("[deliverables]")).length, 0, "a settled message is never reminded");
+		const graph = await w.harness.watchTaskGraph(context);
+		try { assert.equal(Object.values(graph.value.tasks).filter((task) => task.kind === "throughline.work").length, 0, "settled, its task left the live graph"); } finally { await graph.stop(); }
+	} finally { await w.harness.close(context); }
+});
+
+test("a message sent while the agent is busy is on the record before Durable places it and before the request that carries it", async () => {
+	const w = await owedWorld();
+	try {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		w.registry.install(defineExtension({ name: "busy", tools: [defineTool({ name: "wait_for_gate", description: "Waits.", parameters: { type: "object", properties: {} } as never, execute: async () => { await gate; return { output: [{ type: "text", text: "done" }] }; } } as never)] }));
+		const prompts: string[] = [];
+		const remember = (message: AssistantMessage) => async (request: { messages: readonly { role: string }[] }) => { prompts.push(promptOf(request)); return message; };
+		w.faux.setResponses([
+			remember(fauxAssistantMessage(fauxToolCall("wait_for_gate", {}), { stopReason: "toolUse" })),
+			remember(fauxAssistantMessage(fauxToolCall("work_update", { id: "placeholder", revision: 1, status: "open", progress: "x" }), { stopReason: "toolUse" })),
+			remember(fauxAssistantMessage("Done with both.")),
+		]);
+		const first = await w.send("Build it.");
+		while ((await w.harness.inspect(context)).tasks.every((task) => task.record.kind !== "pi.tool")) await new Promise((resolve) => setTimeout(resolve, 2));
+		const steer = await w.send("Also add a test.", RYAN, { whenBusy: "steer" });
+		assert.equal((await (await w.harness.submission(steer, context))!.status(context)).status, "queued", "the message is still queued");
+		const item = (await w.doc()).items[`m${Number(steer)}`];
+		assert.ok(item !== undefined && item.source?.entryId === null, "recorded while queued, its entry not yet known");
+		release();
+		await w.settle(first);
+		assert.ok(prompts[1]!.includes(`m${Number(steer)}`), "the request after placement lists the queued message's item");
+		assert.ok(prompts[1]!.includes("Also add a test."), "with its words");
+	} finally { await w.harness.close(context); }
+});
+
+test("a failure in the owed-work part of the admitting commit leaves the message and its sender record intact, and is reported", async () => {
+	const w = await owedWorld();
+	try {
+		// A work document that cannot take the item: the owed part throws inside the commit, as any fault of its code would.
+		await w.harness.commit(async (tx) => { (await tx.doc(WorkDoc, w.root.id)).items = null as never; }, context);
+		w.faux.setResponses([fauxAssistantMessage("Noted.")]);
+		const id = await w.send("Please keep this.");
+		await w.settle(id);
+		assert.ok(w.lost[0] instanceof TypeError, "the admitting commit's failure was heard");
+		assert.match(String(w.lost[1]), /left for the next work commit/, "and the follow-up's, which only defers");
+		const entries = (await w.root.entries({ order: "ascending" }, 100, undefined, context)).items;
+		const sender = entries.find((entry) => entry.kind === "throughline.sender");
+		assert.equal((sender?.data as { submissionId?: number }).submissionId, Number(id), "the sender record is stored with the message");
+		assert.deepEqual((sender?.data as { sender?: unknown }).sender, RYAN);
+		assert.ok(entries.some((entry) => UserEntry.is(entry) && JSON.stringify(entry.model).includes("Please keep this.")), "the message is stored and answered");
+		assert.ok(entries.some((entry) => entry.kind === "pi.assistant" && JSON.stringify(entry.model).includes("Noted.")));
+		assert.equal(entries.filter((entry) => entry.kind === "throughline.work-change").length, 0, "nothing half-written");
+	} finally { await w.harness.close(context); }
+});
+
+test("work_create naming a recorded message takes it over, and work_update can adopt it by id: one ask, one record", async () => {
+	const w = await owedWorld();
+	try {
+		const lastUser = async () => (await w.root.entries({}, 50, undefined, context)).items.find((entry) => UserEntry.is(entry))!.id;
+		const recorded = async () => Object.values((await w.doc()).items).filter((item) => item.origin !== undefined).at(-1)!;
+		w.faux.setResponses([
+			async () => fauxAssistantMessage(fauxToolCall("work_create", { title: "Release notes 0.1.28", deliverable: "Release notes in the changelog.", source: { entryId: Number(await lastUser()), quote: "release notes" }, steps: [{ title: "Draft", deliverable: "A draft." }] }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Recorded."),
+		]);
+		const a = await w.send("Write the release notes for 0.1.28.");
+		await w.settle(a);
+		const after = await w.doc();
+		assert.equal(Object.values(after.items).filter((item) => item.parent === null).length, 1, "no second record of the same ask");
+		const adopted = after.items[`m${Number(a)}`]!;
+		assert.deepEqual([adopted.title, adopted.source?.quote, adopted.revision], ["Release notes 0.1.28", "release notes", 2]);
+		assert.ok(adopted.origin!.adoptedBy !== null);
+		assert.ok(after.items[`m${Number(a)}.1`] !== undefined, "its step");
+		w.faux.setResponses([
+			async () => fauxAssistantMessage(fauxToolCall("work_update", { id: (await recorded()).id, revision: 1, status: "open", progress: "Started.", title: "Rename the module", deliverable: "The module renamed everywhere." }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("On it."),
+		]);
+		const b = await w.send("Rename the module.");
+		await w.settle(b);
+		const renamed = (await w.doc()).items[`m${Number(b)}`]!;
+		assert.deepEqual([renamed.title, renamed.deliverable, renamed.revision], ["Rename the module", "The module renamed everywhere.", 2]);
+		assert.equal((await w.userTexts()).filter((text) => text.startsWith("[deliverables]")).length, 0, "adopted messages are never reminded");
+	} finally { await w.harness.close(context); }
+});
+
+test("an answer that leaves a recorded message untouched goes on once, naming it; the next answer ends the run", async () => {
+	const w = await owedWorld();
+	try {
+		const requests: string[] = [];
+		w.faux.setResponses([
+			async (request) => { requests.push(JSON.stringify(request.messages.at(-1))); return fauxAssistantMessage("Hello to you too."); },
+			async (request) => { requests.push(JSON.stringify(request.messages.at(-1))); return fauxAssistantMessage("Answered, and I left the record as it is."); },
+		]);
+		const id = await w.send("Hello there.");
+		await w.settle(id);
+		assert.equal(requests.length, 2, "one more request, then the run ended");
+		const reminders = (await w.userTexts()).filter((text) => text.startsWith("[deliverables]"));
+		assert.equal(reminders.length, 1);
+		assert.ok(reminders[0]!.includes(`m${Number(id)}`) && reminders[0]!.includes("Hello there.") && reminders[0]!.includes("from Ryan"), reminders[0]);
+		assert.equal((await w.doc()).items[`m${Number(id)}`]!.origin!.reminded, true);
+		// A later run's answer does not remind about it again.
+		w.faux.setResponses([fauxAssistantMessage("Fine.")]);
+		const next = await w.root.submit({ type: "input", content: "Unrecorded follow-up from nobody in particular." }, context);
+		await next.wait(context);
+		await w.root.waitForIdle(context);
+		assert.equal((await w.userTexts()).filter((text) => text.startsWith("[deliverables]")).length, 1);
+	} finally { await w.harness.close(context); }
+});
+
+test("a restart while the reminded run is still working does not remind twice", async () => {
+	const folder = mkdtempSync(join(tmpdir(), "work-owed-"));
+	try {
+		const w = await owedWorld({ folder });
+		let reached = () => {};
+		const reminded = new Promise<void>((resolve) => { reached = resolve; });
+		w.faux.setResponses([
+			fauxAssistantMessage("Hi."),
+			async (_request, options) => { reached(); await new Promise((resolve) => options?.signal?.addEventListener("abort", resolve)); return fauxAssistantMessage("never"); },
+		]);
+		const id = await w.send("Hi.");
+		await reminded;
+		await w.harness.close(context);
+		const again = await owedWorld({ folder });
+		try {
+			again.faux.setResponses([fauxAssistantMessage("Settled after the restart."), fauxAssistantMessage("Unused.")]);
+			again.harness.resume();
+			await again.settle(id);
+			assert.equal((await again.userTexts()).filter((text) => text.startsWith("[deliverables]")).length, 1, "one reminder across the restart");
+			assert.equal((await again.doc()).items[`m${Number(id)}`]!.origin!.reminded, true);
+		} finally { await again.harness.close(context); }
+	} finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("which senders owe: an agent naming its thread and a scheduled prompt do; a server message, a tool send without a thread and Live Ledger's do not", async () => {
+	const w = await owedWorld();
+	try {
+		const cases: [Parameters<typeof admit>[2], boolean][] = [
+			[{ by: "agent", source: "mcp", threadId: "95aab643-1f3b", scheduledTaskId: null, messageId: null }, true],
+			[{ by: "agent", source: "web", threadId: null, scheduledTaskId: "sched-1", messageId: null }, true],
+			[{ by: "user", source: "mobile", threadId: null, scheduledTaskId: null, messageId: null }, true],
+			[SERVER, false],
+			[{ by: "user", source: "mcp", threadId: null, scheduledTaskId: null, messageId: null }, false],
+			[{ by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null }, false],
+			[undefined, false],
+		];
+		for (const [sender, owes] of cases) {
+			w.faux.setResponses([fauxAssistantMessage("Ok."), fauxAssistantMessage("Ok.")]);
+			const id = sender === undefined ? await admit(w.root, { type: "input", content: "A message with no sender record." }, undefined, context, undefined, true, { lost: (error) => w.lost.push(error) }) : await w.send(`A message from ${JSON.stringify(sender)}.`, sender);
+			await w.settle(id);
+			assert.equal((await w.doc()).items[`m${Number(id)}`] !== undefined, owes, JSON.stringify(sender));
+		}
+		assert.equal(w.lost.length, 0);
+	} finally { await w.harness.close(context); }
+});
+
+test("a delegation is a step under the message it serves until the child's result is back, by message or by task_status", async () => {
+	const w = await owedWorld();
+	try {
+		const running = (taskId: string) => ({ taskId, childThreadId: `thread:${taskId}`, link: `<t3-thread://v2/env/thread:${taskId}>`, status: "running", workState: "working" });
+		w.answers.push(running("node:delegated-task:one"), running("node:delegated-task:two"));
+		w.faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("throughline__delegate_task", { task: "Do one.", title: "Child one" }), fauxToolCall("throughline__delegate_task", { task: "Do two.", title: "Child two" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Two children are working."),
+		]);
+		const id = await w.send("Get both checks done.");
+		await w.settle(id);
+		const steps = Object.values((await w.doc()).items).filter((item) => item.delegation !== undefined);
+		assert.deepEqual(steps.map((step) => [step.parent, step.title, step.status, step.delegation!.link]), [
+			[`m${Number(id)}`, "Delegated: Child one", "open", "t3-thread://v2/env/thread:node:delegated-task:one"],
+			[`m${Number(id)}`, "Delegated: Child two", "open", "t3-thread://v2/env/thread:node:delegated-task:two"],
+		]);
+		assert.equal((await w.userTexts()).filter((text) => text.startsWith("[deliverables]")).length, 0, "a message with delegated steps is not untouched");
+		// The first child's result arrives as ThroughLine's server message.
+		w.faux.setResponses([fauxAssistantMessage("Child one is done.")]);
+		const result = await w.send("Delegated task node:delegated-task:one (Child one) [completed]:\nAll green.", SERVER);
+		await w.settle(result);
+		assert.deepEqual(w.lost.map(String), []);
+		assert.equal((await w.doc()).items[`m${Number(result)}`], undefined, "the result message owes nothing of its own");
+		// The second child's result is read with task_status.
+		w.answers.push({ ...running("node:delegated-task:two"), status: "completed", workState: "result_available", summary: "Done." });
+		w.faux.setResponses([fauxAssistantMessage(fauxToolCall("throughline__task_status", { taskId: "node:delegated-task:two" }), { stopReason: "toolUse" }), fauxAssistantMessage("Both done.")]);
+		const ask = await w.root.submit({ type: "input", content: "Check the second." }, context);
+		await ask.wait(context);
+		await w.root.waitForIdle(context);
+		for (let tries = 0; tries < 200 && Object.values((await w.doc()).items).some((item) => item.delegation !== undefined && item.status === "open"); tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+		const settled = Object.values((await w.doc()).items).filter((item) => item.delegation !== undefined);
+		assert.deepEqual(settled.map((step) => [step.status, step.evidence[0]?.ref]), [["met", "t3-thread://v2/env/thread:node:delegated-task:one"], ["met", "t3-thread://v2/env/thread:node:delegated-task:two"]]);
+		assert.equal((await w.doc()).items[`m${Number(id)}`]!.status, "open", "the message itself stays owed until the agent settles it");
+	} finally { await w.harness.close(context); }
+});
+
+test("a fork keeps the recorded messages in its history open with fresh tasks, and settles one placed after its fork point", async () => {
+	const w = await owedWorld();
+	try {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		w.registry.install(defineExtension({ name: "busy", tools: [defineTool({ name: "wait_for_gate", description: "Waits.", parameters: { type: "object", properties: {} } as never, execute: async () => { await gate; return { output: [{ type: "text", text: "done" }] }; } } as never)] }));
+		w.faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait_for_gate", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("First done."),
+			fauxAssistantMessage("Second done."),
+			fauxAssistantMessage("Reminded."),
+			fauxAssistantMessage("Reminded."),
+		]);
+		const a = await w.send("First task.");
+		while ((await w.harness.inspect(context)).tasks.every((task) => task.record.kind !== "pi.tool")) await new Promise((resolve) => setTimeout(resolve, 2));
+		const b = await w.send("Second task, after the first.", RYAN, { whenBusy: "followUp" });
+		release();
+		await w.settle(a);
+		await w.settle(b);
+		const entries = (await w.root.entries({ order: "ascending" }, 500, undefined, context)).items;
+		const firstAnswer = entries.find((entry) => entry.kind === "pi.assistant" && JSON.stringify(entry.model).includes("First done."))!;
+		const fork = await w.harness.commit((tx) => tx.forkConversation(w.root.id, firstAnswer.id, { ownership: { kind: "ownerless" } }), context);
+		await sleeping(w.harness, Object.values((await w.doc(fork.id)).items).map((item) => Number(item.taskId)));
+		await refreshConversationWork(w.harness, fork.id, context);
+		const items = async () => (await w.doc(fork.id)).items;
+		for (let tries = 0; tries < 200 && (await items())[`m${Number(b)}`]?.status === "open"; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+		const parent = (await w.doc()).items;
+		const forked = await items();
+		assert.equal(forked[`m${Number(a)}`]!.status, "open", "the fork closes nothing that is in its history");
+		assert.notEqual(forked[`m${Number(a)}`]!.taskId, parent[`m${Number(a)}`]!.taskId, "with a task of its own");
+		assert.equal(forked[`m${Number(b)}`]!.status, "cancelled", "the message placed after the fork point is not owed in the fork");
+		assert.match(forked[`m${Number(b)}`]!.progress, /not in this conversation's history/);
+		assert.deepEqual([parent[`m${Number(a)}`]!.status, parent[`m${Number(b)}`]!.status], ["open", "open"], "the source conversation is unchanged");
 	} finally { await w.harness.close(context); }
 });

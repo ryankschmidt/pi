@@ -1222,19 +1222,23 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	const program = laid.start();
 	await program.hello;
 	const root = await program.root();
-	const say = async (content: string, requestId: string, sender: Record<string, unknown>) => {
+	// Idle: no open submission and the run folded. Not "no live task": since Dec 6, 2026 the lead's message below is
+	// recorded as an open deliverable on arrival (work.ts), and an open deliverable keeps its background task live.
+	const say = async (content: string, requestId: string, sender: Record<string, unknown>, runs: number) => {
 		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number };
 		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
+		const file = join(laid.root, "store/live-ledger.json");
 		for (;;) {
-			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
-			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			const status = (await program.call("status")) as { openSubmissions: number };
+			const folded = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { runs: number; pending: unknown[] }) : undefined;
+			if (status.openSubmissions === 0 && folded !== undefined && folded.runs >= runs && folded.pending.length === 0) return;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
 	const ryan = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m" };
 	const lead = { by: "agent", source: "delegate", threadId: "708f03b5", scheduledTaskId: null, messageId: null };
-	await say("Your whole order is one file. Read it first.", "d1", lead);
-	await say("Show me the ledger before you go on.", "d2", ryan);
+	await say("Your whole order is one file. Read it first.", "d1", lead, 1);
+	await say("Show me the ledger before you go on.", "d2", ryan, 2);
 	assert.equal(jev.states.length, 0, "no request reached the broker");
 	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { runs: number; pending: unknown[]; open: unknown[] };
 	assert.deepEqual([file.runs, file.pending, file.open], [2, [], []]);
@@ -1245,11 +1249,13 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	const account = String((compaction?.model?.[0]?.content as { text?: string }[] | undefined)?.[0]?.text ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nShow me the ledger before you go on\.\n/);
-	assert.ok(account.includes("A reading of 2 turns by the stand-in reader."), account);
+	// The lead's message was recorded as a deliverable on arrival and the answer left it untouched, so the run went on
+	// once on the deliverables reminder (work.ts, Dec 6, 2026): a message the reader reads as the system's, never Ryan's.
+	assert.ok(account.includes("A reading of 3 turns by the stand-in reader."), account);
 	const given = laid.reader.calls();
 	assert.equal(given.length, 1);
-	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "ryan", from: null }]);
-	await say("Carry on from where you left off.", "d3", ryan);
+	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "system", from: "deliverables" }, { speaker: "ryan", from: null }]);
+	await say("Carry on from where you left off.", "d3", ryan, 3);
 	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());

@@ -15,6 +15,7 @@ import {
 	defineExtension,
 	defineTool,
 	type EntryRecord,
+	type Extension,
 	Harness,
 	type Report,
 	type Storage,
@@ -133,6 +134,10 @@ export type WorldOptions = {
 	storage?: (storage: Storage) => Storage;
 	/** False leaves out the program's start step that records where the ledger begins (a start where that step failed). */
 	begin?: boolean;
+	/** Extensions installed after Live Ledger's, as main.ts installs the end-of-answer deliverables check. */
+	after?: Extension[];
+	/** Messages record what they owe, as the program admits them (program.ts `admit` with `owed`). */
+	owed?: boolean;
 };
 
 /** One store, one faux model, the add-on loaded from `dir`. */
@@ -224,6 +229,7 @@ export async function world(options: WorldOptions = {}) {
 		const registry = createRegistry();
 		registry.install(extras);
 		registry.install(ledger.extension);
+		for (const extension of options.after ?? []) registry.install(extension);
 		const settings = harnessSettings(SettingsManager.inMemory({}), ledger.boundary === undefined ? undefined : (boundary => () => ({ ...boundary(), models: () => models.getModels() }))(ledger.boundary));
 		const storage = await openNodeSqliteStorage(join(storeDir, "store.sqlite"));
 		base.harness = await Harness.open(options.storage === undefined ? storage : options.storage(storage), { models, registry, settings, onReport: (report) => reports.push(report) }, context);
@@ -250,7 +256,7 @@ export async function world(options: WorldOptions = {}) {
 	};
 	/** One message and its answer; then, unless `fold` is false, the background fold of the run. */
 	const say = async (text: string, conversation: Conversation = base.root, sender?: Parameters<typeof admit>[2], wait: { fold?: boolean } = {}) => {
-		const id = await admit(conversation, { type: "input", content: text }, sender, context);
+		const id = await admit(conversation, { type: "input", content: text }, sender, context, undefined, true, options.owed === true ? { lost: (error) => logs.push(`owed work not recorded: ${String(error)}`) } : undefined);
 		const settled = await (await base.harness.submission(id, context))!.wait(context);
 		await conversation.waitForIdle(context);
 		if (wait.fold !== false) await folded(conversation);

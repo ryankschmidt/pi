@@ -24,6 +24,7 @@ import {
 	ToolTask,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { delegationAnswer, recordDelegation, settleDelegation } from "./work.ts";
 
 export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -323,11 +324,20 @@ export function createThroughLineToolsExtension(
 				: descriptor.description ?? descriptor.name,
 			parameters: { ...schema, type: "object", properties: schema.properties ?? {} } as never,
 			...(nestedOnly ? { callers: ["tools"], structuredOutputSchema: {} } : DIRECT_TOOLS.has(descriptor.name) ? {} : { deferred: true }),
-			execute: async (args: unknown, api: ToolExecutionApi) => {
+			execute: async (args: unknown, api: ToolExecutionApi, context: Context) => {
 				const result = await link.call(descriptor.name, args, Number(api.conversationId));
 				if (result.isError === true) {
 					const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 					throw new Error(text.length > 0 ? text : `ThroughLine tool ${descriptor.name} returned an error`);
+				}
+				// A delegation is a step of the conversation's deliverables until its result is back (work.ts). Recording it
+				// never costs the call its answer.
+				if (descriptor.name === "delegate_task" || descriptor.name === "task_status") {
+					const answer = delegationAnswer(result.content);
+					const title = typeof (args as { title?: unknown } | null)?.title === "string" ? (args as { title: string }).title : (answer?.taskId ?? "");
+					if (answer !== undefined) {
+						await (descriptor.name === "delegate_task" ? recordDelegation(api, answer, title, context) : settleDelegation(api, answer, context)).catch(() => undefined);
+					}
 				}
 				return { output: result.content, ...(nestedOnly ? { structuredOutput: result.content } : {}), details: { tool: descriptor.name } };
 			},

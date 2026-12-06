@@ -82,7 +82,7 @@ async function program(telemetryFactory?: (folder: string) => NonNullable<Harnes
 		const created = await tool(root, "work_create", { title: "Native work", deliverable: "Source-bound work survives a context boundary.", source: { entryId: source.entry, quote: words }, steps: [{ title: "Verification", deliverable: "A real consumer verifies the outcome." }] });
 		return { ...JSON.parse(created.text) as { id: string; stepIds: string[] }, turn: created.turn };
 	}
-	return { folder, root, call, tool, toolAttempt, owe, logs, move, finished, models, registry, async close() { stop.abort(); await finished; input.destroy(); output.destroy(); }, remove() { rmSync(folder, { recursive: true, force: true }); } };
+	return { folder, root, call, tool, toolAttempt, owe, logs, move, finished, models, registry, faux, async close() { stop.abort(); await finished; input.destroy(); output.destroy(); }, remove() { rmSync(folder, { recursive: true, force: true }); } };
 }
 
 test("startup commits the work document before any agent asks to use a work tool", async () => {
@@ -190,5 +190,25 @@ test("a background work tree lets the actual owner close between turns", async (
 			const exit = await Promise.race([p.finished, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("Background work descendants kept the idle owner from moving to a new build")), 2000); })]);
 			assert.equal(exit, 0);
 		} finally { if (timer !== undefined) clearTimeout(timer); }
+	} finally { await p.close(); p.remove(); }
+});
+
+// Order A, Dec 6, 2026: the program's own `submit` records what a message of Ryan's owes, with no agent act.
+test("the program records a message of Ryan's on arrival with its entry, and a host fork keeps it open with a task of its own", async () => {
+	const p = await program();
+	try {
+		const ryan = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: "message:ryan-1" };
+		p.faux.setResponses([fauxAssistantMessage("On it.")]);
+		const submitted = await p.call<{ submissionId: number; entry: number }>("submit", { conversationId: p.root, content: "Ship the release notes today.", sender: ryan });
+		await p.call("wait", { submissionId: submitted.submissionId });
+		const view = (conversationId: number) => p.tool(conversationId, "work_view", {}).then((result) => JSON.parse(result.text) as { items: { id: string; from?: string; source: { entryId: number | null; quote: string } | null; status: string; task: { id: number } }[] });
+		const parent = (await view(p.root)).items.find((item) => item.id === `m${submitted.submissionId}`);
+		assert.ok(parent !== undefined, "recorded by the program, not by the agent");
+		assert.deepEqual([parent.from, parent.source?.entryId, parent.source?.quote, parent.status], ["ryan", submitted.entry, "Ship the release notes today.", "open"]);
+		const fork = await p.call<{ conversationId: number }>("fork", { conversationId: p.root, after: submitted.submissionId, thread: "owed-work-fork" });
+		const forked = (await view(fork.conversationId)).items.find((item) => item.id === `m${submitted.submissionId}`);
+		assert.equal(forked?.status, "open", "a fork closes nothing");
+		assert.notEqual(forked?.task.id, parent.task.id);
+		assert.ok(!p.logs.some((line) => line.includes("owes was not recorded") || line.includes("left for the next work commit")), p.logs.join("\n"));
 	} finally { await p.close(); p.remove(); }
 });

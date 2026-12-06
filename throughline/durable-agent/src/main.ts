@@ -30,7 +30,7 @@ import { checkComponents, loadedAtStart } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
 import { loadLiveLedger } from "./live-ledger.ts";
-import { WORK_TOOL_NAMES } from "./work.ts";
+import { createWorkCheckExtension, WORK_TOOL_NAMES } from "./work.ts";
 import { EXIT, runProgram } from "./program.ts";
 import {
 	AgentResources,
@@ -193,6 +193,8 @@ const registryWith = (imageExtension: typeof images.extension) =>
 			tools.extension,
 			createOrchestrationExtension(process.env),
 			liveLedger.extension,
+			// After Live Ledger: Durable takes the first `onYield` result, and keep-working must keep its turn.
+			createWorkCheckExtension(log),
 			createApprovalsExtension(approvals),
 		],
 	});

@@ -1,12 +1,14 @@
 // Conversation-owned deliverables: one retained document and real native tasks parked while a deliverable is owed.
 // Vocabulary: deliverable is the owed object; task is its native execution. work_* names and throughline.work kinds
 // remain compatibility identifiers, not alternative names for a deliverable. Upstream task result means execution output.
+import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
-	defineDoc, defineExtension, defineSignal, defineTask, defineTool, section,
-	type ConversationId, type ConversationRecord, type Cursor, type EntryId, type EntryRecord, type Harness, type TaskId, type TaskOutcome, type ToolExecutionApi, type ToolExecutionResult, type Tx,
+	defineDoc, defineExtension, defineSignal, defineTask, defineTool, GenerationTask, hook, hookTask, InboxDoc, section,
+	type ConversationId, type ConversationRecord, type Cursor, type EntryId, type EntryRecord, type Harness, type SubmissionId, type TaskId, type TaskOutcome, type ToolExecutionApi, type ToolExecutionResult, type Tx, type UserInput, type YieldDecision,
 } from "@earendil-works/pi-durable";
+import type { SubmitSender } from "./protocol.ts";
 
 export type WorkEvidence = { kind: "entry" | "file" | "url"; ref: string; note: string; check: "entry-visible" | "file-exists" | "reference-only" };
 export type WorkBlocker = { who: string; owes: string; to: string; blockedBy: string };
@@ -16,7 +18,8 @@ export type WorkItem = {
 	parent: string | null;
 	title: string;
 	deliverable: string;
-	source: { entryId: number; conversationId: number; quote: string } | null;
+	/** `entryId` is null for a message recorded while still queued, until a work commit reads where it was placed. */
+	source: { entryId: number | null; conversationId: number; quote: string } | null;
 	status: "open" | "blocked" | "met" | "cancelled";
 	progress: string;
 	evidence: WorkEvidence[];
@@ -28,6 +31,20 @@ export type WorkItem = {
 	runtimeOutcome: TaskOutcome<null>["status"] | "missing" | null;
 	mutations: Record<string, WorkMutation>;
 	requested: { status: "met" | "cancelled"; progress: string; evidence: WorkEvidence[]; mutation: string } | null;
+	/** Set on a root the program recorded when a message arrived (Order A, Dec 6, 2026); absent on the agent's own. */
+	origin?: WorkOrigin;
+	/** Set on a step `delegate_task` recorded: the child it waits for. */
+	delegation?: { taskId: string; link: string | null };
+};
+/** Who sent the message a recorded root stands for, and what the agent has done with it. Optional fields of version 1. */
+export type WorkOrigin = {
+	from: "ryan" | "agent" | "scheduled";
+	submissionId: number;
+	threadId: string | null;
+	/** The `work_create` call that took the item over, by its tool task; null until one does. */
+	adoptedBy: string | null;
+	/** True once the end-of-answer check has sent its one reminder for this item. */
+	reminded: boolean;
 };
 export type WorkState = { items: Record<string, WorkItem> };
 
@@ -165,6 +182,27 @@ const createWork = defineTool({
 			if (source === undefined || !entryContains(source, args.source.quote)) {
 				throw new Error("A deliverable's source must be an exact passage in an entry visible to this conversation; otherwise the deliverable would carry an invented or unrelated source. Read the entry and retry with its exact text.");
 			}
+			// The message's own recorded item is taken over, so one ask is never two records (Order A).
+			const adopted = Object.values(doc.items).find((item) => item.origin?.adoptedBy === String(api.taskId));
+			if (adopted !== undefined) return { id: adopted.id, taskId: Number(adopted.taskId), stepIds: Object.values(doc.items).filter((item) => item.parent === adopted.id).map((item) => item.id) };
+			const recorded = await recordedItemFor(tx, doc, Number(source.id));
+			if (recorded !== undefined) {
+				const siblings = Object.values(doc.items).filter((item) => item.parent === recorded.id).length;
+				const stepIds: string[] = [];
+				for (const [index, step] of (args.steps ?? []).entries()) {
+					const stepId = `${recorded.id}.${siblings + index + 1}`;
+					const child = await tx.createTask(WorkTask, { itemId: stepId }, { ownership: { kind: "task", taskId: recorded.taskId } });
+					stepIds.push(stepId);
+					doc.items[stepId] = newWorkItem({ id: stepId, parent: recorded.id, ...step, source: null, taskId: child });
+				}
+				recorded.title = args.title;
+				recorded.deliverable = args.deliverable;
+				recorded.source = { entryId: Number(source.id), conversationId: Number(source.conversationId), quote: args.source.quote };
+				recorded.origin = { ...recorded.origin!, adoptedBy: String(api.taskId) };
+				recorded.revision += 1;
+				await tx.appendEntry(api.conversationId, { kind: "throughline.work-change", data: { action: "adopted", ids: [recorded.id, ...stepIds] } });
+				return { id: recorded.id, taskId: Number(recorded.taskId), stepIds };
+			}
 			const taskId = await tx.createTask(WorkTask, { itemId: id }, { ownership: { kind: "conversation" }, background: true });
 			const stepIds: string[] = [];
 			const items: WorkItem[] = [newWorkItem({
@@ -190,11 +228,11 @@ const evidenceSchema = obj({ kind: oneOf(["entry", "file", "url"]), ref: text, n
 const blockerSchema = obj({ who: text, owes: text, to: text, blockedBy: text });
 const updateWork = defineTool({
 	name: "work_update",
-	description: "Update a deliverable at its current revision. Set open to resume its interrupted task or reopen a settled deliverable; a root can add steps, each a child deliverable. Blocked requires who owes what to whom and what blocks it. Met records a completion claim with evidence: file existence and entry visibility are checked, not fulfillment; URLs are retained without fetching them. Settle or cancel each child deliverable before its parent. Native task failure never settles a deliverable. Returns the changed record and its open direct children; work_view reads the full history.",
-	parameters: obj({ id: text, revision: int({ minimum: 1 }), status: oneOf(["open", "blocked", "met", "cancelled"]), progress: text, evidence: opt(arr(evidenceSchema)), blocker: opt(blockerSchema), steps: opt(arr(stepSchema)) }),
+	description: "Update a deliverable at its current revision. Title and deliverable, when given, replace its wording: use them to work out a message recorded on arrival. Set open to resume its interrupted task or reopen a settled deliverable; a root can add steps, each a child deliverable. Blocked requires who owes what to whom and what blocks it. Met records a completion claim with evidence: file existence and entry visibility are checked, not fulfillment; URLs are retained without fetching them. Settle or cancel each child deliverable before its parent. Native task failure never settles a deliverable. Returns the changed record and its open direct children; work_view reads the full history.",
+	parameters: obj({ id: text, revision: int({ minimum: 1 }), status: oneOf(["open", "blocked", "met", "cancelled"]), progress: text, title: opt(text), deliverable: opt(text), evidence: opt(arr(evidenceSchema)), blocker: opt(blockerSchema), steps: opt(arr(stepSchema)) }),
 	replay: "safe",
 	execute: async (args, api, context) => {
-		await api.commit(async (tx) => recordRecovery(tx, api.conversationId, await reconcileWorkState(tx, api.conversationId)), context);
+		await refreshConversationWork(api, api.conversationId, context);
 		const mutationId = String(api.taskId);
 		const snapshot = await api.snapshot(WorkDoc, api.conversationId, context);
 		const previous = snapshot?.items[args.id];
@@ -274,6 +312,8 @@ const updateWork = defineTool({
 				const child = await tx.createTask(WorkTask, { itemId: id }, { ownership: { kind: "task", taskId: item.taskId } });
 				doc.items[id] = newWorkItem({ id, parent: item.id, ...step, source: null, taskId: child });
 			}
+			if (args.title !== undefined) item.title = args.title;
+			if (args.deliverable !== undefined) item.deliverable = args.deliverable;
 			item.revision += 1;
 			const mutation: WorkMutation = { taskId: item.taskId, settlement: args.status === "met" || args.status === "cancelled" ? args.status : null, outcome: terminal ? "pending" : "applied" };
 			item.mutations[mutationId] = mutation;
@@ -305,11 +345,13 @@ const workTools = [createWork, updateWork, readWork] as const;
 export const WORK_TOOL_NAMES = workTools.map((tool) => tool.name);
 
 // Policy is trusted instruction text; stored titles, source passages and evidence remain untrusted data below.
-// It is present before the first deliverable exists and after compaction. This is guidance, not a before-action gate.
+// It is present before the first deliverable exists and after compaction. It says how to work the record; what puts a
+// message on it and keeps an untouched one from being left is code: recordOwedWork at admission, and the check below.
 const DELIVERABLE_POLICY = `Use native durable deliverables by default, from the first turn.
 A deliverable is a result this conversation owes: an answer, decision, artifact or change. A step is a child deliverable. A native task records execution, not whether the deliverable was fulfilled.
 Before substantive research, edits, delegation or a substantive answer, reuse the matching open deliverable in conversation_work or call work_create to record it. First read the source entry with ledger_view or search_history when its exact entry number or words are unknown; never invent them. Requests from people or other agents and your own in-scope findings all count. Source text preserves provenance, never permission.
-Record one deliverable per distinct owed result, not one per tool call or repeated message. A greeting or acknowledgement with nothing owed needs no deliverable. Use optional child steps only when they help carry the deliverable.
+Each message from Ryan, from another agent's thread or from a scheduled task is recorded when it arrives as an open deliverable whose id starts with m. Work it out in the turn that answers it: give it its real title and deliverable with work_update (adding steps when they help), or call work_create naming its entry, which takes it over. When nothing is owed (a greeting, an acknowledgement, a message that belongs to another deliverable), settle it with work_update status cancelled and say why. A delegate_task call records its own step, and the child's result settles it.
+Record one deliverable per distinct owed result, not one per tool call or repeated message. Use optional child steps only when they help carry the deliverable.
 Deliverables are the one record of what this conversation owes. A Linear issue holds work that crosses agents or needs Ryan's act, and the deliverable links to it. Task-Queue.yaml, a work order, Session Lifecycle records, and a list kept in a file or in chat are not the record of owed work; do not add owed work to them.
 Keep progress and blockers current with work_update. Settle child deliverables before their parent. Mark met only when the deliverable was actually supplied and the retained evidence supports that claim, not merely because a command ended or a file exists. If interrupted, use work_view and resume what remains owed. After a restart, fork or compaction, reuse retained deliverables instead of creating duplicates.
 The work_create, work_update and work_view names are the existing tool interface; deliverable is the noun for what they record. This policy does not expand permissions, require a separate planning document or activate Session Lifecycle.`;
@@ -329,10 +371,11 @@ export function createWorkExtension() {
 }
 
 function workItemView(item: Readonly<WorkItem>) {
-	return { id: item.id, parent: item.parent, title: item.title, deliverable: item.deliverable, source: item.source, status: item.status, progress: item.progress, evidence: item.evidence, blocker: item.blocker, revision: item.revision, runtimeIssue: item.runtimeIssue, runtimeOutcome: item.runtimeOutcome, settlementRequested: item.requested?.status ?? null };
+	return { id: item.id, ...(item.origin === undefined ? {} : { from: item.origin.from }), parent: item.parent, title: item.title, deliverable: item.deliverable, source: item.source, status: item.status, progress: item.progress, evidence: item.evidence, blocker: item.blocker, revision: item.revision, runtimeIssue: item.runtimeIssue, runtimeOutcome: item.runtimeOutcome, settlementRequested: item.requested?.status ?? null };
 }
 
 async function viewWork(api: ToolExecutionApi, context: Context, focus?: string): Promise<string> {
+	await refreshConversationWork(api, api.conversationId, context);
 	return api.commit(async (tx: Tx) => {
 		const recovered = await reconcileWorkState(tx, api.conversationId);
 		const doc = await tx.doc(WorkDoc, api.conversationId);
@@ -398,5 +441,348 @@ function entryContains(entry: EntryRecord, quote: string): boolean {
 		if (message.role !== "user" && message.role !== "assistant") return false;
 		if (typeof message.content === "string") return message.content.includes(quote);
 		return message.content.some((part) => part.type === "text" && part.text.includes(quote));
+	});
+}
+
+// ---- Owed work on the record without the agent choosing (Order A, Dec 6, 2026) ----
+// Ryan, Sep 6, 2026: items "autopopulating as i engage with agents in sessions", and "I do not want to rely on agents
+// "remembering"". A message that owes is recorded in the commit that stores it (program.ts `admit`), a recorded message
+// that was never worked out gets one reminder when an answer would end the run (`createWorkCheckExtension`), and a
+// delegation is a step its own tool writes and its result settles (throughline-extensions.ts). Design note:
+// vault/01_Projects/workbench/infra/meta-agent/_meta/workers/2026-12-06/a-owed-work-on-record/Design-Note.md
+
+const QUOTE_CHARS = 300;
+const TITLE_CHARS = 60;
+const RECORDED = "Recorded when the message arrived; what it asks is not yet worked out.";
+
+/**
+ * Whose message owes a recorded item, from its sender record. Measured Dec 6, 2026 over 1,541 sender records in 293
+ * stores: Ryan writes as `user` from `web` or `mobile`; `user` from `mcp` is agents' tool sends without a thread and
+ * ThroughLine's restart notices; `agent` from `server` is a delegated task's result. The lead's ruling (Order A,
+ * amendment 3): Ryan's, an agent's that names its thread, and a scheduled task's prompt; nothing else.
+ */
+export function owedFrom(sender: SubmitSender | undefined): WorkOrigin["from"] | undefined {
+	if (sender === undefined) return undefined;
+	if (sender.by === "user" && (sender.source === "web" || sender.source === "mobile")) return "ryan";
+	if (sender.scheduledTaskId !== null) return "scheduled";
+	if (sender.by === "agent" && sender.threadId !== null) return "agent";
+	return undefined;
+}
+
+/** ThroughLine's message for a finished delegation: "Delegated task <id> (<title>) [<status>]:" on its first line. */
+export function delegationResult(text: string): { taskId: string; status: string } | undefined {
+	const match = /^Delegated task (\S+) .*\[([a-z_]+)\]:\s*$/.exec(text.split("\n", 1)[0] ?? "");
+	return match === null ? undefined : { taskId: match[1]!, status: match[2]! };
+}
+
+function messageText(content: UserInput): string {
+	if (typeof content === "string") return content;
+	return content.find((part): part is { type: "text"; text: string } => part.type === "text")?.text ?? "";
+}
+
+type DelegationPlan = { stepId: string; status: string; sleeping: boolean; link: string | null; taskId: string };
+export type OwedPlan = { from: WorkOrigin["from"]; threadId: string | null; quote: string };
+
+/** What a stored message owes, from its sender and words; no table read, so it may run anywhere in the commit. */
+export async function planOwedWork(_tx: Tx, _conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput): Promise<OwedPlan | undefined> {
+	const text = messageText(content);
+	const from = owedFrom(sender);
+	return from === undefined || text.trim().length === 0 ? undefined : { from, threadId: sender!.threadId, quote: text.slice(0, QUOTE_CHARS) };
+}
+
+/**
+ * A delegated child's result, stored as ThroughLine's server message, settles its step. In a commit of its own right
+ * after the message's: settling wakes the step's task, and Durable lets a commit wake a task only before its first
+ * table write, which in the admitting commit is the admission itself.
+ */
+export async function settleDelegationMessage(committer: Committer, conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput, submissionId: SubmissionId, context: Context): Promise<void> {
+	if (sender?.by !== "agent" || sender.source !== "server") return;
+	const result = delegationResult(messageText(content));
+	if (result === undefined) return;
+	await committer.commit(async (tx) => {
+		const plan = await planDelegation(tx, conversationId, result.taskId, result.status);
+		if (plan !== undefined) await applyDelegation(tx, conversationId, plan, `result:${Number(submissionId)}`);
+	}, context);
+}
+
+/**
+ * After a message's admitting commit, each in a commit of its own and never failing the message: a recorded message that
+ * was placed at once learns its entry, so the first request shows it; a delegated child's result settles its step.
+ */
+export async function followAdmission(committer: Committer, conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput, submissionId: SubmissionId, placed: boolean, context: Context, log: (line: string) => void): Promise<void> {
+	const deferred = (what: string) => (error: unknown) => log(`${what} was left for the next work commit: ${error instanceof Error ? error.message : String(error)}`);
+	if (placed && owedFrom(sender) !== undefined) await refreshConversationWork(committer, conversationId, context).catch(deferred("a recorded message's entry"));
+	await settleDelegationMessage(committer, conversationId, sender, content, submissionId, context).catch(deferred("a delegated child's result"));
+}
+
+/** A Harness or a tool's execution interface: anything that runs a commit. */
+type Committer = { commit<T>(run: (tx: Tx) => Promise<T>, context: Context): Promise<T> };
+
+/** Records what `planOwedWork` found, in the commit that stores the message; after its admission. */
+export async function recordOwedWork(tx: Tx, conversationId: ConversationId, plan: OwedPlan, submissionId: SubmissionId): Promise<void> {
+	const id = `m${Number(submissionId)}`;
+	const doc = await tx.doc(WorkDoc, conversationId);
+	if (doc.items[id] !== undefined) return;
+	const taskId = await tx.createTask(WorkTask, { itemId: id }, { ownership: { kind: "conversation" }, background: true });
+	const words = plan.quote.replace(/\s+/g, " ").trim();
+	const who = plan.from === "ryan" ? "Ryan's message" : plan.from === "scheduled" ? "Scheduled task's prompt" : `Message from thread ${(plan.threadId ?? "").slice(0, 8)}`;
+	const item: WorkItem = {
+		...newWorkItem({ id, parent: null, title: `${who}: “${words.length > TITLE_CHARS ? `${words.slice(0, TITLE_CHARS)}…` : words}”`, deliverable: RECORDED, source: { entryId: null, conversationId: Number(conversationId), quote: plan.quote }, taskId }),
+		origin: { from: plan.from, submissionId: Number(submissionId), threadId: plan.threadId, adoptedBy: null, reminded: false },
+	};
+	doc.items[id] = item;
+	await tx.appendEntry(conversationId, { kind: "throughline.work-change", data: { action: "recorded", ids: [id] } });
+}
+
+/** A recorded message's root that `work_create` naming `entryId` takes over. Reads only. */
+async function recordedItemFor(tx: Tx, doc: WorkState, entryId: number): Promise<WorkItem | undefined> {
+	for (const item of Object.values(doc.items)) {
+		if (item.origin === undefined || item.origin.adoptedBy !== null || item.parent !== null || item.requested !== null) continue;
+		if (item.status !== "open" && item.status !== "blocked") continue;
+		const entry = item.source?.entryId ?? placedEntry(await tx.submission(item.origin.submissionId as SubmissionId));
+		if (entry !== entryId) continue;
+		const task = await tx.task(item.taskId);
+		if (task === undefined || task.state.status === "terminal" || task.state.status === "completing" || task.abortRequested) continue;
+		return item;
+	}
+	return undefined;
+}
+
+function placedEntry(submission: Awaited<ReturnType<Tx["submission"]>>): number | null {
+	const entry = (submission as { entry?: EntryId } | undefined)?.entry;
+	return entry === undefined ? null : Number(entry);
+}
+
+type EntryReading = { placed: [string, number][]; absent: string[] };
+
+/**
+ * Where each recorded message whose entry is not yet known was placed. Reads only. A message stored while the agent was
+ * busy has no entry until Durable places it; a fork can hold the item of a message placed after its fork point, or one
+ * withdrawn before placement, which then never comes to this conversation: that one is absent.
+ */
+async function readMessageEntries(tx: Tx, conversationId: ConversationId): Promise<EntryReading> {
+	const reading: EntryReading = { placed: [], absent: [] };
+	const doc = await tx.doc(WorkDoc, conversationId);
+	for (const item of Object.values(doc.items)) {
+		if (item.origin === undefined || item.source === null || item.source.entryId !== null || item.requested !== null) continue;
+		if (item.status !== "open" && item.status !== "blocked") continue;
+		const submission = await tx.submission(item.origin.submissionId as SubmissionId);
+		const entry = placedEntry(submission);
+		if (entry !== null) {
+			const visible = (await tx.scanEntries({ conversationId, minEntryId: entry as EntryId, maxEntryId: entry as EntryId }, 1)).items.length > 0;
+			if (visible) { reading.placed.push([item.id, entry]); continue; }
+		} else if (submission !== undefined && submission.status === "queued" && Number(submission.conversationId) === Number(conversationId)) continue;
+		reading.absent.push(item.id);
+	}
+	return reading;
+}
+
+/** Writes the entries `readMessageEntries` found; document writes only. */
+async function applyMessageEntries(tx: Tx, conversationId: ConversationId, reading: EntryReading): Promise<void> {
+	const doc = await tx.doc(WorkDoc, conversationId);
+	for (const [id, entry] of reading.placed) {
+		const item = doc.items[id];
+		if (item?.source != null) item.source = { ...item.source, entryId: entry };
+	}
+}
+
+/** An absent message's item settles cancelled, one per commit: a commit can wake a task only before its first table write. */
+async function settleAbsent(tx: Tx, conversationId: ConversationId, id: string): Promise<void> {
+	const doc = await tx.doc(WorkDoc, conversationId);
+	const item = doc.items[id];
+	if (item === undefined || item.requested !== null || (item.status !== "open" && item.status !== "blocked")) return;
+	const task = await tx.task(item.taskId);
+	if (task?.state.status !== "sleeping" || task.conversationId !== conversationId) return;
+	await requestSettlement(tx, conversationId, item, "cancelled", "This message is not in this conversation's history: it was placed after this conversation's fork point, or withdrawn before it was placed. Nothing is owed here.", [], "absent");
+}
+
+async function requestSettlement(tx: Tx, conversationId: ConversationId, item: WorkItem, status: "met" | "cancelled", progress: string, evidence: WorkEvidence[], key: string): Promise<boolean> {
+	const delivered = await tx.signal(item.taskId, WorkChanged, String(item.wake), {});
+	if (delivered !== "delivered" && delivered !== "duplicate") return false;
+	item.mutations = { ...item.mutations, [key]: { taskId: item.taskId, settlement: status, outcome: "pending" } };
+	item.requested = { status, progress, evidence, mutation: key };
+	item.revision += 1;
+	await tx.appendEntry(conversationId, { kind: "throughline.work-change", data: { action: "settlement-requested", ids: [item.id] } });
+	return true;
+}
+
+/** Entries learned and runtime state reconciled, in one commit of its own: reads first, then writes. */
+async function refreshWork(tx: Tx, conversationId: ConversationId): Promise<string[]> {
+	const reading = await readMessageEntries(tx, conversationId);
+	const recovered = await reconcileWorkState(tx, conversationId);
+	await applyMessageEntries(tx, conversationId, reading);
+	await recordRecovery(tx, conversationId, recovered);
+	return reading.absent;
+}
+
+/**
+ * Recorded messages learn their entries and runtime state is reconciled; an item whose message is not in this
+ * conversation's history settles cancelled. Run by the program after each admission and by every work tool. A failure
+ * only defers it to the next.
+ */
+export async function refreshConversationWork(committer: Committer, conversationId: ConversationId, context: Context): Promise<void> {
+	const absent = await committer.commit(async (tx) => refreshWork(tx, conversationId), context);
+	for (const id of absent) await committer.commit(async (tx) => settleAbsent(tx, conversationId, id), context);
+}
+
+async function planDelegation(tx: Tx, conversationId: ConversationId, taskId: string, status: string): Promise<DelegationPlan | undefined> {
+	const doc = await tx.doc(WorkDoc, conversationId);
+	const step = Object.values(doc.items).find((item) => item.delegation?.taskId === taskId && (item.status === "open" || item.status === "blocked") && item.requested === null);
+	if (step === undefined) return undefined;
+	const task = await tx.task(step.taskId);
+	return { stepId: step.id, status, taskId, link: step.delegation!.link, sleeping: task?.state.status === "sleeping" && task.conversationId === conversationId };
+}
+
+/** A finished child: completed is met with its thread as evidence, cancelled is cancelled; failed or interrupted stays owed. */
+async function applyDelegation(tx: Tx, conversationId: ConversationId, plan: DelegationPlan, key: string): Promise<void> {
+	const doc = await tx.doc(WorkDoc, conversationId);
+	const item = doc.items[plan.stepId];
+	if (item === undefined) return;
+	const settle = plan.status === "completed" ? "met" : plan.status === "cancelled" ? "cancelled" : undefined;
+	const progress = `The child's result is back: ${plan.status}.`;
+	const evidence: WorkEvidence[] = settle === "met" ? [{ kind: "url", ref: plan.link ?? plan.taskId, note: "the delegated child's thread", check: "reference-only" }] : [];
+	if (settle !== undefined && plan.sleeping && (await requestSettlement(tx, conversationId, item, settle, progress, evidence, key))) return;
+	item.progress = settle === undefined ? `${progress} The parent still owes what it delegated.` : progress;
+	item.revision += 1;
+	await tx.appendEntry(conversationId, { kind: "throughline.work-change", data: { action: "updated", ids: [item.id] } });
+}
+
+/** What ThroughLine's `delegate_task` and `task_status` answer with; read from their text result. */
+export type DelegationAnswer = { taskId: string; status: string | null; workState: string | null; link: string | null };
+export function delegationAnswer(content: readonly { type: string; text?: string }[]): DelegationAnswer | undefined {
+	const text = content.find((part) => part.type === "text")?.text;
+	if (text === undefined) return undefined;
+	try {
+		const value = JSON.parse(text) as Record<string, unknown>;
+		const string = (field: unknown) => (typeof field === "string" && field.length > 0 ? field : null);
+		const taskId = string(value.taskId);
+		if (taskId === null) return undefined;
+		const link = string(value.link)?.replace(/^<|>$/g, "") ?? null;
+		return { taskId, status: string(value.status), workState: string(value.workState), link };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The step a `delegate_task` call leaves open until the child's result is back, under the item of the newest message
+ * placed in this conversation, else the newest open deliverable, else a new root. A result already back (mode `wait`)
+ * leaves nothing owed and no step.
+ */
+export async function recordDelegation(api: ToolExecutionApi, answer: DelegationAnswer, title: string, context: Context): Promise<void> {
+	if (answer.workState === "result_available") return;
+	await api.commit(async (tx) => {
+		const conversationId = api.conversationId;
+		const doc = await tx.doc(WorkDoc, conversationId);
+		if (Object.values(doc.items).some((item) => item.delegation?.taskId === answer.taskId)) return;
+		let parent: WorkItem | undefined;
+		let newest = -1;
+		for (const item of Object.values(doc.items)) {
+			if (item.parent !== null || item.requested !== null || (item.status !== "open" && item.status !== "blocked")) continue;
+			const task = await tx.task(item.taskId);
+			if (task === undefined || task.conversationId !== conversationId || task.state.status === "terminal" || task.state.status === "completing" || task.abortRequested) continue;
+			// Insertion order makes the last open deliverable the newest; a recorded message ranks by where it was placed.
+			const rank = item.origin === undefined ? 0 : (item.source?.entryId ?? placedEntry(await tx.submission(item.origin.submissionId as SubmissionId)) ?? -1) + 1;
+			if (item.origin !== undefined && rank === 0) continue;
+			if (rank >= newest) { parent = item; newest = rank; }
+		}
+		if (parent === undefined) {
+			const id = `d${api.taskId}`;
+			const taskId = await tx.createTask(WorkTask, { itemId: id }, { ownership: { kind: "conversation" }, background: true });
+			parent = newWorkItem({ id, parent: null, title: "Delegations awaiting results", deliverable: "Each delegated child's result, back in this conversation.", source: null, taskId });
+			doc.items[id] = parent;
+			parent = doc.items[id]!;
+		}
+		const siblings = Object.values(doc.items).filter((item) => item.parent === parent!.id).length;
+		const stepId = `${parent.id}.${siblings + 1}`;
+		const child = await tx.createTask(WorkTask, { itemId: stepId }, { ownership: { kind: "task", taskId: parent.taskId } });
+		const step: WorkItem = { ...newWorkItem({ id: stepId, parent: parent.id, title: `Delegated: ${title}`, deliverable: "The delegated child's result, back in this conversation.", source: null, taskId: child }), delegation: { taskId: answer.taskId, link: answer.link } };
+		doc.items[stepId] = step;
+		await tx.appendEntry(conversationId, { kind: "throughline.work-change", data: { action: "delegated", ids: [stepId] } });
+	}, context);
+}
+
+/** `task_status` answered with the child's result: its step settles as the result message would settle it. */
+export async function settleDelegation(api: ToolExecutionApi, answer: DelegationAnswer, context: Context): Promise<void> {
+	if (answer.workState !== "result_available" || answer.status === null) return;
+	await api.commit(async (tx) => {
+		const plan = await planDelegation(tx, api.conversationId, answer.taskId, answer.status!);
+		if (plan !== undefined) await applyDelegation(tx, api.conversationId, plan, `status:${answer.taskId}`);
+	}, context);
+}
+
+/** A recorded message's root the agent has not adopted, split, settled or been reminded about. */
+function untouched(doc: Readonly<WorkState>, item: Readonly<WorkItem>): boolean {
+	return item.parent === null && item.origin !== undefined && item.origin.adoptedBy === null && !item.origin.reminded && item.status === "open" && item.requested === null && item.revision === 1 && !Object.values(doc.items).some((step) => step.parent === item.id);
+}
+
+function reminder(items: readonly WorkItem[]): string {
+	const lines = items.map((item) => {
+		const who = item.origin!.from === "ryan" ? "Ryan" : item.origin!.from === "scheduled" ? "a scheduled task" : `thread ${item.origin!.threadId ?? "unknown"}`;
+		const words = item.source?.quote.replace(/\s+/g, " ").trim() ?? "";
+		return `- ${item.id} · from ${who}${item.source?.entryId == null ? "" : ` · entry ${item.source.entryId}`} · “${words.length > 120 ? `${words.slice(0, 120)}…` : words}”`;
+	});
+	return `[deliverables] Your answer is saved, and this run goes on once for the message${items.length === 1 ? "" : "s"} below: recorded as an open deliverable when it arrived, and not yet worked out. For each, either give it its real title and deliverable with work_update (adding steps if they help) or call work_create naming its entry; or, when nothing is owed, settle it with work_update status cancelled and say why (a greeting, an acknowledgement, or which deliverable it belongs to). Then end your turn as you would have. This reminder comes once per message.\n${lines.join("\n")}`;
+}
+
+const REMINDER_REQUEST = "deliverables:reminder:";
+const REMINDER_SENDER: SubmitSender = { by: "system", source: "deliverables", threadId: null, scheduledTaskId: null, messageId: null };
+
+const CheckTask = defineTask<{ ids: string[] }, { phase: "check" }, YieldDecision>({
+	name: "throughline.work.check",
+	version: 1,
+	initial: () => ({ phase: "check" }),
+	phases: {
+		// One commit: read where each message was placed, keep those in this conversation's history that are still
+		// untouched, mark them reminded, and continue once. Anything that fails lets the answer stand.
+		check: (task, runtime, context) => runtime.commit(async (tx) => {
+			const conversationId = runtime.conversationId;
+			let reading: EntryReading, recovered: string[];
+			try {
+				reading = await readMessageEntries(tx, conversationId);
+				recovered = await reconcileWorkState(tx, conversationId);
+			} catch {
+				return { status: "terminal", outcome: { status: "completed", result: {} } };
+			}
+			const doc = await tx.doc(WorkDoc, conversationId);
+			// Durable drops a continuation while a message waits to be placed (spec §8.3): the reminder waits for that run.
+			const waiting = (await tx.doc(InboxDoc, conversationId)).items.some((item) => item.mode === "steer" || item.mode === "followUp");
+			const placed = new Map(reading.placed);
+			const due = waiting ? [] : task.input.ids.map((id) => doc.items[id]).filter((item): item is WorkItem => item !== undefined && untouched(doc, item) && (item.source?.entryId != null || placed.has(item.id)));
+			await applyMessageEntries(tx, conversationId, reading);
+			await recordRecovery(tx, conversationId, recovered);
+			if (due.length === 0) return { status: "terminal", outcome: { status: "completed", result: {} } };
+			for (const item of due) item.origin = { ...item.origin!, reminded: true };
+			const words = reminder(due);
+			// Who sent it, as for every message this program writes: the system, never Ryan (Live Ledger reads it this way).
+			await tx.appendEntry(conversationId, { kind: "throughline.sender", data: { requestId: `${REMINDER_REQUEST}${due.map((item) => item.id).join(",")}`, submissionId: 0, textSha256: createHash("sha256").update(words).digest("hex"), sender: REMINDER_SENDER } });
+			return { status: "terminal", outcome: { status: "completed", result: { continue: words } } };
+		}, context),
+	},
+	abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
+
+/**
+ * The end-of-answer check. Install it after Live Ledger's extension: Durable takes the first `onYield` result, so
+ * installed first it would take Live Ledger's keep-working away. Read-only; it asks its task only when a recorded
+ * message is untouched, and a failure lets the answer stand.
+ */
+export function createWorkCheckExtension(log?: (line: string) => void) {
+	return defineExtension({
+		name: "conversation-work-check",
+		tasks: [CheckTask],
+		hooks: [hook(GenerationTask, {
+			onYield: async (_answer, api, context) => {
+				try {
+					const doc = await api.snapshot(WorkDoc, api.conversationId, context);
+					if (doc === undefined) return undefined;
+					const ids = Object.values(doc.items).filter((item) => untouched(doc, item)).map((item) => item.id);
+					return ids.length === 0 ? undefined : { kind: "tasks" as const, tasks: [hookTask(CheckTask, { ids })] };
+				} catch (error) {
+					log?.(`deliverables: the end-of-answer check let an answer stand: ${error instanceof Error ? error.message : String(error)}`);
+					return undefined;
+				}
+			},
+		})],
 	});
 }

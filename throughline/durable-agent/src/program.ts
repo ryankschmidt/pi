@@ -16,7 +16,9 @@ import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
 	type AgentChange,
 	type Conversation,
+	ConversationBusy,
 	type ConversationId,
+	ConversationIdle,
 	type ConversationWatch,
 	defineDoc,
 	type EntryId,
@@ -38,7 +40,7 @@ import { type AddressedNow, type OwnerReads, type OwnerStatus, READ_LIMITS, serv
 import { openParentView } from "./parent-view.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
 import { createSpanLog } from "./span-log.ts";
-import { initializeConversationWork, initializeExistingWork } from "./work.ts";
+import { initializeConversationWork, initializeExistingWork, followAdmission, planOwedWork, recordOwedWork } from "./work.ts";
 import { observeWork, type WorkObservation } from "./work-observation.ts";
 import {
 	type Call,
@@ -128,6 +130,10 @@ export function textSha256(content: unknown): string {
  * `senderLost` hears why; the message is then read as sent by a sender that was not recorded.
  * `own` false: the conversation belongs to another thread than the store's own (threads.ts), so the store's shown
  * conversation is left as it is.
+ * `owed` (the program passes it; Order A, Dec 6, 2026): what the message owes is recorded in the same commit
+ * (work.ts `planOwedWork`, `recordOwedWork`), so it exists exactly when the message does, queued or placed. That part can
+ * never cost the message or its sender: when the commit holding it fails, `owed.lost` hears why and the message is
+ * admitted with its sender as before.
  */
 export async function admit(
 	conversation: Conversation,
@@ -136,29 +142,46 @@ export async function admit(
 	context: Context,
 	senderLost?: (error: unknown) => void,
 	own = true,
+	owed?: { lost: (error: unknown) => void },
 ): Promise<SubmissionId> {
 	if (draft.type !== "input") return (await conversation.submit(draft, context)).id;
+	if (owed !== undefined && sender !== undefined) {
+		try {
+			return await admitWithSender(conversation, draft, sender, own, context, true);
+		} catch (error) {
+			// A refusal of the input itself is the answer on every path; anything else was this commit's extra part.
+			if (!(error instanceof ConversationBusy) && !(error instanceof ConversationIdle)) owed.lost(error);
+		}
+	}
 	try {
-		return await conversation.commit(async (tx) => {
-			const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
-			const seen = sender === undefined || requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
-			// The admission comes before this commit's own table write.
-			const id = await conversation.admit(tx, draft);
-			if (sender !== undefined && seen === undefined) {
-				await tx.appendEntry(conversation.id, {
-					kind: SENDER_ENTRY,
-					data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
-				});
-			}
-			// The conversation the store's own thread admits an input on is the one it shows (shown-conversation.ts).
-			if (own) await markShown(tx, Number(conversation.id));
-			return id;
-		}, context);
+		return await admitWithSender(conversation, draft, sender, own, context, false);
 	} catch (error) {
 		const id = (await conversation.submit(draft, context)).id;
 		if (sender !== undefined) senderLost?.(error);
 		return id;
 	}
+}
+
+/** One commit: the input, who sent it, the shown conversation, and (with `recordOwed`) what it owes. */
+async function admitWithSender(conversation: Conversation, draft: Extract<SubmissionDraft, { type: "input" }>, sender: SubmitSender | undefined, own: boolean, context: Context, recordOwed: boolean): Promise<SubmissionId> {
+	return conversation.commit(async (tx) => {
+		const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
+		const seen = sender === undefined || requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
+		// Reads only, before the admission; a request seen before was recorded with its first admission.
+		const plan = recordOwed && seen === undefined ? await planOwedWork(tx, conversation.id, sender, draft.content) : undefined;
+		// The admission comes before this commit's own table write.
+		const id = await conversation.admit(tx, draft);
+		if (sender !== undefined && seen === undefined) {
+			await tx.appendEntry(conversation.id, {
+				kind: SENDER_ENTRY,
+				data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
+			});
+		}
+		// The conversation the store's own thread admits an input on is the one it shows (shown-conversation.ts).
+		if (own) await markShown(tx, Number(conversation.id));
+		if (plan !== undefined) await recordOwedWork(tx, conversation.id, plan, id);
+		return id;
+	}, context);
 }
 
 export type ProgramOptions = {
@@ -488,12 +511,15 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 						context,
 						(error) => log(`a message's sender was not stored: ${error instanceof Error ? error.message : String(error)}`),
 						threads.of(Number(conversation.id)) === undefined,
+						{ lost: (error) => log(`what a message owes was not recorded with it: ${error instanceof Error ? error.message : String(error)}`) },
 					);
 					const submission = await opened.submission(submissionId, context);
 					if (submission === undefined) throw new Error("SUBMISSION_NOT_FOUND");
 					// An idle input is placed in its admitting commit: the client learns the turn's user entry, its rewind point,
 					// before any view, so a run cut off by a restart already carries it. Queued input has none yet.
 					const record = await submission.status(context);
+					// What the message owes learns its entry; a delegated child's result settles its step (work.ts).
+					if (draft.type === "input") await followAdmission(opened, conversation.id, submitSender(params.sender), draft.content, submissionId, record.entry !== undefined, context, log);
 					return { submissionId, ...(record.entry === undefined ? {} : { entry: Number(record.entry) }) };
 				}
 				case "abort":
