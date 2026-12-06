@@ -37,7 +37,7 @@ for (const action of ["created", "met", "faulted"]) {
 			try {
 				const root = await harness.root(context);
 				const before = (await harness.snapshot(WorkDoc, root.id, context))!;
-				assert.equal(Object.keys(before.items).length, 2, "the business commit must already be present at the kill boundary");
+				assert.equal(Object.keys(before.items).length, 2, "the deliverable record must already be committed at the kill boundary");
 				assert.ok((await harness.inspect(context)).submissions.length > 0, "the original tool/run must still be unfinished, not a fresh replay demonstration");
 				harness.resume();
 				await root.waitForIdle(context);

@@ -129,7 +129,7 @@ test("the default owner observes work documents and graph changes through its ex
 		assert.ok(records.some((row) => row.metric === "throughline.work.graph.changed"), "graph observation must run without a reader attaching");
 		assert.ok(records.some((row) => row.metric === "throughline.work.document.changed" && row.attributes?.["conversation.id"] === p.root), "document observation must run without a reader attaching");
 		assert.ok(records.some((row) => row.metric === "throughline.work.graph.changed" && row.attributes?.["task.id"] === stepTask && row.attributes?.["task.owner"] === rootTask && row.attributes?.["task.background"] === false), "telemetry must carry the native ownership edge, not just a node count");
-		assert.ok(records.some((row) => row.metric === "throughline.work.item.changed" && row.attributes?.["work.item.id"] === created.id && row.attributes?.["task.id"] === rootTask && row.attributes?.["work.status"] === "open"), "business items must join to their native tasks");
+		assert.ok(records.some((row) => row.metric === "throughline.work.item.changed" && row.attributes?.["work.item.id"] === created.id && row.attributes?.["task.id"] === rootTask && row.attributes?.["work.status"] === "open"), "deliverable records must join to their native tasks");
 		assert.ok(records.some((row) => row.metric === "throughline.work.graph.changed" && row.attributes?.["task.blocked"] === "missing_task"), "registry blocking must be observed even without a task commit");
 		const reconstructed = new Map<number, Record<string, string | number | boolean>>();
 		for (const row of records) {
