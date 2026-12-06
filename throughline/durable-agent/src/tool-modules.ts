@@ -1,7 +1,7 @@
 // Tools that shipped components offer, as native Durable tools: one loader for every such component, so a new tool
 // needs no new file in this program. A component offers tools by shipping `pi-tools.mjs` in its folder, exporting
 //   piTools    [{ name, description, parameters (a JSON Schema object), readOnly, deferred? }]
-//   runPiTool  (name, args, { cwd, signal, callId }) => { text, isError? }
+//   runPiTool  (name, args, { cwd, signal, callId, store, conversation }) => { text, isError? }
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
 //   piAfterTool (optional) (call, result, ctx) => { append? } | undefined: text to add to a top-level tool call's result
 //   piAfterRun  (optional) (run, ctx) => unknown: what a finished run did, as plain steps, for the component to record
@@ -28,6 +28,11 @@
 // (`replay: "safe"`). A tool that writes is asked about and is not run again: a call a restart cut off ends with
 // Durable's interrupted error. `callId` is the same on a rerun, for a component that sends it on as a request id.
 // Nothing is kept in this process: a call's state is the tool task Durable stores.
+// `store` and `conversation` say which conversation the call is for: the store's folder and the conversation's number,
+// the pair every command the agent runs gets as PI_DURABLE_STORE and PI_DURABLE_CONVERSATION (setup.ts). A shipped tool
+// runs inside this process, whose own environment names neither and which serves every conversation of its store, so
+// the call is the only place a tool can learn them (ask-jev keeps them with each answer). Both are absent when the
+// loader was given no store (`ryan ship check durable`, a test).
 //
 // image-tools.ts and live-ledger.ts are the earlier form (a loader and an installer block per component); they stay
 // until they are moved onto this one.
@@ -87,7 +92,7 @@ export const NO_TOOL_MODULES: Extension = defineExtension({ name: EXTENSION_NAME
 const THROUGHLINE_PREFIX = "throughline__";
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
-type RunPiTool = (name: string, args: unknown, ctx: { cwd: string; signal: AbortSignal | undefined; callId: string }) => Promise<unknown>;
+type RunPiTool = (name: string, args: unknown, ctx: { cwd: string; signal: AbortSignal | undefined; callId: string; store?: string; conversation?: number }) => Promise<unknown>;
 /** What a component's piAfterTool is given, and may answer. */
 export type AfterTool = (
 	call: { name: string; arguments: Record<string, unknown>; callId: string },
@@ -118,7 +123,7 @@ export type ToolModule = {
  * building the tools sit inside one boundary: whatever the copy does wrong becomes a reason, never a thrown error at
  * start. A failure while a tool runs stays that tool call's failure.
  */
-export async function toolModule(dir: string, defaultCwd: string): Promise<ToolModule | string> {
+export async function toolModule(dir: string, defaultCwd: string, storeDir?: string): Promise<ToolModule | string> {
 	const file = join(dir, TOOL_MODULE_FILE);
 	if (!existsSync(file)) return `no installed copy at ${file}`;
 	let exports: Record<string, unknown>;
@@ -129,7 +134,7 @@ export async function toolModule(dir: string, defaultCwd: string): Promise<ToolM
 		return `the copy at ${dir} did not load (${message(error)})`;
 	}
 	try {
-		return { ...toolsOf(exports, defaultCwd), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooksOf(exports) };
+		return { ...toolsOf(exports, defaultCwd, storeDir), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooksOf(exports) };
 	} catch (error) {
 		return `the copy at ${dir} does not provide usable tools (${message(error)})`;
 	}
@@ -159,7 +164,7 @@ function filesOf(exports: Record<string, unknown>, dir: string): string[] {
 	return files as string[];
 }
 
-function toolsOf(exports: Record<string, unknown>, defaultCwd: string): { tools: ToolRegistration[]; readOnly: string[] } {
+function toolsOf(exports: Record<string, unknown>, defaultCwd: string, storeDir?: string): { tools: ToolRegistration[]; readOnly: string[] } {
 	const declared = exports.piTools;
 	const run = exports.runPiTool;
 	if (!Array.isArray(declared)) throw new Error("piTools is not an array");
@@ -188,7 +193,7 @@ function toolsOf(exports: Record<string, unknown>, defaultCwd: string): { tools:
 			...(entry.readOnly ? { replay: "safe" as const } : {}),
 			...(entry.deferred === true ? { deferred: true as const } : {}),
 			execute: async (input: unknown, api: ToolExecutionApi, context: Context) => {
-				const result = await (run as RunPiTool)(name, input, { cwd: api.env?.cwd ?? defaultCwd, signal: context.abortSignal, callId: api.callId });
+				const result = await (run as RunPiTool)(name, input, { cwd: api.env?.cwd ?? defaultCwd, signal: context.abortSignal, callId: api.callId, ...(storeDir === undefined ? {} : { store: storeDir, conversation: Number(api.conversationId) }) });
 				if (!isRecord(result) || typeof result.text !== "string") throw new Error(`${name} returned no text`);
 				return { output: [{ type: "text" as const, text: result.text }], ...(result.isError === true ? { isError: true } : {}) };
 			},
@@ -232,7 +237,7 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	const afterTools: { module: string; run: AfterTool }[] = [];
 	const afterRuns: { module: string; run: AfterRun }[] = [];
 	for (const { name: folder, dir } of modules) {
-		const module = await toolModule(dir, defaultCwd);
+		const module = await toolModule(dir, defaultCwd, options.storeDir);
 		if (typeof module === "string") {
 			unavailable.push({ module: folder, reason: module });
 			continue;

@@ -52,13 +52,13 @@ test("two shipped modules load into one extension: each tool keeps its name, des
 	assert.equal(byName.tracker_get.deferred, undefined);
 });
 
-test("a call reaches runPiTool with the tool's name, its arguments, the call id and the working folder, and its text is the result", async () => {
+test("a call reaches runPiTool with the tool's name, its arguments, the call id, the working folder and the conversation it is for, and its text is the result", async () => {
 	const dir = pinned();
 	writeModule(join(dir, "echo"), [tool("echo_say")]);
 	const loaded = await loadToolModules("/default-cwd", { dir });
 	const say = (loaded.extension.tools ?? [])[0];
 	const first = await run(say, { text: "hello" }, "toolu_ABC", "/thread-cwd");
-	assert.deepEqual(JSON.parse(first.output[0].text), { name: "echo_say", args: { text: "hello" }, cwd: "/thread-cwd", callId: "toolu_ABC", signal: true });
+	assert.deepEqual(JSON.parse(first.output[0].text), { name: "echo_say", args: { text: "hello" }, cwd: "/thread-cwd", callId: "toolu_ABC", signal: true, ctx: ["callId", "cwd", "signal"] });
 	assert.equal(first.isError, undefined);
 	const second = await run(say, { text: "again" }, "call-2");
 	assert.equal(JSON.parse(second.output[0].text).cwd, "/default-cwd", "without an execution environment the program's folder is used");
@@ -66,6 +66,16 @@ test("a call reaches runPiTool with the tool's name, its arguments, the call id 
 	assert.equal(failed.isError, true, "isError from the module is the tool's error result");
 	assert.match(failed.output[0].text, /refused by the module/);
 	await assert.rejects(run(say, { text: "garbage" }), /echo_say returned no text/);
+	// Which conversation the call is for: the pair a command gets as PI_DURABLE_STORE and PI_DURABLE_CONVERSATION. This
+	// process's own environment names neither, so the call is the only place a shipped tool can learn them.
+	// Above, a loader given no store handed the call no conversation (`ctx` lists what the call was given).
+	const stored = pinned();
+	writeModule(join(stored, "echo"), [tool("echo_say")]);
+	const inStore = await loadToolModules("/default-cwd", { dir: stored, storeDir: "/stores/pi-1d53b924" });
+	const execute = ((inStore.extension.tools ?? [])[0] as unknown as { execute: (args: unknown, api: unknown, context: unknown) => Promise<{ output: { text: string }[] }> }).execute;
+	const fork = await execute({ text: "who asks" }, { callId: "toolu_F", conversationId: 1290 }, BACKGROUND_CONTEXT);
+	assert.deepEqual(JSON.parse(fork.output[0].text).ctx, ["callId", "conversation", "cwd", "signal", "store"]);
+	assert.deepEqual([JSON.parse(fork.output[0].text).store, JSON.parse(fork.output[0].text).conversation], ["/stores/pi-1d53b924", 1290], "a fork's call names the fork, not the thread the store began with");
 });
 
 test("an absent folder gives no tools and says so; a bad module costs only its own tools and names the reason", async () => {

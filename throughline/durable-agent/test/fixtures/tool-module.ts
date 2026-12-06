@@ -13,7 +13,7 @@ export function moduleSource(tools: readonly StubTool[]): string {
 		"export async function runPiTool(name, args, ctx) {",
 		'\tif (args.text === "fail") return { text: "refused by the module", isError: true };',
 		'\tif (args.text === "garbage") return {};',
-		'\treturn { text: JSON.stringify({ name, args, cwd: ctx.cwd, callId: ctx.callId, signal: "signal" in ctx }) };',
+		'\treturn { text: JSON.stringify({ name, args, cwd: ctx.cwd, callId: ctx.callId, signal: "signal" in ctx, ctx: Object.keys(ctx).sort(), ...(ctx.store === undefined ? {} : { store: ctx.store, conversation: ctx.conversation }) }) };',
 		"}",
 		"",
 	].join("\n");
