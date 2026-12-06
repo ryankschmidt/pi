@@ -11,6 +11,12 @@ import { characterEnd } from '@earendil-works/chord/output';
 
 export const DEFAULT_TEXT_BYTES = 4000;
 export const MAX_TEXT_BYTES = 12000;
+// The two limits above protect the model's context. A nested read, one another tool made (a Code Mode script, file_query),
+// does not enter it: its text goes to that caller. So a nested read returns all the text it asked for, or fails with the
+// size; it is never cut silently and never answered with a menu it did not ask for. Before Dec 6, 2026 a script could read a
+// file over MAX_TEXT_BYTES only by paging it, and Code Mode keeps the "Continue with read" notice off a script's value, so
+// scripts handed back the first part of a file as the whole. This limit is for memory and the store, not for context.
+export const NESTED_TEXT_BYTES = 1048576;
 type Question = { id: string; question: string; offset: number; limit: number };
 type Source = { path: string; hash: string; returned: { call: string; offset?: number; limit?: number; byte_start?: number; byte_end?: number }[]; questions: Question[] };
 export const ReadSources = defineDoc<{ sources: Record<string, Source> }>({
@@ -25,7 +31,7 @@ export function createReadBudgetExtension(storeDir: string, options: ReadToolOpt
  const parameters = obj({path:str(),offset:opt(num({minimum:1})),limit:opt(num({minimum:1})),byte_offset:opt(num({minimum:0})),byte_limit:opt(num({minimum:1})),mode:opt(union([lit('whole'),lit('menu')]))});
  const read = defineTool({
   name:'read', replay:'safe', parameters, structuredOutputSchema:{type:'string'},
-  description:'Read a file. Small first text reads return its body. Large or repeat ordinary reads return a receipt, saved questions and exact next calls. Request offset/limit for a passage, byte_offset/byte_limit for a long single line, or mode=whole for a moderate whole file. Text never exceeds 12000 UTF-8 bytes; images use native image handling.',
+  description:'Read a file. Small first text reads return its body. Large or repeat ordinary reads return a receipt, saved questions and exact next calls. Request offset/limit for a passage, byte_offset/byte_limit for a long single line, or mode=whole for a moderate whole file. Text never exceeds 12000 UTF-8 bytes; images use native image handling. Inside a script a read returns all the text it asks for, or fails with its size.',
   async execute(args,api,context) {
    if(!api.env) throw Error('read needs an execution environment');
    const env=api.env;
@@ -44,14 +50,18 @@ export function createReadBudgetExtension(storeDir: string, options: ReadToolOpt
     const offset=Math.trunc(args.offset??1),limit=args.limit===undefined?undefined:Math.trunc(args.limit);
     const scan=getOrThrow(await reader.scanLines({startLine:offset-1,...(limit===undefined?{}:{endLine:offset-1+limit})},context));
     if(offset>scan.newlines+1) throw Error(`Offset ${offset} is beyond the file's ${scan.newlines+1} lines`);
+    // Pi Durable names a nested call `<the calling call's ID>/<key>` (ToolExecutionApi.executeTool).
+    const nested=api.callId.includes('/');
     const byByte=args.byte_offset!==undefined||args.byte_limit!==undefined;
     if(byByte&&(args.offset!==undefined||args.limit!==undefined)) throw Error('Choose either line ranges or byte ranges, not both');
-    const byteStart=Math.trunc(args.byte_offset??0),byteEnd=Math.min(before.size,byteStart+Math.trunc(args.byte_limit??DEFAULT_TEXT_BYTES));
+    const byteStart=Math.trunc(args.byte_offset??0),byteEnd=Math.min(before.size,byteStart+Math.trunc(args.byte_limit??(nested?before.size:DEFAULT_TEXT_BYTES)));
     if(byByte&&byteStart>before.size) throw Error('Byte offset is beyond the file');
     const explicit=byByte||args.offset!==undefined||args.limit!==undefined||args.mode==='whole';
     const repeated=source.returned.some(r=>r.call!==api.callId);
-    const cap=explicit?MAX_TEXT_BYTES:DEFAULT_TEXT_BYTES;
-    const menu=args.mode==='menu'||(!explicit&&repeated)||(byByte?byteEnd-byteStart:scan.selectedBytes)>cap;
+    const cap=nested?NESTED_TEXT_BYTES:explicit?MAX_TEXT_BYTES:DEFAULT_TEXT_BYTES;
+    const selected=byByte?byteEnd-byteStart:scan.selectedBytes;
+    if(nested&&args.mode!=='menu'&&selected>cap) throw Error(`This read asks for ${selected} bytes and a nested read returns at most ${cap}; ask for lines with offset and limit (mode "menu" gives the line count)`);
+    const menu=args.mode==='menu'||(!nested&&((!explicit&&repeated)||selected>cap));
     let body:string|undefined;
     let byteRange:{byte_start:number;byte_end:number}|undefined;
     if(!menu&&byByte) {
@@ -132,6 +142,8 @@ async function selectedText(reader:BinaryReader,start:number,end:number,context:
 async function passage(api:ToolExecutionApi,path:string,hash:string,q:Question,context:Context) {
  const result=await api.executeTool('read',{path,offset:q.offset,limit:q.limit},context);
  if(result.isError) throw Error('Passage read failed');
+ // The passage goes into this tool's own result, which enters the model's context: the direct limit applies here.
+ if(typeof result.structuredOutput==='string'&&Buffer.byteLength(result.structuredOutput)>MAX_TEXT_BYTES) throw Error('Passage was too large; narrow the passage');
  const state=await api.snapshot(ReadSources,api.conversationId,context);
  const source=Object.values(state?.sources??{}).find(s=>s.path===path&&s.hash===hash);
  if(!source||!source.returned.some(r=>r.call.startsWith(api.callId+'/'))) throw Error('Passage was too large or the source changed; narrow the passage');

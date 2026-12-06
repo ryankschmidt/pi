@@ -11,7 +11,7 @@ import { createRegistry, Harness, type JsonObject } from '@earendil-works/pi-dur
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { createReadBudgetExtension } from '../src/read-budget.ts';
+import { createReadBudgetExtension, NESTED_TEXT_BYTES } from '../src/read-budget.ts';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { createThroughLineToolsExtension, ToolLink } from '../src/throughline-extensions.ts';
@@ -69,6 +69,16 @@ test('large first reads and ordinary repeats return a menu; explicit tail reads 
   assert.ok(unicode.startsWith('éé'));
   assert.ok(!unicode.includes('�'));
   assert.ok(unicode.includes('"byte_offset":4'));
+  // A read made inside a script does not enter the model's context, so the limits above do not apply to it: it returns all
+  // the text it asked for, or fails with the size. Dec 5, 2026: a script could read a file over 12,000 bytes only by paging it
+  // blind, and two scripts handed back the first part of a document as the whole.
+  const scripted=await call('codemode',{code:'const s = await tools.read({path:"large.txt"}); console.log(s.length, s.endsWith("NEEDED CONDITION\\n"));'});
+  assert.ok(scripted.includes('21017 true'),scripted);
+  await writeFile(join(dir,'huge.txt'),'x'.repeat(NESTED_TEXT_BYTES+1));
+  const refused=await call('codemode',{code:'try { const s = await tools.read({path:"huge.txt"}); console.log("read " + s.length); } catch (error) { console.log("refused: " + error.message); }'});
+  assert.ok(refused.includes('refused: ')&&refused.includes(String(NESTED_TEXT_BYTES+1)),refused);
+  // The saved-question tool puts its passage into its own result, which does enter the context: it keeps the direct limit.
+  assert.ok((await call('file_query',{path:'large.txt',question:'All of it?',offset:1,limit:3001})).includes('too large'));
   assert.ok(!(await root.agent(context)).tools.some(t=>t.name==='throughline__t3_thread_read'));
   const joined=await call('codemode',{code:'const blocks=await tools.throughline__t3_thread_read({}); console.log(JSON.parse(blocks[0].text).tail);'});
   assert.ok(joined.includes('TAIL EVIDENCE'));
