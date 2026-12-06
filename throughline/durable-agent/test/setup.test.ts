@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_POLICY } from "@earendil-works/pi-durable";
-import { compactionSettings, harnessSettings, initialModel } from "../src/setup.ts";
+import { compactionSettings, harnessSettings, initialModel, KEEP_TRYING_RETRIES } from "../src/setup.ts";
 import { loadStandardPrompt, pinnedClaude } from "../src/claude-standard-prompt.ts";
 
 const PROBE = fileURLToPath(new URL("./fixtures/http-probe.ts", import.meta.url));
@@ -109,6 +110,24 @@ test("compaction: pi's token keys and per-model overrides reach Durable; pi's en
 	assert.deepEqual(harnessSettings(lowered).compaction, resolved);
 	// An invalid value fails with pi's own message; main.ts reads once at start and exits on it.
 	assert.throws(() => compactionSettings(SettingsManager.inMemory({ compaction: { reserveTokens: -1 } })), /Invalid compaction\.reserveTokens/);
+});
+
+test("retries: with nothing set in pi's settings a run keeps trying for about six minutes, not 15 seconds; a value in pi's settings file is kept", () => {
+	// Ryan's settings file shape: no retry block.
+	const unset = harnessSettings(SettingsManager.inMemory({})).retry!;
+	assert.equal(unset.maxRetries, KEEP_TRYING_RETRIES);
+	assert.equal(KEEP_TRYING_RETRIES, 10);
+	// pi's own waits are untouched (2 s doubling, at most 60 s each), so ten tries last 362 seconds. Stock pi's three: 14.
+	assert.deepEqual({ enabled: unset.enabled, baseDelayMs: unset.baseDelayMs, maxAgentDelayMs: unset.maxAgentDelayMs }, { enabled: true, baseDelayMs: 2000, maxAgentDelayMs: 60000 });
+	const waited = (tries: number) => Array.from({ length: tries }, (_, index) => retryDelayMs({ baseDelayMs: unset.baseDelayMs!, maxAgentDelayMs: unset.maxAgentDelayMs }, index + 1)).reduce((sum, ms) => sum + ms, 0);
+	assert.equal(waited(unset.maxRetries!), 362_000);
+	assert.equal(waited(3), 14_000);
+	// A value in pi's settings file wins, stock pi's own default and zero included, and so does its switch.
+	assert.equal(harnessSettings(SettingsManager.inMemory({ retry: { maxRetries: 3 } })).retry!.maxRetries, 3);
+	assert.equal(harnessSettings(SettingsManager.inMemory({ retry: { maxRetries: 0 } })).retry!.maxRetries, 0);
+	assert.equal(harnessSettings(SettingsManager.inMemory({ retry: { maxRetries: 40, baseDelayMs: 500 } })).retry!.baseDelayMs, 500);
+	assert.equal(harnessSettings(SettingsManager.inMemory({ retry: { enabled: false } })).retry!.enabled, false);
+	assert.equal(harnessSettings(SettingsManager.inMemory({ retry: { enabled: false } })).retry!.maxRetries, KEEP_TRYING_RETRIES);
 });
 
 async function server(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<number> {

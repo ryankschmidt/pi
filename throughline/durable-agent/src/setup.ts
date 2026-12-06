@@ -156,6 +156,18 @@ export function ignoredCompactionKeys(settings: SettingsManager): string[] {
 }
 
 /**
+ * How many times a failed request to the model is tried again when pi's settings file does not say. Stock pi's default
+ * is 3: with its waits of 2, 4 and 8 seconds a run gives up after about 15 seconds. Every Pi agent of Ryan's reaches every
+ * model through one route (a tunnel to the tower's provider broker), and anything that takes that route down for longer
+ * than 15 seconds ended every turn in progress, with nothing to start it again: on Dec 6, 2026 an update of the broker
+ * did it to three threads; on Dec 5 a rate limit did it to two, which waited 15 hours for Ryan to write to them. With
+ * pi's own waits (2 s doubling, at most 60 s each) 10 tries last 362 seconds. Why 10 and not more: ThroughLine's screen
+ * does not show a waiting retry, so a thread that cannot go on looks like it is working for as long as the tries last.
+ * Ryan, Dec 4, 2026: "not having to babysit the whole time and not deal with bottlenecks".
+ */
+export const KEEP_TRYING_RETRIES = 10;
+
+/**
  * Harness settings read at every use from pi's settings. Automatic compaction is on: with Live Ledger's `boundary` settings
  * its lines apply (`boundaryCompaction`); without them (Live Ledger absent or switched off) Pi Durable's own policy and
  * pi's compaction token keys (`compactionSettings`), as before Live Ledger. Everything else follows pi's own settings
@@ -178,7 +190,9 @@ export function harnessSettings(settings: SettingsManager, boundary?: BoundarySe
 			return currentBoundary === undefined ? compactionSettings(settings) : boundaryCompaction(currentBoundary());
 		},
 		get retry() {
-			return settings.getRetrySettings();
+			// pi's settings file wins when it names a number, global or project (getSettings is the two merged).
+			const set = settings.getSettings().retry?.maxRetries;
+			return { ...settings.getRetrySettings(), ...(typeof set === "number" ? {} : { maxRetries: KEEP_TRYING_RETRIES }) };
 		},
 		get steeringMode() {
 			return settings.getSteeringMode();
