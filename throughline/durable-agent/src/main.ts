@@ -4,6 +4,7 @@
 //                 [--carry-from <stock Pi session file>]
 //   node main.mjs --check-components [--cwd <dir>]
 //   node main.mjs --read-store <store> [--conversation <id>] [--after <id>] [--last-entry <id>] [--out <file>]
+//   node main.mjs --read-owed <folder of stores, or one store> [--thread <start of its name>] [--all-conversations] [--text]
 // main.mjs is the built program Ship Warden ships (build.ts); src/main.ts runs the same program from source.
 // Models, logins, settings and skills come from pi's agent folder (PI_CODING_AGENT_DIR, default ~/.pi/agent).
 // ThroughLine sends the list of its tools in `configure` (stored with the session) and its orchestration instructions
@@ -45,6 +46,7 @@ import {
 } from "./setup.ts";
 import { checkCodeMode, createCodeSandbox } from "./codemode-sandbox.ts";
 import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
+import { owedReadCommand } from "./owed-read.ts";
 import { storeReadCommand } from "./store-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
 import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
@@ -71,11 +73,18 @@ const { values } = parseArgs({
 		after: { type: "string" },
 		"last-entry": { type: "string" },
 		out: { type: "string" },
+		"read-owed": { type: "string" },
+		thread: { type: "string" },
+		"all-conversations": { type: "boolean" },
+		text: { type: "boolean" },
 	},
 });
 // `--read-store <store>`: one read of a store's conversation to a file or stdout, then exit (store-read.ts). It opens
 // the store read-only, starts no agent and no other process.
 if (values["read-store"] !== undefined) process.exit(await storeReadCommand({ ...values, "read-store": values["read-store"] }));
+// `--read-owed <folder>`: what each thread owes now, read from every store in the folder the same way, then exit
+// (owed-read.ts). One process for all of them; it starts no agent and no other process.
+if (values["read-owed"] !== undefined) process.exit(await owedReadCommand({ ...values, "read-owed": values["read-owed"] }));
 // `--check-components`: whether each shipped component this program loads at start would load (component-check.ts),
 // and whether Code Mode runs a script, as one JSON line; exit 0 when all would, 1 when one would not. It starts no agent. `claude_code` is the Claude Code
 // version a Claude subscription request of this program announces, found by sending one request through the same
