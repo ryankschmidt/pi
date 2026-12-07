@@ -259,7 +259,7 @@ test("the shipped agent-instruments module loads beside a stand-in ask-jev: eigh
 	const loaded = await loadToolModules("/work", { dir });
 	assert.deepEqual(loaded.missing, []);
 	const linear = loaded.loaded.find((entry) => entry.module === "agent-instruments")?.tools ?? [];
-	assert.deepEqual(linear, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "linear_create_issue", "linear_comment", "linear_set_state", "linear_update_issue", "youtube_resolve", "youtube_transcript", "video_watch", "ryan_commands", "coinglass_read", "coinbase_read"]);
+	assert.deepEqual(linear, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "linear_create_issue", "linear_comment", "linear_set_state", "linear_update_issue", "youtube_resolve", "youtube_transcript", "video_watch", "ryan_commands", "coinglass_read", "coinbase_read", "x_read"]);
 	assert.deepEqual(loaded.readOnly, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "ryan_commands", "ask_jev"]);
 });
 
