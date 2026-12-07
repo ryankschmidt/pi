@@ -85,6 +85,7 @@ import {
 	type TaskId,
 	type TaskRuntime,
 	type ToolExecutionApi,
+	ToolTask,
 	type Tx,
 	type YieldDecision,
 } from "@earendil-works/pi-durable";
@@ -692,6 +693,14 @@ function textBlocks(entry: EntryRecord): string[] {
 const entryText = (entry: EntryRecord | undefined): string => (entry === undefined ? "" : textBlocks(entry).join("\n"));
 /** Rule 14 and 9.3: an answer after a boundary is an assistant entry whose text blocks total 400 characters or more. */
 const isLongAnswer = (entry: EntryRecord): boolean => entry.kind === "pi.assistant" && textBlocks(entry).reduce((sum, text) => sum + text.length, 0) >= 400;
+/**
+ * The tools an agent keeps between a compaction and its answer to Ryan's question: reading the documents its readback
+ * list names, and looking back at its own record. Every other tool waits for the answer (`answerFirstHook`).
+ */
+export const BEFORE_THE_ANSWER_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "tool_search", "search_history", "ledger_view", "work_view", "file_query", "inspect_image"]);
+/** Why a tool did not run before the answer: what the check is for and what is lost without it, as Ryan's rule for a refusal asks. */
+const answerFirstWords = (tool: string, compaction: number): string =>
+	`[live ledger] ${tool} did not run. Your context was compacted at entry ${compaction}, and the question Ryan asks after a compaction has no answer from you yet. The answer comes before any other work: after a compaction you work from an account instead of the conversation itself, and your answer is how Ryan sees that you have got back what you lost. Without it he cannot tell whether what you do next rests on the account or on what you misremember; on Dec 6, 2026 an agent went on working for two hours without answering, until Ryan stopped it. Read what you need first (${[...BEFORE_THE_ANSWER_TOOLS].join(", ")}), then answer him in a message of your own of 400 characters or more. Every tool works again after that.`;
 const isFile = (path: string): boolean => {
 	try {
 		return statSync(path).isFile();
@@ -1494,6 +1503,27 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			}
 		},
 	});
+	// Ryan, Dec 6, 2026, about 5:05 PM PST, thread 95aab643, on an agent that kept working for two hours after an
+	// automatic compaction while the question above was sent with every request: "Make this your priority to land first,
+	// please." Asking again did not do it, so the answer is made to come first: until an answer exists after the newest
+	// compaction that carries Live Ledger's account (the same compaction and the same 400-character rule `ask` uses), a
+	// tool call other than reading and looking back is blocked with the reason. A nested call passes (its parent already
+	// did). A failure here lets the call run: this never stops work on its own fault.
+	const answerFirstHook = hook(ToolTask, {
+		beforeTool: async (call, api, context) => {
+			if (call.parent !== undefined || BEFORE_THE_ANSWER_TOOLS.has(call.name)) return undefined;
+			try {
+				const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
+				const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
+				if (compaction === undefined) return undefined;
+				if (recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry))) return undefined;
+				return { block: answerFirstWords(call.name, Number(compaction.id)) };
+			} catch (error) {
+				log(`live ledger: a tool call after a compaction was let through unchecked: ${message(error)}`);
+				return undefined;
+			}
+		},
+	});
 	async function ask(messages: readonly Message[], api: HookApi, context: Context): Promise<string | undefined> {
 		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
 		const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context));
@@ -1590,7 +1620,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		},
 	});
 
-	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook], tasks: [start, fold, keepWorking] });
+	const extension = defineExtension({ name: EXTENSION_NAME, tools: [viewTool, noteTool], hooks: [generationHook, compactionHook, answerFirstHook], tasks: [start, fold, keepWorking] });
 	const carryToFork = async (harness: Harness, from: ConversationId, at: number, context: Context) => {
 		const now = (await harness.snapshot(doc, from, context)) as JsonObject | undefined;
 		const through = now === undefined ? undefined : (now as { processedThrough?: unknown }).processedThrough;

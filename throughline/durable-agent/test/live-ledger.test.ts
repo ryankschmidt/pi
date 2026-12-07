@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { type Conversation, type ConversationId, defineDoc, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
+import { type Conversation, type ConversationId, defineDoc, defineExtension, defineTool, type EntryRecord, type JsonObject } from "@earendil-works/pi-durable";
 import { admit, textSha256 } from "../src/program.ts";
 import { readLiveLedgerSettings } from "../src/live-ledger.ts";
 import { ANSWER_ROOM_TOKENS, compactionSettings, boundaryLine, harnessSettings, modelBoundary } from "../src/setup.ts";
@@ -276,6 +276,60 @@ test("with the end-of-answer deliverables check installed after it, keep-working
 	assert.deepEqual(w.logs.filter((line) => line.startsWith("owed work")), []);
 });
 
+// Ryan, Dec 6, 2026, thread 95aab643, on an agent that worked two hours after a compaction without answering: "Make this
+// your priority to land first, please." Reading still runs before the answer; any other tool waits for it.
+test("after a compaction a tool other than reading is blocked with the reason until the agent answers, and runs after", async () => {
+	let acted = 0;
+	const act = defineExtension({
+		name: "test-act",
+		tools: [defineTool({ name: "act", description: "Changes something.", parameters: { type: "object", properties: {}, additionalProperties: false } as never, execute: async () => { acted++; return { output: [{ type: "text", text: "acted" }] }; } } as never)],
+	});
+	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 }, after: [act] });
+	const big = bigFile(w);
+	let phase = 0;
+	for (let i = 0; i < 14; i++) {
+		w.script.push((transcript) => {
+			if (phase === 0 && !lastText(transcript.messages).startsWith("[live ledger]")) return fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" });
+			phase++;
+			// 1: asked the question, it reads and tries to act; 2: answers; 3: told to keep working, acts; then done.
+			if (phase === 1) return fauxAssistantMessage([fauxToolCall("read", { path: big }), fauxToolCall("act", {})], { stopReason: "toolUse" });
+			if (phase === 2) return fauxAssistantMessage(LONG);
+			if (phase === 3) return fauxAssistantMessage(fauxToolCall("act", {}), { stopReason: "toolUse" });
+			return fauxAssistantMessage("Done.");
+		});
+	}
+	const settled = await w.say("Read big.txt until you know its last word, then act.");
+	w.script.length = 0;
+	assert.equal(settled.status, "done");
+	const entries = await w.entries();
+	const at = entries.findIndex((entry) => entry.kind === "pi.compaction");
+	assert.ok(at >= 0, "the reads carried the run past the line and Pi Durable compacted");
+	const results = entries.slice(at + 1).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
+	assert.ok(results.length >= 3, results.join("\n---\n"));
+	// The two calls of one answer: the block is written as soon as it is decided, the read when it has run.
+	const blocked = results.filter((text) => text.includes("[live ledger] act did not run."));
+	assert.equal(blocked.length, 1, results.map((text) => text.slice(0, 120)).join(" || "));
+	assert.ok(blocked[0]!.includes("answer him in a message of your own") && blocked[0]!.includes("what you misremember"), blocked[0]);
+	assert.ok(results.slice(0, 2).some((text) => text.startsWith("word ")), "the read beside it ran before the answer");
+	assert.equal(acted, 1, "act ran once: after the answer, not before it");
+	assert.ok(results.at(-1)!.includes("acted"), "the call after the answer ran");
+	assert.equal(phase, 4);
+	assert.deepEqual(w.reports, [], "nothing was reported by the hooks or their tasks");
+});
+
+test("with no compaction in the conversation every tool runs as before", async () => {
+	let acted = 0;
+	const act = defineExtension({
+		name: "test-act",
+		tools: [defineTool({ name: "act", description: "Changes something.", parameters: { type: "object", properties: {}, additionalProperties: false } as never, execute: async () => { acted++; return { output: [{ type: "text", text: "acted" }] }; } } as never)],
+	});
+	const w = await world({ after: [act] });
+	w.script.push(() => fauxAssistantMessage(fauxToolCall("act", {}), { stopReason: "toolUse" }), () => fauxAssistantMessage("Done."));
+	const settled = await w.say("Act.");
+	assert.equal(settled.status, "done");
+	assert.equal(acted, 1);
+});
+
 test("after an automatic compaction a short text is not the answer: the run ends on it as before, and the question is asked again", async () => {
 	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
 	readsPastTheLine(w, "Read.");
@@ -346,7 +400,10 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	assert.ok(resume < accountLines.findIndex((line) => line.startsWith("THE LAST MESSAGE THIS THREAD RECEIVED")), "the note is what comes back first");
 	assert.ok(resume < accountLines.findIndex((line) => line.startsWith("WHERE THE WORK STANDS — ")), "before the reading");
 	assert.equal(w.readerCalls().at(-1)!.note, note, "the reader is given the note as the agent's own file, to compare with what came after it");
-	// An empty note is refused and the stored note stays.
+	// An empty note is refused and the stored note stays. After the compaction the agent answers first: until then every
+	// tool but reading waits (answerFirstHook, Dec 6, 2026).
+	w.script.push(() => fauxAssistantMessage(LONG));
+	await w.say("What jumps out at you?");
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("ledger_note", { note: "  \n " }), { stopReason: "toolUse" }));
 	await w.say("One more.");
 	assert.ok((await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf).some((text) => text.includes("Note not saved: it was empty.")));
