@@ -33,7 +33,8 @@ import { standInReader } from "./stand-in-reader.ts";
 export const context = BACKGROUND_CONTEXT;
 export const MARK = "LIVE LEDGER ACCOUNT v1 ·";
 export const MODULE = builtLiveLedgerModule();
-export const OPERATOR = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m-1" } as const;
+// A human typed this in ThroughLine. A user-account message from a program (source: native) is not Ryan.
+export const OPERATOR = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: "m-1" } as const;
 export const LONG = `What I notice is this. ${"I keep the reasons beside the request. ".repeat(14)}`;
 
 const roots: string[] = [];

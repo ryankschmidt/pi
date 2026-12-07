@@ -413,6 +413,8 @@ test("(g) a submit with a sender gives items by the operator, one without gives 
 	const w = await world();
 	await w.say("Summarize the first file.", w.root, OPERATOR);
 	await w.say("Summarize the second file.");
+	// A program using the user account is not a human message; preserve the production attribution boundary.
+	await w.say("Summarize the program file.", w.root, { ...OPERATOR, source: "native" });
 	// A message admitted while the run is busy: its sender entry lies in the first run's range, its user entry in the next.
 	let finish = () => {};
 	const held = new Promise<void>((resolve) => {
@@ -440,15 +442,16 @@ test("(g) a submit with a sender gives items by the operator, one without gives 
 	assert.deepEqual(by, {
 		"Summarize the first file.": "operator",
 		"Summarize the second file.": "unrecorded",
+		"Summarize the program file.": "unrecorded",
 		"Summarize the third file.": "operator",
 		"Summarize the fourth file.": "other-agent",
 	});
 	assert.deepEqual(ledger.unplacedSenders, []);
 	const senders = (await w.entries()).filter((entry) => entry.kind === "throughline.sender");
-	assert.equal(senders.length, 3);
+	assert.equal(senders.length, 4);
 	// The same request id again admits nothing and writes no second sender entry.
 	assert.equal(await admit(w.root, { type: "input", content: "Summarize the third file.", requestId: "third" }, OPERATOR, context), busy);
-	assert.equal((await w.entries()).filter((entry) => entry.kind === "throughline.sender").length, 3);
+	assert.equal((await w.entries()).filter((entry) => entry.kind === "throughline.sender").length, 4);
 });
 
 test("the line this program adds for an attached image is not read as a line the sender typed, and is not in the sender's hash", async () => {

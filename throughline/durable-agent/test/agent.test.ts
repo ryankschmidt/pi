@@ -1065,7 +1065,7 @@ async function jevEndpoint(silent = false) {
 	return { states, port: (server.address() as AddressInfo).port };
 }
 
-test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, compacts with the account, asks what jumps out, and a rewind adds nothing", { timeout: 120_000 }, async () => {
+test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, compacts with the account, asks what jumps out, and a rewind adds no Live Ledger message", { timeout: 120_000 }, async () => {
 	const jev = await jevEndpoint();
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
 	const lastUser = (body: RequestBody) => userTexts(body).at(-1) ?? "";
@@ -1082,34 +1082,42 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	await program.hello;
 	const root = await program.root();
 	const store = join(laid.root, "store");
-	const idle = async () => {
+	// Human inputs create durable work roots. Wait for this input's fold, not for owed work to disappear.
+	const idle = async (through = 0, conversationId?: number) => {
 		for (;;) {
-			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
-			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			const status = (await program.call("status")) as { openSubmissions: number };
+			const folded = existsSync(join(store, "live-ledger.json")) ? file() : undefined;
+			if (status.openSubmissions === 0 && folded !== undefined && folded.processedThrough >= through && folded.pending.length === 0 && (conversationId === undefined || folded.conversationId === conversationId)) return;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
 	const say = async (content: string, requestId: string, conversationId = root) => {
-		const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: requestId };
+		const requestStart = model.bodies.length;
+		const sender = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: requestId };
 		const placed = (await program.call("submit", { conversationId, content, requestId, sender })) as { submissionId: number; entry?: number };
+		assert.ok(typeof placed.entry === "number", "an idle model accepts the message even with background work roots");
 		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
-		await idle();
-		return placed;
+		await idle(placed.entry, conversationId);
+		assert.ok(model.bodies[requestStart], "the submitted input reached the model");
+		return { ...placed, firstRequest: model.bodies[requestStart]! };
 	};
-	type File = { agentId: string; conversationId: number; processedThrough: number; open: { by: string; words: string }[]; lastAccount: string | null };
+	type File = { agentId: string; conversationId: number; processedThrough: number; pending: unknown[]; open: { by: string; words: string }[]; lastAccount: string | null };
 	const file = () => JSON.parse(readFileSync(join(store, "live-ledger.json"), "utf8")) as File;
 
 	// A run is folded through the broker and the thread's file is written; the two tools are offered.
-	await say("List the files in the store folder and say which is the largest.", "l1");
+	const listed = await say("List the files in the store folder and say which is the largest.", "l1");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	const offered = (model.bodies[0]?.tools ?? []).map((tool) => tool.function.name);
 	assert.ok(offered.includes("ledger_view") && offered.includes("ledger_note") && offered.includes("search_history"), offered.join(", "));
 	assert.ok(jev.states.length > 0, "the fold asked the broker named in the settings file");
 	assert.deepEqual([file().agentId, file().conversationId], ["real-agent", root]);
-	assert.deepEqual(file().open.map((item) => [item.by, item.words]), [["operator", "List the files in the store folder and say which is the largest."]]);
+	const firstInputs = await storedUserTexts(program);
+	assert.equal(firstInputs.length, 2, "the faux model leaves the human request unadopted, so the program adds one reminder");
+	// The fake judge calls every nonempty line an ask; its system-derived items must not become Ryan's words.
+	assert.deepEqual(file().open.map((item) => [item.by, item.words]), [["operator", "List the files in the store folder and say which is the largest."], ...firstInputs[1]!.split("\n").filter((line) => line.trim()).map((line) => ["unrecorded", line])]);
 
 	// ledger_view passes approvals like read: no question, and its result is the ledger.
-	await say("Show me the ledger before you go on.", "l2");
+	const shown = await say("Show me the ledger before you go on.", "l2");
 	assert.deepEqual(questions, []);
 	assert.match(JSON.stringify(model.bodies.at(-1)?.messages), /LIVE LEDGER · as of entry \d+ · run 1/);
 
@@ -1124,39 +1132,45 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	// His last message whole, and the conversation as the handoff reader read it: the real program started the reader
 	// (here the stand-in) as a child process and printed what it wrote.
 	assert.ok(account.includes("RYAN'S LAST MESSAGE, whole — entry ") && account.includes("Show me the ledger before you go on."), "his last message, exact");
-	assert.ok(account.includes("A reading of 2 turns by the stand-in reader."), account);
+	assert.ok(account.includes("A reading of 4 turns by the stand-in reader."), account);
 	const given = laid.reader.calls();
 	assert.equal(given.length, 1, "the reader was started once");
 	assert.equal(given[0]!.packageDir, STARTED_PI_PACKAGE, "the reader gets the Pi package folder the program was started with, not the program's own");
-	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given[0]!.facts[`E${line.id}`]?.speaker]), [["List the files in the store folder and say which is the largest.", "ryan"], ["Show me the ledger before you go on.", "ryan"]]);
+	const inputLines = given[0]!.lines.filter((line) => line.message?.role === "user");
+	assert.deepEqual(inputLines.map((line) => given[0]!.facts[`E${line.id}`]?.speaker), ["ryan", "system", "ryan", "system"], "the two untouched human requests also produce system deliverable reminders, never extra Ryan messages");
+	assert.deepEqual(inputLines.filter((line) => given[0]!.facts[`E${line.id}`]?.speaker === "ryan").map((line) => line.message!.content), ["List the files in the store folder and say which is the largest.", "Show me the ledger before you go on."]);
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
+	assert.match(lastUser(second.firstRequest), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
-	// A rewind to before the last message adds nothing: the fork ends at the entry before that message (here the compaction
-	// itself), nothing of the rewound turn is in it, and the thread's file describes the fork at once.
-	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; head: number };
+	// The inherited history ends at the compaction. Native work's fork initializer records its fresh task bindings;
+	// that one metadata-only event is not a Live Ledger message and must not carry any rewound input.
+	const fork = (await program.call("fork", { conversationId: root, before: String(second.entry) })) as { conversationId: number; parent: { conversationId: number; at: number }; head: number };
 	assert.equal(file().conversationId, fork.conversationId);
 	const forked = await storedEntries(program, fork.conversationId);
-	const newest = forked.at(-1)!;
-	assert.deepEqual([newest.kind, newest.id], ["pi.compaction", compaction!.id]);
-	assert.equal(fork.head, newest.id);
+	assert.deepEqual(fork.parent, { conversationId: root, at: compaction!.id });
+	const rebound = forked.filter((entry) => entry.id > compaction!.id);
+	assert.equal(rebound.length, 1, "no other record is appended by the rewind");
+	assert.equal(rebound[0]!.kind, "throughline.work-change");
+	assert.deepEqual(rebound[0]!.data, { action: "fork-rebound", fromConversation: root, ids: [`m${listed.submissionId}`, `m${shown.submissionId}`] });
+	assert.equal(rebound[0]!.model?.length ?? 0, 0, "rebinding records metadata, not a recovery prompt");
+	assert.equal(fork.head, rebound[0]!.id);
 	assert.ok(!forked.some((entry) => entry.kind === "liveledger.packet"));
 	assert.ok(!JSON.stringify(forked).includes("Carry on from where you left off."));
 	// The fork is the thread as it stood just after the compaction, before the agent had answered what jumps out: the compaction's own
 	// ask is made there, as it was then. That is the compaction's rule, not the rewind's.
 	const third = await say("Now name the smallest file.", "l4", fork.conversationId);
-	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\./);
+	assert.match(lastUser(third.firstRequest), /\[live ledger\] Your context was compacted\./);
 	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Carry on from where you left off."));
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
 	// A rewind where no compaction is waiting for its answer: the next request ends with the next message, as on a thread with
 	// no Live Ledger, and nothing of the rewound turn is sent.
 	const fourth = await say("Then name the newest file.", "l5", fork.conversationId);
-	const again = (await program.call("fork", { conversationId: fork.conversationId, before: String(fourth.entry) })) as { conversationId: number; head: number };
-	assert.ok(again.head < fourth.entry! && again.head > third.entry!);
-	await say("Then count the files.", "l6", again.conversationId);
-	assert.ok(lastUser(model.bodies.at(-1)!).includes("Then count the files.") && !lastUser(model.bodies.at(-1)!).includes("[live ledger]"), lastUser(model.bodies.at(-1)!));
+	const again = (await program.call("fork", { conversationId: fork.conversationId, before: String(fourth.entry) })) as { conversationId: number; parent: { conversationId: number; at: number }; head: number };
+	assert.ok(again.parent.at < fourth.entry! && again.parent.at > third.entry!, "the inherited boundary precedes the removed input; head can include the fork's own work-binding audit");
+	const sixth = await say("Then count the files.", "l6", again.conversationId);
+	assert.ok(lastUser(sixth.firstRequest).includes("Then count the files.") && !lastUser(sixth.firstRequest).includes("[live ledger]"), lastUser(sixth.firstRequest));
 	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Then name the newest file."));
 	assert.equal(file().conversationId, again.conversationId);
 	assert.doesNotMatch(program.stderr(), /live ledger:|after rewind:/, program.stderr());
@@ -1176,13 +1190,16 @@ test("Live Ledger installed on a thread that already ran: the real program asks 
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
 	const model = await modelEndpoint(() => ({ text: long }));
 	const laid = layout(model.port, { images: "none" });
-	const say = async (program: AgentProgram, root: number, content: string, requestId: string) => {
-		const sender = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: requestId };
-		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number };
+	const say = async (program: AgentProgram, root: number, content: string, requestId: string, ledger = false) => {
+		const sender = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: requestId };
+		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number; entry?: number };
+		assert.ok(typeof placed.entry === "number", "the model is idle even though human work remains owed");
 		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
 		for (;;) {
-			const status = (await program.call("status")) as { liveTasks: number; openSubmissions: number };
-			if (status.liveTasks === 0 && status.openSubmissions === 0) return;
+			const status = (await program.call("status")) as { openSubmissions: number };
+			const file = join(laid.root, "store/live-ledger.json");
+			const folded = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as { processedThrough: number; pending: unknown[] } : undefined;
+			if (status.openSubmissions === 0 && (!ledger || (folded !== undefined && folded.processedThrough >= placed.entry && folded.pending.length === 0))) return;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
@@ -1198,11 +1215,13 @@ test("Live Ledger installed on a thread that already ran: the real program asks 
 	laid.pinLiveLedger(jev.port);
 	const program = laid.start();
 	await program.hello;
-	await say(program, root, "Third, name the smallest file.", "e3");
+	await say(program, root, "Third, name the smallest file.", "e3", true);
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
-	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { began: number; runs: number; pending: unknown[]; open: { words: string }[] };
+	const file = JSON.parse(readFileSync(join(laid.root, "store/live-ledger.json"), "utf8")) as { began: number; runs: number; pending: unknown[]; open: { by: string; words: string }[] };
 	assert.deepEqual([file.began, file.runs, file.pending], [newest, 1, []]);
-	assert.deepEqual(file.open.map((item) => item.words), ["Third, name the smallest file."]);
+	const newRunInputs = await storedUserTexts(program);
+	assert.equal(newRunInputs.length, 6, "each of the three unadopted human inputs has its own system reminder");
+	assert.deepEqual(file.open.map((item) => [item.by, item.words]), [["operator", "Third, name the smallest file."], ...newRunInputs.at(-1)!.split("\n").filter((line) => line.trim()).map((line) => ["unrecorded", line])]);
 	assert.ok(jev.states.length > 0, "the new run was read");
 	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nothing typed before Live Ledger began was sent to the broker");
 	// A compaction: the reading covers the two earlier messages too.
@@ -1210,13 +1229,15 @@ test("Live Ledger installed on a thread that already ran: the real program asks 
 	const compaction = (await storedEntries(program)).findLast((entry) => entry.kind === "pi.compaction");
 	const account = JSON.stringify(compaction?.model?.[0]?.content ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
-	assert.ok(account.includes("A reading of 3 turns by the stand-in reader.") && !account.includes("BEFORE THE LEDGER BEGAN"), account);
+	assert.ok(account.includes("A reading of 6 turns by the stand-in reader.") && !account.includes("BEFORE THE LEDGER BEGAN"), account);
 	// This program stored who sent them even while Live Ledger was absent, so the reader is told they are Ryan's; a
 	// store written by a program that kept no sender record gives "sender-not-recorded" (test/live-ledger.test.ts).
 	const given = laid.reader.calls().at(-1)!;
-	assert.deepEqual(given.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given.facts[`E${line.id}`]?.speaker]), [["First of all, list the files in the store folder.", "ryan"], ["Second, say which is the largest.", "ryan"], ["Third, name the smallest file.", "ryan"]]);
+	const inputLines = given.lines.filter((line) => line.message?.role === "user");
+	assert.deepEqual(inputLines.map((line) => given.facts[`E${line.id}`]?.speaker), ["ryan", "system", "ryan", "system", "ryan", "system"], "human messages and their unadopted-work reminders keep different authors before and after Live Ledger starts");
+	assert.deepEqual(inputLines.filter((line) => given.facts[`E${line.id}`]?.speaker === "ryan").map((line) => line.message!.content), ["First of all, list the files in the store folder.", "Second, say which is the largest.", "Third, name the smallest file."]);
 	assert.ok(account.includes("RYAN'S LAST MESSAGE, whole — entry ") && account.includes("Third, name the smallest file."));
-	await say(program, root, "Carry on.", "e4");
+	await say(program, root, "Carry on.", "e4", true);
 	assert.ok(!jev.states.some((state) => state.includes("First of all") || state.includes("Second, say")), "nor after the compaction, inside the account an answer is compared with");
 	await stop(program);
 });
@@ -1232,17 +1253,21 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	// Idle: no open submission and the run folded. Not "no live task": since Dec 6, 2026 the lead's message below is
 	// recorded as an open deliverable on arrival (work.ts), and an open deliverable keeps its background task live.
 	const say = async (content: string, requestId: string, sender: Record<string, unknown>, runs: number) => {
+		const requestStart = model.bodies.length;
 		const placed = (await program.call("submit", { conversationId: root, content, requestId, sender })) as { submissionId: number };
 		assert.equal(((await program.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", program.stderr());
 		const file = join(laid.root, "store/live-ledger.json");
 		for (;;) {
 			const status = (await program.call("status")) as { openSubmissions: number };
 			const folded = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { runs: number; pending: unknown[] }) : undefined;
-			if (status.openSubmissions === 0 && folded !== undefined && folded.runs >= runs && folded.pending.length === 0) return;
+			if (status.openSubmissions === 0 && folded !== undefined && folded.runs >= runs && folded.pending.length === 0) {
+				assert.ok(model.bodies[requestStart], "the submitted input reached the model");
+				return model.bodies[requestStart]!;
+			}
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
-	const ryan = { by: "user", source: "native", threadId: null, scheduledTaskId: null, messageId: "m" };
+	const ryan = { by: "user", source: "web", threadId: null, scheduledTaskId: null, messageId: "m" };
 	const lead = { by: "agent", source: "delegate", threadId: "708f03b5", scheduledTaskId: null, messageId: null };
 	await say("Your whole order is one file. Read it first.", "d1", lead, 1);
 	await say("Show me the ledger before you go on.", "d2", ryan, 2);
@@ -1256,14 +1281,14 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	const account = String((compaction?.model?.[0]?.content as { text?: string }[] | undefined)?.[0]?.text ?? "");
 	assert.match(account, /LIVE LEDGER ACCOUNT v1 · entry \d+ · compacted by \/compact/);
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nShow me the ledger before you go on\.\n/);
-	// The lead's message was recorded as a deliverable on arrival and the answer left it untouched, so the run went on
-	// once on the deliverables reminder (work.ts, Dec 6, 2026): a message the reader reads as the system's, never Ryan's.
-	assert.ok(account.includes("A reading of 3 turns by the stand-in reader."), account);
+	// Both the lead's and Ryan's messages were recorded as deliverables and left untouched by the faux model.
+	// Each gets one reminder, recorded as the system's message, never Ryan's.
+	assert.ok(account.includes("A reading of 4 turns by the stand-in reader."), account);
 	const given = laid.reader.calls();
 	assert.equal(given.length, 1);
-	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "system", from: "deliverables" }, { speaker: "ryan", from: null }]);
-	await say("Carry on from where you left off.", "d3", ryan, 3);
-	assert.match(userTexts(model.bodies.at(-1)!).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
+	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "system", from: "deliverables" }, { speaker: "ryan", from: null }, { speaker: "system", from: "deliverables" }]);
+	const resumed = await say("Carry on from where you left off.", "d3", ryan, 3);
+	assert.match(userTexts(resumed).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);
