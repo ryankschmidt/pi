@@ -106,6 +106,7 @@ test("an absent folder gives no tools and says so; a bad module costs only its o
 		["piFiles outside the folder", `${moduleSource([tool("x_one")])}export const piFiles = ["../other.js"];\n`, /piFiles entry "\.\.\/other\.js" is not a path inside the component/],
 		["piFiles naming a file that is not there", `${moduleSource([tool("x_one")])}export const piFiles = ["dist/gone.js"];\n`, /piFiles names dist\/gone\.js, which is not in the copy/],
 		["a hook export that is not a function", `${moduleSource([tool("x_one")])}export const piAfterTool = "text";\n`, /piAfterTool is not a function/],
+		["no tools and no hooks", "export const piFiles = [];\n", /exports no tools \(piTools, runPiTool\) and no hooks/],
 	];
 	for (const [name, source, reason] of cases) {
 		const dir = pinned();
@@ -172,7 +173,7 @@ test("the shipped Linear module loads beside a stand-in ask-jev: nine linear_ to
 });
 
 test("the program loads the tool modules the features manifest names, each from its own Ship Warden folder", () => {
-	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")], ["image-notes", join(homedir(), "core-root/src/tools/image-notes")]]);
+	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")], ["image-notes", join(homedir(), "core-root/src/tools/image-notes")], ["work-record", join(homedir(), "core-root/src/tools/work-record")]]);
 });
 
 test("hooks from shipped components: only modules that offer them get a hook; the run-end task is defined in every form of the extension; a run's entries become plain steps", async () => {
@@ -187,6 +188,16 @@ test("hooks from shipped components: only modules that offer them get a hook; th
 	const withoutHooks = pinned();
 	writeModule(join(withoutHooks, "plain"), [tool("plain_read", { readOnly: true })]);
 	assert.equal((await loadToolModules("/work", { dir: withoutHooks })).extension.hooks?.length ?? 0, 0, "no module with hooks, no hook");
+	// A component may offer only a hook (work-record's run-end feed): it loads with no tools and its hook is installed.
+	const hookOnly = pinned();
+	writeModule(join(hookOnly, "plain"), [tool("plain_read", { readOnly: true })]);
+	mkdirSync(join(hookOnly, "feeder"), { recursive: true });
+	writeFileSync(join(hookOnly, "feeder", "pi-tools.mjs"), "export async function piAfterRun() {}\n");
+	const fed = await loadToolModules("/work", { dir: hookOnly });
+	assert.deepEqual(fed.missing, []);
+	assert.deepEqual(fed.loaded, [{ module: "feeder", tools: [] }, { module: "plain", tools: ["plain_read"] }]);
+	assert.deepEqual(fed.hooks, { afterTool: [], afterRun: ["feeder"] });
+	assert.deepEqual((fed.extension.tools ?? []).map((entry) => entry.name), ["plain_read"]);
 	const at = Date.UTC(2026, 10, 30, 2, 0, 0);
 	const steps = runSteps([
 		{ id: 3, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", model: "claude-opus-5-5", timestamp: at, content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "Looking." }, { type: "toolCall", id: "toolu_1", name: "read", arguments: { path: "a.png" } }] }] },

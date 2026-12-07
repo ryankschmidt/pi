@@ -2,6 +2,7 @@
 // needs no new file in this program. A component offers tools by shipping `pi-tools.mjs` in its folder, exporting
 //   piTools    [{ name, description, parameters (a JSON Schema object), readOnly, deferred? }]
 //   runPiTool  (name, args, { cwd, signal, callId, store, conversation }) => { text, isError? }
+//   (a component that offers only hooks exports neither; it must then export at least one of the two hooks below)
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
 //   piAfterTool (optional) (call, result, ctx) => { append? } | undefined: text to add to a top-level tool call's result
 //   piAfterRun  (optional) (run, ctx) => unknown: what a finished run did, as plain steps, for the component to record
@@ -134,7 +135,11 @@ export async function toolModule(dir: string, defaultCwd: string, storeDir?: str
 		return `the copy at ${dir} did not load (${message(error)})`;
 	}
 	try {
-		return { ...toolsOf(exports, defaultCwd, storeDir), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooksOf(exports) };
+		// A component may offer hooks and no tools (work-record's run-end feed, Dec 6, 2026); one that offers neither is refused.
+		const hooks = hooksOf(exports);
+		const offersTools = exports.piTools !== undefined || exports.runPiTool !== undefined;
+		if (!offersTools && hooks.afterTool === undefined && hooks.afterRun === undefined) throw new Error("it exports no tools (piTools, runPiTool) and no hooks (piAfterTool, piAfterRun)");
+		return { ...(offersTools ? toolsOf(exports, defaultCwd, storeDir) : { tools: [], readOnly: [] }), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooks };
 	} catch (error) {
 		return `the copy at ${dir} does not provide usable tools (${message(error)})`;
 	}
