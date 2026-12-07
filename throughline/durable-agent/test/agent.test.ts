@@ -338,7 +338,7 @@ async function turn(program: AgentProgram, content: string, requestId: string, c
 	return ((await program.call("wait", { submissionId })) as { status: string }).status;
 }
 
-type Stored = { kind: string; id: number; model?: { role: string; content: unknown; sections?: Record<string, string | null> }[] };
+type Stored = { kind: string; id: number; data?: unknown; model?: { role: string; content: unknown; sections?: Record<string, string | null> }[] };
 /** The entries a conversation shows (the root unless named), through the program's own `entries` call: what ThroughLine reads. */
 async function storedEntries(program: AgentProgram, conversationId?: number): Promise<Stored[]> {
 	const all: Stored[] = [];
