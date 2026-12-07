@@ -242,7 +242,7 @@ test("the files a module names in piFiles are part of it: the loaded module list
 
 // Linear, the first real module: agent-instruments' pi-tools.mjs as Ship Warden shipped it. It is loaded, never called:
 // a call would reach the tower.
-test("the shipped agent-instruments module loads beside a stand-in ask-jev: nine linear_ tools, two youtube_ tools, video_watch and ryan_commands, the four Linear reads and ryan_commands read-only", async (t) => {
+test("the shipped agent-instruments module loads beside a stand-in ask-jev: eight linear_ tools, two youtube_ tools, video_watch, ryan_commands and two market reads, the four Linear reads and ryan_commands read-only", async (t) => {
 	const source = process.env.PI_TOOL_MODULES_SOURCE ? join(process.env.PI_TOOL_MODULES_SOURCE, "agent-instruments") : TOOL_FEATURES.find((feature) => feature.id === "agent-instruments")!.folder;
 	if (!existsSync(join(source, "pi-tools.mjs"))) {
 		t.skip(`agent-instruments has not shipped pi-tools.mjs at ${source}`);
@@ -259,7 +259,7 @@ test("the shipped agent-instruments module loads beside a stand-in ask-jev: nine
 	const loaded = await loadToolModules("/work", { dir });
 	assert.deepEqual(loaded.missing, []);
 	const linear = loaded.loaded.find((entry) => entry.module === "agent-instruments")?.tools ?? [];
-	assert.deepEqual(linear, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "linear_create_issue", "linear_comment", "linear_set_state", "linear_update_description", "linear_update_issue", "youtube_resolve", "youtube_transcript", "video_watch", "ryan_commands"]);
+	assert.deepEqual(linear, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "linear_create_issue", "linear_comment", "linear_set_state", "linear_update_issue", "youtube_resolve", "youtube_transcript", "video_watch", "ryan_commands", "coinglass_read", "coinbase_read"]);
 	assert.deepEqual(loaded.readOnly, ["linear_get_issue", "linear_list_issues", "linear_search_issues", "linear_list_comments", "ryan_commands", "ask_jev"]);
 });
 
