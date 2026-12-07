@@ -38,6 +38,8 @@ import { standInReader } from "./fixtures/stand-in-reader.ts";
 import { hooksProbeSource, moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
+/** A real Pi package folder (the coding agent's, in this fork) for a program to be started with; built-env.ts. */
+const STARTED_PI_PACKAGE = join(AGENT_DIR, "../../packages/coding-agent");
 const APPEND_MARKER = "APPEND-MARKER-7f3c: operator bootstrap for this test";
 const CLAUDE_VERSION = "9.9.9-fake";
 // Standard prompts over the 1,000-character floor: the cached one, the one the fake Claude Code captures, and a capture
@@ -882,11 +884,14 @@ test("a SIGTERM while an approval waits: the restarted program asks the same que
 	await stop(second);
 });
 
-test("Durable bash receives the bound agent ID, clears stale Pi session files and keeps other environment values across restart and stores", { timeout: 90_000 }, async () => {
+// PI_PACKAGE_DIR (Dec 6, 2026): a built program sets it for its own bundled coding agent (built-env.ts); a command gets
+// the value the program was started with, so a stock Pi it runs reads its own package. Against a built entry this case
+// fails without forChildren; from source the program never sets the variable.
+test("Durable bash receives the bound agent ID, clears stale Pi session files and keeps other environment values, the Pi package folder the program was started with among them, across restart and stores", { timeout: 90_000 }, async () => {
 	const model = await modelEndpoint((body) => body.messages.at(-1)?.role === "tool"
 		? { text: "done" }
-		: { tool: "bash", args: { command: "printf '%s|%s|%s' \"$PI_SESSION_ID\" \"${PI_SESSION_FILE-unset}\" \"$WITNESS_ENV\" > identity.txt" } });
-	const env = { PI_SESSION_ID: "stale-other-agent", PI_SESSION_FILE: "/wrong/session.jsonl", WITNESS_ENV: "kept" };
+		: { tool: "bash", args: { command: "printf '%s|%s|%s|%s' \"$PI_SESSION_ID\" \"${PI_SESSION_FILE-unset}\" \"$WITNESS_ENV\" \"${PI_PACKAGE_DIR-unset}\" > identity.txt" } });
+	const env = { PI_SESSION_ID: "stale-other-agent", PI_SESSION_FILE: "/wrong/session.jsonl", WITNESS_ENV: "kept", PI_PACKAGE_DIR: STARTED_PI_PACKAGE };
 	const first = layout(model.port, { images: "none", agentId: "pi-first-agent" });
 	const second = layout(model.port, { images: "none", agentId: "pi-second-agent" });
 	const run = async (setup: typeof first, id: string, request: string) => {
@@ -898,7 +903,7 @@ test("Durable bash receives the bound agent ID, clears stale Pi session files an
 		assert.equal(question.tool, "bash");
 		await program.call("answer", { key: question.key, answer: "accept" });
 		assert.equal(((await program.call("wait", { submissionId })) as { status: string }).status, "done", program.stderr());
-		assert.equal(readFileSync(join(setup.cwd, "identity.txt"), "utf8"), `${id}|unset|kept`);
+		assert.equal(readFileSync(join(setup.cwd, "identity.txt"), "utf8"), `${id}|unset|kept|${STARTED_PI_PACKAGE}`);
 		await stop(program);
 	};
 	await run(first, "pi-first-agent", "first");
@@ -1070,7 +1075,8 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 		return { text: long };
 	});
 	const laid = layout(model.port, { images: "none", liveLedger: { jevPort: jev.port } });
-	const program = laid.start();
+	// Started with a Pi package folder of its own: the reader, which runs stock Pi, must get this one (built-env.ts).
+	const program = laid.start({ PI_PACKAGE_DIR: STARTED_PI_PACKAGE });
 	const questions: string[] = [];
 	program.onQuestion((question) => questions.push(JSON.stringify(question)));
 	await program.hello;
@@ -1121,6 +1127,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.ok(account.includes("A reading of 2 turns by the stand-in reader."), account);
 	const given = laid.reader.calls();
 	assert.equal(given.length, 1, "the reader was started once");
+	assert.equal(given[0]!.packageDir, STARTED_PI_PACKAGE, "the reader gets the Pi package folder the program was started with, not the program's own");
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => [line.message!.content, given[0]!.facts[`E${line.id}`]?.speaker]), [["List the files in the store folder and say which is the largest.", "ryan"], ["Show me the ledger before you go on.", "ryan"]]);
 	const second = await say("Carry on from where you left off.", "l3");
 	assert.match(lastUser(model.bodies.at(-1)!), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);

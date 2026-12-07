@@ -90,6 +90,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { isAttachmentNote } from "./attachments.ts";
 import { Binding } from "./binding.ts";
+import { forChildren } from "./built-env.ts";
 import type { SubmitSender } from "./protocol.ts";
 import { type BoundarySettings, boundaryLine } from "./setup.ts";
 import { LIVE_LEDGER_FEATURE } from "./shipped.ts";
@@ -1261,7 +1262,8 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	/** One child process, waited for up to `limitMs`; ended at the limit, or when the compaction itself is aborted. */
 	const child = (command: string, argv: string[], limitMs: number, signal: AbortSignal | undefined): Promise<{ code: number | null; stderr: string; atLimit: boolean }> =>
 		new Promise((resolve) => {
-			const started = spawn(command, argv, { stdio: ["ignore", "ignore", "pipe"] });
+			// The reader runs stock Pi: it gets the Pi package folder the program was started with, not the program's own (built-env.ts).
+			const started = spawn(command, argv, { stdio: ["ignore", "ignore", "pipe"], env: forChildren() });
 			const stderr: Buffer[] = [];
 			let atLimit = false;
 			const end = () => {

@@ -34,6 +34,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createBashTool, createEditTool, createReadTool, createWriteTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { forChildren } from "./built-env.ts";
 import { packageFilesDir, SHIPPED_SHOW_ME, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { createWorkExtension } from "./work.ts";
 
@@ -422,9 +423,9 @@ export function createAgentRegistry(
 		name: "coding-tools",
 		tools: [createReadTool(extra.images === undefined ? {} : { images: extra.images }), createWriteTool(), createEditTool(), createBashTool({
 			prepare(execution, api) {
-				// Do not let an inherited stock Pi identity impersonate this Durable store.
-				execution.env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] =>
-					entry[1] !== undefined && entry[0] !== "PI_SESSION_ID" && entry[0] !== "PI_SESSION_FILE"));
+				// The program's environment as the program was started (built-env.ts: not the Pi package folder it set for itself),
+				// and no inherited stock Pi identity to impersonate this Durable store.
+				execution.env = Object.fromEntries(Object.entries(forChildren()).filter(([name]) => name !== "PI_SESSION_ID" && name !== "PI_SESSION_FILE"));
 				// A command runs as the thread its conversation belongs to: the store's own, or the thread forked into this store.
 				// The store and conversation are the thread's address; a reader inside the agent needs both to read a fork.
 				execution.env.PI_SESSION_ID = extra.threadOf?.(Number(api.conversationId)) ?? agentId;

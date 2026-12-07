@@ -14,6 +14,7 @@ import { retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_POLICY } from "@earendil-works/pi-durable";
 import { compactionSettings, harnessSettings, initialModel, KEEP_TRYING_RETRIES } from "../src/setup.ts";
+import { forChildren } from "../src/built-env.ts";
 import { loadStandardPrompt, pinnedClaude } from "../src/claude-standard-prompt.ts";
 
 const PROBE = fileURLToPath(new URL("./fixtures/http-probe.ts", import.meta.url));
@@ -243,4 +244,12 @@ test("pi's httpProxy setting sends requests through the proxy as a tunnel", { ti
 	const direct = await probe([`http://127.0.0.1:${target}/x`, "10000"]);
 	assert.equal(direct.result.body, "from target");
 	assert.equal(tunnels.length, 1, "without the setting the request goes direct");
+});
+
+test("a process the program starts gets each variable the program set for its own libraries as the program was started: put back, or absent", () => {
+	const own = { PI_PACKAGE_DIR: "/program/pi" };
+	const env = { PI_PACKAGE_DIR: "/program/pi", PATH: "/usr/bin", SHOW_ME_HOME: "/shipped/show-me", LEFT_OUT: undefined };
+	assert.deepEqual(forChildren(env, own, { PI_PACKAGE_DIR: undefined }), { PATH: "/usr/bin", SHOW_ME_HOME: "/shipped/show-me" }, "started without it: absent");
+	assert.deepEqual(forChildren(env, own, { PI_PACKAGE_DIR: "/launcher/pi" }), { PATH: "/usr/bin", SHOW_ME_HOME: "/shipped/show-me", PI_PACKAGE_DIR: "/launcher/pi" }, "started with it: that value");
+	assert.deepEqual(forChildren(env, {}, {}), { PI_PACKAGE_DIR: "/program/pi", PATH: "/usr/bin", SHOW_ME_HOME: "/shipped/show-me" }, "from source nothing is set, so nothing changes");
 });
