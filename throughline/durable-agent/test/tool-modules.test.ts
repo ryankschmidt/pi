@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { TOOL_FEATURES } from "../src/shipped.ts";
-import { AFTER_RUN_TASK, loadToolModules, runSteps, toolModule } from "../src/tool-modules.ts";
+import { AFTER_RUN_TASK, loadToolModules, runSteps, toolModule, watchToolModules } from "../src/tool-modules.ts";
 import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
 
 const roots: string[] = [];
@@ -105,6 +105,7 @@ test("an absent folder gives no tools and says so; a bad module costs only its o
 		["the same name twice", moduleSource([tool("x_one"), tool("x_one")]), /declares x_one twice/],
 		["piFiles outside the folder", `${moduleSource([tool("x_one")])}export const piFiles = ["../other.js"];\n`, /piFiles entry "\.\.\/other\.js" is not a path inside the component/],
 		["piFiles naming a file that is not there", `${moduleSource([tool("x_one")])}export const piFiles = ["dist/gone.js"];\n`, /piFiles names dist\/gone\.js, which is not in the copy/],
+		["piWatch naming a relative path", `${moduleSource([tool("x_one")])}export const piWatch = ["bin/ryan"];\n`, /piWatch entry "bin\/ryan" is not an absolute path/],
 		["a hook export that is not a function", `${moduleSource([tool("x_one")])}export const piAfterTool = "text";\n`, /piAfterTool is not a function/],
 		["no tools and no hooks", "export const piFiles = [];\n", /exports no tools \(piTools, runPiTool\) and no hooks/],
 	];
@@ -119,6 +120,35 @@ test("an absent folder gives no tools and says so; a bad module costs only its o
 		assert.match(loaded.missing[0], /^tool module bad unavailable: /, name);
 		assert.match(loaded.missing[0], reason, name);
 	}
+});
+
+test("a running program sees a change in what its modules were loaded from: once, after it holds still, naming the paths", async () => {
+	const dir = pinned();
+	const launcher = join(dir, "ryan");
+	writeFileSync(launcher, "engine 1\n");
+	writeModule(join(dir, "lister"), [tool("lister_list", { readOnly: true })], `${moduleSource([tool("lister_list", { readOnly: true })])}export const piWatch = ${JSON.stringify([launcher])};\n`);
+	mkdirSync(join(dir, "broken"), { recursive: true });
+	writeFileSync(join(dir, "broken", "pi-tools.mjs"), "throw new Error('half shipped');\n");
+	const loaded = await loadToolModules("/work", { dir });
+	// The loaded module's own file and its piWatch path, and the file of the one that did not load, so a fixed copy counts.
+	assert.deepEqual(loaded.watched, [join(dir, "broken", "pi-tools.mjs"), join(dir, "lister", "pi-tools.mjs"), launcher]);
+
+	const calls: string[][] = [];
+	const stop = watchToolModules(loaded.watched, (changed) => calls.push(changed), { everyMs: 20 });
+	const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	await wait(80);
+	assert.deepEqual(calls, [], "nothing changed: no call");
+	writeFileSync(launcher, "engine 2, with one more command\n");
+	await wait(150);
+	assert.deepEqual(calls, [[launcher]], "one call, after the change held still, naming the launcher");
+	writeFileSync(launcher, "engine 3\n");
+	await wait(100);
+	assert.equal(calls.length, 1, "the watch has ended: the program is closing");
+	stop();
+
+	const none: string[][] = [];
+	watchToolModules([], (changed) => none.push(changed), { everyMs: 5 })();
+	assert.deepEqual(none, []);
 });
 
 test("a module whose tool name is already taken, by the program or by an earlier module, is left out whole and says which name", async () => {

@@ -49,7 +49,7 @@ import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { owedReadCommand } from "./owed-read.ts";
 import { storeReadCommand } from "./store-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
-import { loadToolModules, NO_TOOL_MODULES } from "./tool-modules.ts";
+import { loadToolModules, NO_TOOL_MODULES, watchToolModules } from "./tool-modules.ts";
 import {
 	Approvals,
 	createApprovalsExtension,
@@ -220,6 +220,12 @@ try {
 // that takes one of them is left out and named. Their read-only tools pass approvals like read.
 const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
 for (const line of toolModules.missing) log(line);
+// A component shipped again, or a path one names changed (the ryan launcher, which every engine install rewrites): close
+// between turns as for a new build of this program, so the next turn has the tools and the ryan command list as installed.
+watchToolModules(toolModules.watched, (changed) => {
+	log(`a shipped tool changed (${changed.join(", ")}): closing between turns so the next turn loads it`);
+	newBuild.abort();
+});
 if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
 	readOnlyTools.push(...toolModules.readOnly);

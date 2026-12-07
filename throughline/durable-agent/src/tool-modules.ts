@@ -4,6 +4,8 @@
 //   runPiTool  (name, args, { cwd, signal, callId, store, conversation }) => { text, isError? }
 //   (a component that offers only hooks exports neither; it must then export at least one of the two hooks below)
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
+//   piWatch    (optional) absolute paths outside the folder whose change makes the component's tools out of date
+//              (agent-instruments names the ryan launcher, which every engine install rewrites, for ryan_commands)
 //   piAfterTool (optional) (call, result, ctx) => { append? } | undefined: text to add to a top-level tool call's result
 //   piAfterRun  (optional) (run, ctx) => unknown: what a finished run did, as plain steps, for the component to record
 // Hooks from shipped components (added Nov 29, 2026, for image-notes): the two hook exports arrive the way tools do, so
@@ -20,8 +22,11 @@
 //              component's afterRun must be safe to run twice for one run. The run waits for the task, so each
 //              component gets at most AFTER_RUN_LIMIT_MS; one that throws or takes longer costs only its own record.
 // A hook that throws is caught and logged; it never costs the call's result or the run.
-// The program loads each component's pi-tools.mjs from the folder Ship Warden ships it to (shipped.ts) when it starts;
-// a running program keeps what it loaded. A component that does not load or breaks the contract never stops the agent:
+// The program loads each component's pi-tools.mjs from the folder Ship Warden ships it to (shipped.ts) when it starts.
+// It keeps what it loaded until one of the paths it loaded from (`watched`: each pi-tools.mjs, its piFiles and its
+// piWatch) changes; then `watchToolModules` has it close between turns, as a new build of itself does, so the next turn
+// starts with the tools as installed. Ryan, Dec 7, 2026, on the ryan command list in the tool list: "an easy way to
+// update it when as the commands grow so its not constantly stale". A component that does not load or breaks the contract never stops the agent:
 // it starts without that component's tools and says why. `ryan ship check durable` and `ryan ship status durable` run
 // `toolModule`, the loader the start uses, on every shipped component (component-check.ts).
 //
@@ -67,6 +72,8 @@ const EXTENSION_NAME = "tool-modules";
 export const AFTER_RUN_TASK = "tool-modules.after-run";
 /** How long one component's afterRun may hold a run's end: the run waits for its task. */
 export const AFTER_RUN_LIMIT_MS = 30_000;
+/** How often a running program looks at the paths its tool modules were loaded from. */
+export const WATCH_EVERY_MS = 30_000;
 
 type RunRange = { first: number; last: number };
 type AfterRunCaller = (range: RunRange, runtime: { conversationId: unknown; entries: (...args: never[]) => unknown; snapshot: (...args: never[]) => unknown }, context: Context) => Promise<void>;
@@ -117,6 +124,8 @@ export type ToolModule = {
 	/** Its hook exports, when it offers them. */
 	afterTool?: AfterTool;
 	afterRun?: AfterRun;
+	/** Absolute paths whose change makes these tools out of date: pi-tools.mjs, its piFiles, then its piWatch. */
+	watch: string[];
 };
 
 /**
@@ -139,7 +148,8 @@ export async function toolModule(dir: string, defaultCwd: string, storeDir?: str
 		const hooks = hooksOf(exports);
 		const offersTools = exports.piTools !== undefined || exports.runPiTool !== undefined;
 		if (!offersTools && hooks.afterTool === undefined && hooks.afterRun === undefined) throw new Error("it exports no tools (piTools, runPiTool) and no hooks (piAfterTool, piAfterRun)");
-		return { ...(offersTools ? toolsOf(exports, defaultCwd, storeDir) : { tools: [], readOnly: [] }), files: [TOOL_MODULE_FILE, ...filesOf(exports, dir)], ...hooks };
+		const files = [TOOL_MODULE_FILE, ...filesOf(exports, dir)];
+		return { ...(offersTools ? toolsOf(exports, defaultCwd, storeDir) : { tools: [], readOnly: [] }), files, ...hooks, watch: [...files.map((entry) => join(dir, entry)), ...watchOf(exports)] };
 	} catch (error) {
 		return `the copy at ${dir} does not provide usable tools (${message(error)})`;
 	}
@@ -167,6 +177,48 @@ function filesOf(exports: Record<string, unknown>, dir: string): string[] {
 		if (!existsSync(join(dir, entry))) throw new Error(`piFiles names ${entry}, which is not in the copy`);
 	}
 	return files as string[];
+}
+
+/** The optional piWatch export: absolute paths, which need not exist yet (a path that appears is a change too). */
+function watchOf(exports: Record<string, unknown>): string[] {
+	const paths = exports.piWatch ?? [];
+	if (!Array.isArray(paths)) throw new Error("piWatch is not an array");
+	for (const entry of paths) if (typeof entry !== "string" || !isAbsolute(entry)) throw new Error(`piWatch entry ${JSON.stringify(entry)} is not an absolute path`);
+	return paths as string[];
+}
+
+/** What one watched path is now: its identity, size and change time, or that it is absent. */
+function stampOf(path: string): string {
+	try {
+		const stat = statSync(path);
+		return `${stat.ino} ${stat.size} ${stat.mtimeMs}`;
+	} catch {
+		return "absent";
+	}
+}
+
+/**
+ * Calls `onChange` once, with the paths that changed, when a path the modules were loaded from changed and then held
+ * still for one more interval (a ship writing several files is seen once, when it is done). The program answers by
+ * closing between turns, so the next turn starts with the tools as installed. The timer never keeps the program
+ * alive. Returns what stops the watch.
+ */
+export function watchToolModules(paths: readonly string[], onChange: (changed: string[]) => void, options: { everyMs?: number } = {}): () => void {
+	if (paths.length === 0) return () => {};
+	const stamps = () => new Map(paths.map((path) => [path, stampOf(path)]));
+	const loaded = stamps();
+	let previous: Map<string, string> | undefined;
+	const timer = setInterval(() => {
+		const now = stamps();
+		const changed = paths.filter((path) => now.get(path) !== loaded.get(path));
+		const still = previous !== undefined && paths.every((path) => now.get(path) === previous?.get(path));
+		previous = changed.length === 0 ? undefined : now;
+		if (changed.length === 0 || !still) return;
+		clearInterval(timer);
+		onChange(changed);
+	}, options.everyMs ?? WATCH_EVERY_MS);
+	timer.unref();
+	return () => clearInterval(timer);
 }
 
 function toolsOf(exports: Record<string, unknown>, defaultCwd: string, storeDir?: string): { tools: ToolRegistration[]; readOnly: string[] } {
@@ -220,6 +272,8 @@ export type LoadedToolModules = {
 	missing: string[];
 	/** The components whose hooks are installed, by hook. */
 	hooks: { afterTool: string[]; afterRun: string[] };
+	/** What `watchToolModules` watches: each loaded module's `watch`, and the pi-tools.mjs of each that did not load. */
+	watched: string[];
 };
 
 /**
@@ -232,7 +286,7 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	// The components the features manifest names, each in its own Tier 2 folder; a test names one folder of stand-ins.
 	const modules = options.dir === undefined ? TOOL_FEATURES.map((feature) => ({ name: feature.id, dir: feature.folder })) : foldersIn(options.dir);
 	if (modules.length === 0) {
-		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
+		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, watched: [], missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
 	}
 	const owner = new Map<string, string>();
 	const tools: ToolRegistration[] = [];
@@ -241,12 +295,15 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	const unavailable: LoadedToolModules["unavailable"] = [];
 	const afterTools: { module: string; run: AfterTool }[] = [];
 	const afterRuns: { module: string; run: AfterRun }[] = [];
+	const watched: string[] = [];
 	for (const { name: folder, dir } of modules) {
 		const module = await toolModule(dir, defaultCwd, options.storeDir);
 		if (typeof module === "string") {
 			unavailable.push({ module: folder, reason: module });
+			watched.push(join(dir, TOOL_MODULE_FILE));
 			continue;
 		}
+		watched.push(...module.watch);
 		const clash = module.tools.find((tool) => options.taken?.has(tool.name) || owner.has(tool.name));
 		if (clash !== undefined) {
 			unavailable.push({ module: folder, reason: `its tool ${clash.name} is already offered by ${owner.get(clash.name) ?? "this program"}` });
@@ -269,6 +326,7 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 		unavailable,
 		missing,
 		hooks: { afterTool: afterTools.map((entry) => entry.module), afterRun: afterRuns.map((entry) => entry.module) },
+		watched,
 	};
 }
 
