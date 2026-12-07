@@ -49,7 +49,7 @@ import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { owedReadCommand } from "./owed-read.ts";
 import { storeReadCommand } from "./store-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
-import { loadToolModules, NO_TOOL_MODULES, watchToolModules } from "./tool-modules.ts";
+import { EXTENSION_NAME as TOOL_MODULES, loadToolModules, NO_TOOL_MODULES, watchToolModules } from "./tool-modules.ts";
 import {
 	Approvals,
 	createApprovalsExtension,
@@ -220,16 +220,30 @@ try {
 // that takes one of them is left out and named. Their read-only tools pass approvals like read.
 const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
 for (const line of toolModules.missing) log(line);
-// A component shipped again, or a path one names changed (the ryan launcher, which every engine install rewrites): close
-// between turns as for a new build of this program, so the next turn has the tools and the ryan command list as installed.
-watchToolModules(toolModules.watched, (changed) => {
-	log(`a shipped tool changed (${changed.join(", ")}): closing between turns so the next turn loads it`);
-	newBuild.abort();
-});
+// A component shipped again, or a path one names changed (the ryan launcher, which every engine install rewrites): load
+// the modules again and install them in the old extension's place. Durable keeps tools by name, so every conversation
+// gets the new tools, and the current ryan command list, from its next request, without a restart.
+const reloadToolModules = (watched: readonly string[]) =>
+	watchToolModules(watched, (changed) => {
+		const taken = new Set(registry.snapshot().tools().filter(({ extension }) => extension.name !== TOOL_MODULES).map(({ tool }) => tool.name));
+		void loadToolModules(cwd, { taken, storeDir, log, fresh: new Date().toISOString() }).then(
+			(next) => {
+				registry.install(next.extension);
+				approvals.readOnly = new Set([...readOnlyTools, ...next.readOnly]);
+				for (const line of next.missing) log(line);
+				log(`tool modules reloaded after ${changed.join(", ")} changed: ${next.loaded.map((entry) => `${entry.module} (${entry.tools.length} tools)`).join("; ") || "none"}`);
+				reloadToolModules(next.watched);
+			},
+			(error: unknown) => {
+				log(`tool modules: the reload after ${changed.join(", ")} changed failed (${error instanceof Error ? error.message : String(error)}); the tools loaded before stay`);
+				reloadToolModules(watched);
+			},
+		);
+	});
+reloadToolModules(toolModules.watched);
 if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
-	readOnlyTools.push(...toolModules.readOnly);
-	approvals.readOnly = new Set(readOnlyTools);
+	approvals.readOnly = new Set([...readOnlyTools, ...toolModules.readOnly]);
 	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
 	if (toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}`);
 }

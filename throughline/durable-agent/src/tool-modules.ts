@@ -23,10 +23,15 @@
 //              component gets at most AFTER_RUN_LIMIT_MS; one that throws or takes longer costs only its own record.
 // A hook that throws is caught and logged; it never costs the call's result or the run.
 // The program loads each component's pi-tools.mjs from the folder Ship Warden ships it to (shipped.ts) when it starts.
-// It keeps what it loaded until one of the paths it loaded from (`watched`: each pi-tools.mjs, its piFiles and its
-// piWatch) changes; then `watchToolModules` has it close between turns, as a new build of itself does, so the next turn
-// starts with the tools as installed. Ryan, Dec 7, 2026, on the ryan command list in the tool list: "an easy way to
-// update it when as the commands grow so its not constantly stale". A component that does not load or breaks the contract never stops the agent:
+// When one of the paths it loaded from (`watched`: each pi-tools.mjs, its piFiles and its piWatch) changes,
+// `watchToolModules` tells it, and it loads every module again (`fresh`: a new import of each pi-tools.mjs, with the
+// files it required dropped from Node's require cache) and installs the new extension in the old one's place. Durable
+// keeps tools by name, so every conversation gets the new tools from its next request, with no restart: "Extensions and
+// tools are passed as objects and stored by name, so a stored name outlives its code" and "a change applies from the
+// next request" (pi-durable README). A module is reloaded whole only when it is one file or requires its other files;
+// a relative ES import inside it would keep its first copy (every shipped component today is one bundled file or uses
+// createRequire). Ryan, Dec 7, 2026, on the ryan command list in the tool list: "an easy way to update it when as the
+// commands grow so its not constantly stale", and on a restart instead: "It should reload for agents." A component that does not load or breaks the contract never stops the agent:
 // it starts without that component's tools and says why. `ryan ship check durable` and `ryan ship status durable` run
 // `toolModule`, the loader the start uses, on every shipped component (component-check.ts).
 //
@@ -43,8 +48,9 @@
 // image-tools.ts and live-ledger.ts are the earlier form (a loader and an installer block per component); they stay
 // until they are moved onto this one.
 
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, normalize } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { basename, isAbsolute, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import { compile, type JsonSchema } from "@earendil-works/pi-schema";
@@ -67,7 +73,7 @@ import { TOOL_FEATURES } from "./shipped.ts";
 
 /** The file a shipped component offers its tools in. */
 export const TOOL_MODULE_FILE = "pi-tools.mjs";
-const EXTENSION_NAME = "tool-modules";
+export const EXTENSION_NAME = "tool-modules";
 /** The run-end task's name; defined in every form of the extension, so a store holding one always finds it. */
 export const AFTER_RUN_TASK = "tool-modules.after-run";
 /** How long one component's afterRun may hold a run's end: the run waits for its task. */
@@ -133,13 +139,15 @@ export type ToolModule = {
  * building the tools sit inside one boundary: whatever the copy does wrong becomes a reason, never a thrown error at
  * start. A failure while a tool runs stays that tool call's failure.
  */
-export async function toolModule(dir: string, defaultCwd: string, storeDir?: string): Promise<ToolModule | string> {
+export async function toolModule(dir: string, defaultCwd: string, storeDir?: string, fresh?: string): Promise<ToolModule | string> {
 	const file = join(dir, TOOL_MODULE_FILE);
 	if (!existsSync(file)) return `no installed copy at ${file}`;
 	let exports: Record<string, unknown>;
 	try {
+		if (fresh !== undefined) forgetRequired(dir);
 		// A dynamic import on purpose: the copy lives outside this program's source and its absence must not stop the start.
-		exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+		// A reload imports it under a new address, since Node keeps every module it imported under its address.
+		exports = (await import(`${pathToFileURL(file).href}${fresh === undefined ? "" : `?loaded=${encodeURIComponent(fresh)}`}`)) as Record<string, unknown>;
 	} catch (error) {
 		return `the copy at ${dir} did not load (${message(error)})`;
 	}
@@ -187,6 +195,18 @@ function watchOf(exports: Record<string, unknown>): string[] {
 	return paths as string[];
 }
 
+/** Drops every file under `dir` from Node's require cache, so the next require of one reads the installed copy. */
+function forgetRequired(dir: string): void {
+	let root: string;
+	try {
+		root = `${realpathSync(dir)}${sep}`;
+	} catch {
+		return;
+	}
+	const cache = createRequire(import.meta.url).cache;
+	for (const path of Object.keys(cache)) if (path.startsWith(root)) delete cache[path];
+}
+
 /** What one watched path is now: its identity, size and change time, or that it is absent. */
 function stampOf(path: string): string {
 	try {
@@ -200,8 +220,8 @@ function stampOf(path: string): string {
 /**
  * Calls `onChange` once, with the paths that changed, when a path the modules were loaded from changed and then held
  * still for one more interval (a ship writing several files is seen once, when it is done). The program answers by
- * closing between turns, so the next turn starts with the tools as installed. The timer never keeps the program
- * alive. Returns what stops the watch.
+ * loading the modules again and watching what the new ones were loaded from. The timer never keeps the program alive.
+ * Returns what stops the watch.
  */
 export function watchToolModules(paths: readonly string[], onChange: (changed: string[]) => void, options: { everyMs?: number } = {}): () => void {
 	if (paths.length === 0) return () => {};
@@ -281,7 +301,7 @@ export type LoadedToolModules = {
  * already offers: a component that declares one of them, or a name an earlier component declared, is left out whole,
  * since half of a component's tools would be a different capability than the one it ships.
  */
-export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string>; storeDir?: string; log?: (line: string) => void } = {}): Promise<LoadedToolModules> {
+export async function loadToolModules(defaultCwd: string, options: { dir?: string; taken?: ReadonlySet<string>; storeDir?: string; log?: (line: string) => void; fresh?: string } = {}): Promise<LoadedToolModules> {
 	const empty = NO_TOOL_MODULES;
 	// The components the features manifest names, each in its own Tier 2 folder; a test names one folder of stand-ins.
 	const modules = options.dir === undefined ? TOOL_FEATURES.map((feature) => ({ name: feature.id, dir: feature.folder })) : foldersIn(options.dir);
@@ -297,7 +317,7 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	const afterRuns: { module: string; run: AfterRun }[] = [];
 	const watched: string[] = [];
 	for (const { name: folder, dir } of modules) {
-		const module = await toolModule(dir, defaultCwd, options.storeDir);
+		const module = await toolModule(dir, defaultCwd, options.storeDir, options.fresh);
 		if (typeof module === "string") {
 			unavailable.push({ module: folder, reason: module });
 			watched.push(join(dir, TOOL_MODULE_FILE));

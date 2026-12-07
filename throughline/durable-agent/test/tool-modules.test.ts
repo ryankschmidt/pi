@@ -7,6 +7,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { TOOL_FEATURES } from "../src/shipped.ts";
 import { AFTER_RUN_TASK, loadToolModules, runSteps, toolModule, watchToolModules } from "../src/tool-modules.ts";
 import { moduleSource, type StubTool, writeModule } from "./fixtures/tool-module.ts";
@@ -149,6 +152,64 @@ test("a running program sees a change in what its modules were loaded from: once
 	const none: string[][] = [];
 	watchToolModules([], (changed) => none.push(changed), { everyMs: 5 })();
 	assert.deepEqual(none, []);
+});
+
+test("a reload reads the installed copy again: a changed pi-tools.mjs and a changed file it requires both show, as a ship or an engine install leaves them", async () => {
+	const dir = pinned();
+	const component = join(dir, "lister");
+	const write = (version: string) => {
+		mkdirSync(join(component, "dist"), { recursive: true });
+		writeFileSync(join(component, "dist", "list.cjs"), `module.exports = { commands: ${JSON.stringify(`commands of engine ${version}`)} };\n`);
+		writeFileSync(join(component, "pi-tools.mjs"), [
+			'import { createRequire } from "node:module";',
+			'const list = createRequire(import.meta.url)("./dist/list.cjs");',
+			`export const piTools = [{ name: "lister_list", description: \`tools ${version}; \${list.commands}\`, parameters: { type: "object", properties: {} }, readOnly: true }];`,
+			'export async function runPiTool() { return { text: "ok" }; }',
+			'export const piFiles = ["dist/list.cjs"];',
+			"",
+		].join("\n"));
+	};
+	const description = (loaded: Awaited<ReturnType<typeof loadToolModules>>) => (loaded.extension.tools ?? []).map((entry) => entry.description).join(" | ");
+	write("1");
+	assert.equal(description(await loadToolModules("/work", { dir })), "tools 1; commands of engine 1");
+	write("2");
+	assert.equal(description(await loadToolModules("/work", { dir })), "tools 1; commands of engine 1", "without fresh, Node hands back what it loaded first");
+	assert.equal(description(await loadToolModules("/work", { dir, fresh: "a" })), "tools 2; commands of engine 2");
+	writeFileSync(join(component, "dist", "list.cjs"), 'module.exports = { commands: "commands of engine 3" };\n');
+	assert.equal(description(await loadToolModules("/work", { dir, fresh: "b" })), "tools 2; commands of engine 3", "a required file alone changed: the reload reads it");
+});
+
+test("a reloaded extension installed in the old one's place reaches a running conversation at its next request, with no restart", async () => {
+	const dir = pinned();
+	const component = join(dir, "lister");
+	const write = (version: string) => writeModule(component, [tool("lister_list", { readOnly: true, description: `commands of engine ${version}` })]);
+	write("1");
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const registry = createRegistry();
+	registry.install((await loadToolModules("/work", { dir })).extension);
+	const harness = await Harness.open(new MemoryStorage(), { models, registry }, BACKGROUND_CONTEXT);
+	// What each request offered as lister_list's description: the last system message that added it.
+	const offered: string[] = [];
+	const answer = (text: string) => (context: { messages: { role: string; toolsAdded?: { name: string; description: string }[] }[] }) => {
+		const added = context.messages.flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : [])).filter((entry) => entry.name === "lister_list");
+		offered.push(added.at(-1)?.description ?? "none");
+		return fauxAssistantMessage(text);
+	};
+	try {
+		const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+		faux.setResponses([answer("first") as never, answer("second") as never]);
+		await (await root.submit({ type: "input", content: "one" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+		await root.waitForIdle(BACKGROUND_CONTEXT);
+		write("2");
+		registry.install((await loadToolModules("/work", { dir, fresh: "2" })).extension);
+		await (await root.submit({ type: "input", content: "two" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+		await root.waitForIdle(BACKGROUND_CONTEXT);
+		assert.deepEqual(offered, ["commands of engine 1", "commands of engine 2"]);
+	} finally {
+		await harness.close(BACKGROUND_CONTEXT);
+	}
 });
 
 test("a module whose tool name is already taken, by the program or by an earlier module, is left out whole and says which name", async () => {
