@@ -388,6 +388,19 @@ test("a message of Ryan's is on the record in the commit that stores it, before 
 	} finally { await w.harness.close(context); }
 });
 
+test("a reply on a quoted passage is recorded with the sender's own words, not the citation link it starts with", async () => {
+	const w = await owedWorld();
+	try {
+		w.faux.setResponses([fauxAssistantMessage("Ok."), fauxAssistantMessage("Ok.")]);
+		const link = "[Assistant quote](t3-citation://v1/env/thread%3Aa/message%3Ab?text=Still+not+covered&start=1&end=2&prefix=x&suffix=y)";
+		const id = await w.send(`${link}  it shouldn't require another agent to say so. Decompose this for me.`);
+		await w.settle(id);
+		const item = (await w.doc()).items[`m${Number(id)}`]!;
+		assert.equal(item.source?.quote, "it shouldn't require another agent to say so. Decompose this for me.");
+		assert.equal(item.title, "Ryan's message: “it shouldn't require another agent to say so. Decompose this…”");
+	} finally { await w.harness.close(context); }
+});
+
 test("a message sent while the agent is busy is on the record before Durable places it and before the request that carries it", async () => {
 	const w = await owedWorld();
 	try {

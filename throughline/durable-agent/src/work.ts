@@ -475,6 +475,18 @@ export function delegationResult(text: string): { taskId: string; status: string
 	return match === null ? undefined : { taskId: match[1]!, status: match[2]! };
 }
 
+/** ThroughLine's link to a quoted passage, which a reply on a quote starts with: "[Assistant quote](t3-citation://…)". */
+const CITATION = /\[[^\]]*\]\(t3-citation:\/\/[^)\s]*\)/g;
+
+/**
+ * The sender's own words: the first passage of the message outside its citation links, still an exact passage of it. A
+ * reply on a quoted passage starts with a link of several hundred characters; Dec 6, 2026, 4:21 PM PST, Ryan's reply in
+ * the Order A worker's thread was recorded with the link as its title and quote and none of his words.
+ */
+function ownWords(text: string): string {
+	return text.split(CITATION).map((part) => part.trim()).find((part) => part.length > 0) ?? text;
+}
+
 function messageText(content: UserInput): string {
 	if (typeof content === "string") return content;
 	return content.find((part): part is { type: "text"; text: string } => part.type === "text")?.text ?? "";
@@ -487,7 +499,7 @@ export type OwedPlan = { from: WorkOrigin["from"]; threadId: string | null; quot
 export async function planOwedWork(_tx: Tx, _conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput): Promise<OwedPlan | undefined> {
 	const text = messageText(content);
 	const from = owedFrom(sender);
-	return from === undefined || text.trim().length === 0 ? undefined : { from, threadId: sender!.threadId, quote: text.slice(0, QUOTE_CHARS) };
+	return from === undefined || text.trim().length === 0 ? undefined : { from, threadId: sender!.threadId, quote: ownWords(text).slice(0, QUOTE_CHARS) };
 }
 
 /**
