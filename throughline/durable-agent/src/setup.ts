@@ -431,6 +431,7 @@ export function createAgentRegistry(
 				execution.env.PI_SESSION_ID = extra.threadOf?.(Number(api.conversationId)) ?? agentId;
 				execution.env.PI_DURABLE_STORE = storeDir;
 				execution.env.PI_DURABLE_CONVERSATION = String(Number(api.conversationId));
+				execution.env.PI_DURABLE_TASK = String(Number(api.taskId));
 				execution.inheritEnv = false;
 			},
 		})],

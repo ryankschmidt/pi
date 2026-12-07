@@ -56,8 +56,8 @@ export type StoreReadSummary = { pages: number; entries: number; bytes: number; 
 export const STORE_READ_LIMITS = { pageEntries: READ_LIMITS.pageEntries, replyBytes: READ_LIMITS.replyBytes, readBytes: 1024 * 1024 * 1024 };
 
 type SchemaStepArguments = Parameters<NonNullable<SqliteStorageOptions["schemaStep"]>>;
-/** Read and validate the actual source version. The explicit 2-to-3 compatibility does not extend to an unreviewed SDK schema. */
-async function readableSchemaVersion(db: SchemaStepArguments[0], schema: SchemaStepArguments[1]): Promise<number> {
+/** Validate the actual source schema without migration; 2-to-3 compatibility does not extend to an unreviewed SDK schema. */
+export async function readableSchemaVersion(db: SchemaStepArguments[0], schema: SchemaStepArguments[1]): Promise<number> {
 	let row: { version: number } | undefined;
 	try {
 		row = await db.get<{ version: number }>(`SELECT version FROM ${schema.tables.durableSchema} WHERE singleton = 1`);

@@ -4,6 +4,7 @@
 //                 [--carry-from <stock Pi session file>]
 //   node main.mjs --check-components [--cwd <dir>]
 //   node main.mjs --read-store <store> [--conversation <id>] [--after <id>] [--last-entry <id>] [--out <file>]
+//   node main.mjs --read-work <store> --conversation <id>
 //   node main.mjs --read-owed <folder of stores, or one store> [--thread <start of its name>] [--all-conversations] [--text]
 // main.mjs is the built program Ship Warden ships (build.ts); src/main.ts runs the same program from source.
 // Models, logins, settings and skills come from pi's agent folder (PI_CODING_AGENT_DIR, default ~/.pi/agent).
@@ -48,6 +49,7 @@ import { checkCodeMode, createCodeSandbox } from "./codemode-sandbox.ts";
 import { BUILD, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
 import { owedReadCommand } from "./owed-read.ts";
 import { storeReadCommand } from "./store-read.ts";
+import { workReadCommand } from "./workspace-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
 import { EXTENSION_NAME as TOOL_MODULES, loadToolModules, NO_TOOL_MODULES, watchToolModules } from "./tool-modules.ts";
 import {
@@ -59,26 +61,40 @@ import {
 	ToolLink,
 } from "./throughline-extensions.ts";
 
-const { values } = parseArgs({
-	options: {
-		store: { type: "string" },
-		agent: { type: "string" },
-		cwd: { type: "string" },
-		model: { type: "string" },
-		"runtime-mode": { type: "string" },
-		"carry-from": { type: "string" },
-		"check-components": { type: "boolean" },
-		"read-store": { type: "string" },
-		conversation: { type: "string" },
-		after: { type: "string" },
-		"last-entry": { type: "string" },
-		out: { type: "string" },
-		"read-owed": { type: "string" },
-		thread: { type: "string" },
-		"all-conversations": { type: "boolean" },
-		text: { type: "boolean" },
-	},
-});
+const parsed = (() => {
+	try {
+		return parseArgs({
+			options: {
+				store: { type: "string" },
+				agent: { type: "string" },
+				cwd: { type: "string" },
+				model: { type: "string" },
+				"runtime-mode": { type: "string" },
+				"carry-from": { type: "string" },
+				"check-components": { type: "boolean" },
+				"read-store": { type: "string" },
+				"read-work": { type: "string" },
+				conversation: { type: "string" },
+				after: { type: "string" },
+				"last-entry": { type: "string" },
+				out: { type: "string" },
+				"read-owed": { type: "string" },
+				thread: { type: "string" },
+				"all-conversations": { type: "boolean" },
+				text: { type: "boolean" },
+			},
+		});
+	} catch (error) {
+		if (process.argv.some((arg) => arg === "--read-work" || arg.startsWith("--read-work="))) return undefined;
+		throw error;
+	}
+})();
+if (parsed === undefined) {
+	await new Promise<void>((done) => process.stdout.write(`${JSON.stringify({ code: "BAD_INPUT", message: "invalid work snapshot arguments" })}\n`, () => done()));
+	process.exit(2);
+}
+const { values } = parsed;
+if (values["read-work"] !== undefined) process.exit(await workReadCommand(values["read-work"], values.conversation));
 // `--read-store <store>`: one read of a store's conversation to a file or stdout, then exit (store-read.ts). It opens
 // the store read-only, starts no agent and no other process.
 if (values["read-store"] !== undefined) process.exit(await storeReadCommand({ ...values, "read-store": values["read-store"] }));
