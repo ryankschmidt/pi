@@ -535,6 +535,8 @@ const ANSWER_OWED_REQUEST = "live-ledger:answer-owed:";
 const ANSWER_OWED_TRIES = 10;
 /** How far back the checks after a compaction look: far enough that reading a long list in pieces does not lose the compaction. */
 const AFTER_COMPACTION_ENTRIES = 600;
+/** The words of the account that state the rule `unopenedSince` enforces (Live Ledger's module, `afterTheBoundary`, since 0.6.7). */
+const OPENED_RULE = "your answer is not taken until you have opened every document on the list";
 /** A row of the account's readback list, as Live Ledger's module writes it ("READ path | why | N characters"). */
 const READBACK_ROW = /^READ (.+?)(?: lines \d+-\d+)? \| .+ \| \d+ characters$/;
 
@@ -739,8 +741,14 @@ function readsOf(entry: EntryRecord, cwd: string): string[] {
  * The documents on a compaction's readback list that are files now and that no `read` call has opened since the
  * compaction, up to entry `before` when given. Entries are the newest first, as the checks read them.
  */
-function unopenedSince(recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string, before?: number): string[] {
-	const listed = entryText(compaction).split("\n").map((line) => READBACK_ROW.exec(line)?.[1]).filter((path): path is string => path !== undefined);
+export function unopenedSince(recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string, before?: number): string[] {
+	// The rule binds only an account that states it. An account written before Live Ledger's module 0.6.7 never told its
+	// agent that every listed document had to be opened, so an answer given to it stands on the 400 characters alone. For
+	// 37 minutes on Dec 8, 2026 (program 0.1.42 and 0.1.43) the rule was applied to every compaction still in view, and
+	// an agent that had answered at 3:04 AM was locked again at 6:48 AM for a document its old account had listed.
+	const account = entryText(compaction);
+	if (!account.includes(OPENED_RULE)) return [];
+	const listed = account.split("\n").map((line) => READBACK_ROW.exec(line)?.[1]).filter((path): path is string => path !== undefined);
 	if (listed.length === 0) return [];
 	const opened = new Set<string>();
 	for (const entry of recent) {
@@ -750,11 +758,22 @@ function unopenedSince(recent: readonly EntryRecord[], compaction: EntryRecord, 
 	return listed.filter((path) => !opened.has(resolve(cwd, path)) && isFile(resolve(cwd, path)));
 }
 /**
- * Whether Ryan's two questions have an answer after this compaction: a message of 400 characters or more, given once
- * every listed document had been opened. The account tells the agent so ("your answer is not taken until you have
- * opened every document on the list"); the asks, the tool refusal and the end-of-answer check all use this one rule.
+ * Whether this program has already told the agent, for this compaction, that its answer is saved (`keepWorking`'s
+ * stored sender record). What it said stands: a rule added afterwards does not take a saved answer back. On Dec 8, 2026
+ * this thread's record shows the message sent twice for one compaction, at entries 25112 and 27031, with a lock between.
  */
-const answeredSince = (recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string): boolean =>
+const saidSaved = (recent: readonly EntryRecord[], compaction: EntryRecord): boolean => {
+	const request = `${KEEP_WORKING_REQUEST}${Number(compaction.id)}`;
+	return recent.some((entry) => entry.kind === "throughline.sender" && (entry.data as { requestId?: unknown } | undefined)?.requestId === request);
+};
+/**
+ * Whether Ryan's two questions have an answer after this compaction: this program already said so, or there is a
+ * message of 400 characters or more, given once every listed document had been opened. The account tells the agent so
+ * ("your answer is not taken until you have opened every document on the list"); the asks, the tool refusal and the
+ * end-of-answer check all use this one rule.
+ */
+export const answeredSince = (recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string): boolean =>
+	saidSaved(recent, compaction) ||
 	recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry) && unopenedSince(recent, compaction, cwd, Number(entry.id)).length === 0);
 /**
  * The tools an agent keeps between a compaction and its answer to Ryan's question: reading the documents its readback

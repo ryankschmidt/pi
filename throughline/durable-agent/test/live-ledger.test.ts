@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { forkConversation, rewind } from "../src/rewind.ts";
 import { createWorkCheckExtension, createWorkExtension } from "../src/work.ts";
 import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
+import { answeredSince, unopenedSince } from "../src/live-ledger.ts";
 
 after(cleanup);
 assert.ok(LONG.length >= 400);
@@ -1236,6 +1237,32 @@ test("the second and third compactions: the reader is given the whole message th
 // Ryan, Dec 8, 2026, thread 076a04d0: "The strongest choice is every agent engaging with the lens, saying what jumps out at
 // it, and not moving forward until it does." The account he approved that day says: "your answer is not taken until you
 // have opened every document on the list."
+// Real stores hold answers given before the rule existed. On Dec 8, 2026, for 37 minutes (programs 0.1.42 and 0.1.43),
+// the rule was applied to them too, and an agent that had answered at 3:04 AM was locked again at 6:48 AM.
+test("the rule binds only an account that states it, and a saved answer stays saved: a long answer to an older account stays taken with a listed document unopened; the same answer to an account that states the rule is not", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "live-ledger-rule-"));
+	try {
+		const plan = join(tmp, "plan.md");
+		writeFileSync(plan, "the plan\n");
+		const entry = (id: number, kind: string, role: string, content: unknown) => ({ id, kind, model: [{ role, content }] }) as unknown as Parameters<typeof unopenedSince>[1];
+		const row = `READ ${plan} | named by Ryan at entry 2; not opened by you so far | 9 characters`;
+		const older = entry(10, "pi.compaction", "user", `${MARK} entry 9 · compacted at the token line\n${row}\nYOUR POST-BOUNDARY ONBOARDING — your context was compacted.`);
+		const stating = entry(10, "pi.compaction", "user", `${MARK} entry 9 · compacted at the token line\n${row}\n- Read first. Until your answer is saved only reading tools run, and your answer is not taken until you have opened every document on the list.`);
+		const answer = entry(11, "pi.assistant", "assistant", [{ type: "text", text: LONG }]);
+		const read = entry(12, "pi.assistant", "assistant", [{ type: "toolCall", id: "r1", name: "read", arguments: { path: plan } }]);
+		const again = entry(14, "pi.assistant", "assistant", [{ type: "text", text: LONG }]);
+		assert.deepEqual(unopenedSince([answer, older], older, tmp), [], "an account that never stated the rule lists nothing that must be opened");
+		assert.equal(answeredSince([answer, older], older, tmp), true, "its long answer stands");
+		assert.deepEqual(unopenedSince([answer, stating], stating, tmp), [plan]);
+		assert.equal(answeredSince([answer, stating], stating, tmp), false, "the same answer to an account that states the rule is not taken");
+		assert.equal(answeredSince([again, read, answer, stating], stating, tmp), true, "and the answer given after the read is");
+		const saved = { id: 12, kind: "throughline.sender", data: { requestId: "live-ledger:keep-working:10" } } as unknown as Parameters<typeof unopenedSince>[1];
+		assert.equal(answeredSince([saved, answer, stating], stating, tmp), true, "an answer this program said was saved stays saved, whatever rule is read afterwards");
+		const other = { id: 12, kind: "throughline.sender", data: { requestId: "live-ledger:keep-working:9" } } as unknown as Parameters<typeof unopenedSince>[1];
+		assert.equal(answeredSince([other, answer, stating], stating, tmp), false, "a saved answer to another compaction does not count for this one");
+	} finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("an answer given before a listed document was opened is not taken: the run goes on, on a message that names the document, and the answer given after reading it is taken", async () => {
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
 	const plan = join(w.tmp, "plan.md");
