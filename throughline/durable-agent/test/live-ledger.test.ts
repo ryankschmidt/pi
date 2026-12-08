@@ -1237,7 +1237,7 @@ test("the second and third compactions: the reader is given the whole message th
 // Ryan, Dec 8, 2026, thread 076a04d0: "The strongest choice is every agent engaging with the lens, saying what jumps out at
 // it, and not moving forward until it does." The account he approved that day says: "your answer is not taken until you
 // have opened every document on the list."
-// Real stores hold answers given before the rule existed. On Dec 8, 2026, for 37 minutes (programs 0.1.42 and 0.1.43),
+// Real stores hold answers given before the rule existed. On Dec 8, 2026, for 31 minutes (programs 0.1.42 and 0.1.43, 6:39 to 7:10 AM PST),
 // the rule was applied to them too, and an agent that had answered at 3:04 AM was locked again at 6:48 AM.
 test("the rule binds only an account that states it, and a saved answer stays saved: a long answer to an older account stays taken with a listed document unopened; the same answer to an account that states the rule is not", () => {
 	const tmp = mkdtempSync(join(tmpdir(), "live-ledger-rule-"));

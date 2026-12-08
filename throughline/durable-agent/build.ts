@@ -9,6 +9,9 @@
 //                       node_modules, Photon's WebAssembly, the reaper's own built source, which it starts with
 //                       `node -e`, and Code Mode's QuickJS WebAssembly and worker module (src/codemode-sandbox.ts).
 //                       A running program reads nothing from this folder after it starts.
+//   rpc.mjs             the RPC program on Pi Durable in one file (src/rpc.ts): what T3 Code starts as its Pi binary. It
+//                       speaks Pi's RPC on its own stdin and stdout and starts the main.mjs beside it; it carries none
+//                       of main.mjs's packages, so it starts in a fraction of the time.
 //   pi/                 the coding agent's package.json, README.md and docs/ (the prompt names them, and the
 //                       coding agent reads its package.json as it loads; built-env.ts points it here)
 //   pi-durable/         Pi Durable's package.json, README.md and docs/ (the prompt names them)
@@ -120,6 +123,13 @@ export async function bundle(out: string, commit: string): Promise<BuildRecord> 
 		outfile: join(out, "main.mjs"),
 		banner: { js: BANNER },
 		define: { PI_DURABLE_BUILD: JSON.stringify(value) },
+	});
+	await esbuild.build({
+		...common(),
+		entryPoints: [join(PROGRAM, "src/rpc.ts")],
+		outfile: join(out, "rpc.mjs"),
+		banner: { js: BANNER },
+		define: { PI_DURABLE_BUILD: "undefined" },
 	});
 	const codingAgent = join(FORK, "packages/coding-agent");
 	// Not examples/: its TypeScript sources may not ship to a runtime folder (Ryan, Aug 10, 2026: "we never ship raw source

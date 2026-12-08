@@ -1,0 +1,88 @@
+{
+	"note": "The first line of each message T3 Code wrote into thread 158a6648 of the new T3 Code install when a delegated task finished, Dec 8, 2026, with the sender our RPC program stored for it that morning. Read from the store with ryan session show.",
+	"store": "pi-158a6648-e6e4-489b-95f4-21650a95a98c",
+	"conversation": 1,
+	"messages": [
+		{
+			"store_entry": 1234,
+			"stored_at": "2026-12-08T14:52:56.620Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3Ad1f8542b-3eb6-4a97-89a5-ab27e21b2be7 (Implementer B: every install found where it is (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3Ad1f8542b-3eb6-4a97-89a5-ab27e21b2be7 [completed]:"
+		},
+		{
+			"store_entry": 1285,
+			"stored_at": "2026-12-08T15:01:59.949Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]. Use task_status with taskId node:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 to read the result."
+		},
+		{
+			"store_entry": 1367,
+			"stored_at": "2026-12-08T15:13:57.129Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3Aa9ba2ea3-a330-4546-8fee-55cd94bafdfc%3Athread-send%3Aa2ce2ce6-d08a-48f3-a140-fe6f5bb8e2df (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1577,
+			"stored_at": "2026-12-08T15:24:12.296Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A04e37fb9-b0e5-4c51-9b1f-902160d2b1f4%3Athread-send%3A4e190263-7ad9-42e2-bf92-9f6377b507c8 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1745,
+			"stored_at": "2026-12-08T15:31:03.172Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A04e37fb9-b0e5-4c51-9b1f-902160d2b1f4%3Athread-send%3Adf399efe-669e-402d-a100-89ccced84502 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1807,
+			"stored_at": "2026-12-08T15:32:58.596Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A04e37fb9-b0e5-4c51-9b1f-902160d2b1f4%3Athread-send%3Af48bf9ff-d093-4248-91e4-70495b89af12 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1849,
+			"stored_at": "2026-12-08T15:37:31.961Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A04e37fb9-b0e5-4c51-9b1f-902160d2b1f4%3Athread-send%3Abe6b440a-7130-4569-b092-cf6524509064 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1929,
+			"stored_at": "2026-12-08T15:42:32.626Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A1b15ce7d-d3f7-4a3d-b1fa-566dc4e0a338%3Athread-send%3A09d2ede6-8c98-41a1-b77e-c61a55f43cd5 (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		},
+		{
+			"store_entry": 1963,
+			"stored_at": "2026-12-08T15:43:51.801Z",
+			"stored_sender": {
+				"by": "user",
+				"source": "web"
+			},
+			"first_line": "Delegated task node:delegated-task:command%3Amcp%3A1b15ce7d-d3f7-4a3d-b1fa-566dc4e0a338%3Athread-send%3Af2328719-3505-455c-88cb-52b758a42c2f (Implementer A: command families and engine install (onboarding, hold)) in child thread thread:delegated-task:command%3Amcp%3Af243fbe2-59da-44fb-a8d6-d076c31c8b94%3Adelegate-task%3A561d8929-9537-4f95-9c1e-88f22b8c8b43 [completed]:"
+		}
+	]
+}

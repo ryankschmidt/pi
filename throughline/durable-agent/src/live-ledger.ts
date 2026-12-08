@@ -744,7 +744,7 @@ function readsOf(entry: EntryRecord, cwd: string): string[] {
 export function unopenedSince(recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string, before?: number): string[] {
 	// The rule binds only an account that states it. An account written before Live Ledger's module 0.6.7 never told its
 	// agent that every listed document had to be opened, so an answer given to it stands on the 400 characters alone. For
-	// 37 minutes on Dec 8, 2026 (program 0.1.42 and 0.1.43) the rule was applied to every compaction still in view, and
+	// 31 minutes on Dec 8, 2026 (programs 0.1.42 and 0.1.43, 6:39 to 7:10 AM PST) the rule was applied to every compaction still in view, and
 	// an agent that had answered at 3:04 AM was locked again at 6:48 AM for a document its old account had listed.
 	const account = entryText(compaction);
 	if (!account.includes(OPENED_RULE)) return [];
