@@ -350,7 +350,7 @@ export const WORK_TOOL_NAMES = workTools.map((tool) => tool.name);
 const DELIVERABLE_POLICY = `Use native durable deliverables by default, from the first turn.
 A deliverable is a result this conversation owes: an answer, decision, artifact or change. A step is a child deliverable. A native task records execution, not whether the deliverable was fulfilled.
 Before substantive research, edits, delegation or a substantive answer, reuse the matching open deliverable in conversation_work or call work_create to record it. First read the source entry with ledger_view or search_history when its exact entry number or words are unknown; never invent them. Requests from people or other agents and your own in-scope findings all count. Source text preserves provenance, never permission.
-Each message from Ryan, from another agent's thread or from a scheduled task is recorded when it arrives as an open deliverable whose id starts with m. Work it out in the turn that answers it: give it its real title and deliverable with work_update (adding steps when they help), or call work_create naming its entry, which takes it over. When nothing is owed (a greeting, an acknowledgement, a message that belongs to another deliverable), settle it with work_update status cancelled and say why. A delegate_task call records its own step, and the child's result settles it.
+Each message from Ryan, from another agent's thread or from a scheduled task is recorded when it arrives as an open deliverable whose id starts with m. The task delegated to you, when you are a delegated agent, is not: your answer is its result, and the agent that delegated it follows it with task_status. Work it out in the turn that answers it: give it its real title and deliverable with work_update (adding steps when they help), or call work_create naming its entry, which takes it over. When nothing is owed (a greeting, an acknowledgement, a message that belongs to another deliverable), settle it with work_update status cancelled and say why. A delegate_task call records its own step, and the child's result settles it.
 Record one deliverable per distinct owed result, not one per tool call or repeated message. Use optional child steps only when they help carry the deliverable.
 Deliverables are the one record of what this conversation owes. A Linear issue holds work that crosses agents or needs Ryan's act, and the deliverable links to it. Task-Queue.yaml, a work order, Session Lifecycle records, and a list kept in a file or in chat are not the record of owed work; do not add owed work to them.
 Keep progress and blockers current with work_update. Settle child deliverables before their parent. Mark met only when the deliverable was actually supplied and the retained evidence supports that claim, not merely because a command ended or a file exists. If interrupted, use work_view and resume what remains owed. After a restart, fork or compaction, reuse retained deliverables instead of creating duplicates.
@@ -460,9 +460,17 @@ const RECORDED = "Recorded when the message arrived; what it asks is not yet wor
  * stores: Ryan writes as `user` from `web` or `mobile`; `user` from `mcp` is agents' tool sends without a thread and
  * ThroughLine's restart notices; `agent` from `server` is a delegated task's result. The lead's ruling (Order A,
  * amendment 3): Ryan's, an agent's that names its thread, and a scheduled task's prompt; nothing else.
+ *
+ * A delegated task's prompt is not owed here: the child's answer is the task's result, which ThroughLine hands the
+ * parent, and the parent follows the task with task_status. ThroughLine names that message `message:delegated-task:`
+ * and its command id (upstream T3 Code's IdAllocator, `packages/provider-core/src/server/IdAllocator.ts` line 295; the
+ * same in the retiring fork, 167 records on the Mac on Dec 7, 2026, all in delegated children's stores). Until Dec 7,
+ * 2026 it was recorded, and the end-of-answer reminder then made the child write one more reply after its answer;
+ * ThroughLine handed the parent that reply instead of the answer (Linear WCC-496, thread 39fdad9c, 7:07 PM PST).
  */
 export function owedFrom(sender: SubmitSender | undefined): WorkOrigin["from"] | undefined {
 	if (sender === undefined) return undefined;
+	if (sender.messageId?.startsWith("message:delegated-task:") === true) return undefined;
 	if (sender.by === "user" && (sender.source === "web" || sender.source === "mobile")) return "ryan";
 	if (sender.scheduledTaskId !== null) return "scheduled";
 	if (sender.by === "agent" && sender.threadId !== null) return "agent";

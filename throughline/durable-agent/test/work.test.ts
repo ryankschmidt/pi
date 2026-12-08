@@ -524,11 +524,13 @@ test("a restart while the reminded run is still working does not remind twice", 
 	} finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
-test("which senders owe: an agent naming its thread and a scheduled prompt do; a server message, a tool send without a thread and Live Ledger's do not", async () => {
+test("which senders owe: an agent naming its thread and a scheduled prompt do; a server message, a tool send without a thread, the task delegated to this agent and Live Ledger's do not", async () => {
 	const w = await owedWorld();
 	try {
 		const cases: [Parameters<typeof admit>[2], boolean][] = [
 			[{ by: "agent", source: "mcp", threadId: "95aab643-1f3b", scheduledTaskId: null, messageId: null }, true],
+			// The task delegated to this agent: its answer is the result, so nothing is recorded and no reminder follows it.
+			[{ by: "agent", source: "mcp", threadId: "39fdad9c-1824", scheduledTaskId: null, messageId: "message:delegated-task:command%3Amcp%3A85995ece%3Adelegate-task%3Aa093099e" }, false],
 			[{ by: "agent", source: "web", threadId: null, scheduledTaskId: "sched-1", messageId: null }, true],
 			[{ by: "user", source: "mobile", threadId: null, scheduledTaskId: null, messageId: null }, true],
 			[SERVER, false],
