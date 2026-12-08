@@ -51,7 +51,8 @@ import { owedReadCommand } from "./owed-read.ts";
 import { storeReadCommand } from "./store-read.ts";
 import { workReadCommand } from "./workspace-read.ts";
 import { ConversationThreadMap } from "./threads.ts";
-import { EXTENSION_NAME as TOOL_MODULES, loadToolModules, NO_TOOL_MODULES, watchToolModules } from "./tool-modules.ts";
+import { EXTENSION_NAME as TOOL_MODULES, loadToolModules, NO_TOOL_MODULES, watchToolModules, type LoadedToolModules } from "./tool-modules.ts";
+import { ExecutionConfinement } from "./execution-confinement.ts";
 import {
 	Approvals,
 	createApprovalsExtension,
@@ -122,7 +123,12 @@ if (!values.store || !values.agent?.trim()) {
 }
 const log = (line: string) => process.stderr.write(`${line}\n`);
 const cwd = resolve(values.cwd ?? process.cwd());
-const settings = SettingsManager.create(cwd);
+const storeDir = resolve(values.store);
+const confinement = ExecutionConfinement.load(cwd, storeDir);
+if (confinement && process.platform !== "darwin") throw new Error("CONFINEMENT_REFUSED: this execution profile requires macOS; no host fallback is allowed");
+if (confinement && values["carry-from"]) throw new Error("CONFINEMENT_REFUSED: a confined worker starts fresh; carrying prior session material is not allowed");
+if (confinement) log(`execution confinement: ${confinement.profileHash}; ${confinement.profile.purpose}`);
+const settings = SettingsManager.create(confinement?.profile.resourcesDir ?? cwd);
 configureHttp(settings);
 // Read once before anything is served, so an invalid compaction value stops the program here with pi's own error,
 // never inside a run's prepare step, where Durable reads it again.
@@ -145,14 +151,13 @@ const claudeStandard = standard.extension;
 // `--check-components` checks this same call (claudeCodeFacts' default wiring), so the build record says what it does.
 const announced = withPinnedClaudeCodeVersion(models, standard.claude_version);
 log(announced.log);
-const envs = new ExecutionEnvs(cwd);
+const envs = confinement ?? new ExecutionEnvs(cwd);
 const initial = initialModel(settings, models, values.model);
 const approvals = new Approvals();
 if (values["runtime-mode"]) approvals.mode = values["runtime-mode"] as RuntimeMode;
 const toolLink = new ToolLink();
 // Installed empty under its name; the program installs the stored list before it resumes, and each changed list.
 const tools = createThroughLineToolsExtension([], toolLink);
-const storeDir = resolve(values.store);
 // Live Ledger (live-ledger.ts): the text of every compaction (the agent's note, Ryan's last message, the reading with
 // his re-entry template, the documents to read again), the record of each one, and the note and "what jumps out" asks
 // around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
@@ -174,7 +179,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => 
 // this line has no handler, so Node ends it on the signal and ThroughLine starts it again, once, on the new build.
 const newBuild = new AbortController();
 process.once("SIGUSR2", () => newBuild.abort());
-const resources = new AgentResources(settings, cwd);
+const resources = confinement?.resources(settings) ?? new AgentResources(settings, cwd);
 if (!existsSync(SHIPPED_SHOW_ME_SKILL)) {
 	log(`skill commands: no shipped show-me at ${SHIPPED_SHOW_ME_SKILL}; /show-me is listed as a command only if pi's skills list it`);
 }
@@ -206,7 +211,7 @@ const registryWith = (imageExtension: typeof images.extension) =>
 		threadOf,
 		...(imageProcessor === undefined ? {} : { images: imageProcessor }),
 		// Claude Code's standard prompt renders before every other section.
-		first: [claudeStandard],
+		first: [claudeStandard, ...(confinement ? [confinement.extension()] : [])],
 		after: [
 			createToolSearchExtension(),
 			createCodemodeExtension({ sandbox: codeSandbox, models: false }),
@@ -234,7 +239,10 @@ try {
 }
 // Tools shipped components offer (tool-modules.ts), loaded once this program's own tool names are known: a component
 // that takes one of them is left out and named. Their read-only tools pass approvals like read.
-const toolModules = await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
+// Component hooks can do host-side file I/O too. A confined worker receives no unscoped component tools or hooks.
+const toolModules: LoadedToolModules = confinement
+	? { extension: NO_TOOL_MODULES, empty: NO_TOOL_MODULES, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, watched: [], missing: ["execution confinement: unscoped component tools and hooks are not admitted"] }
+	: await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
 for (const line of toolModules.missing) log(line);
 // A component shipped again, or a path one names changed (the ryan launcher, which every engine install rewrites): load
 // the modules again and install them in the old extension's place. Durable keeps tools by name, so every conversation
@@ -256,7 +264,7 @@ const reloadToolModules = (watched: readonly string[]) =>
 			},
 		);
 	});
-reloadToolModules(toolModules.watched);
+if (!confinement) reloadToolModules(toolModules.watched);
 if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
 	approvals.readOnly = new Set([...readOnlyTools, ...toolModules.readOnly]);
@@ -277,6 +285,7 @@ const code = await runProgram({
 	agentId: values.agent,
 	initialAgent: {
 		cwd,
+		...(confinement ? { modelTools: registry.snapshot().tools().map(({ tool }) => tool).filter((tool) => confinement.permitsTool(tool.name)) } : {}),
 		...(initial.model === undefined ? {} : { model: initial.model }),
 		...(initial.thinkingLevel === undefined ? {} : { thinkingLevel: initial.thinkingLevel }),
 	},
@@ -291,7 +300,7 @@ const code = await runProgram({
 	tools: {
 		link: toolLink,
 		install: (descriptors) => {
-			const installed = createThroughLineToolsExtension(descriptors, toolLink);
+			const installed = createThroughLineToolsExtension(confinement ? [] : descriptors, toolLink);
 			registry.install(installed.extension);
 			// Which ThroughLine tools are read-only is each conversation's own (throughline-extensions.ts, `ConversationReadOnlyTools`).
 		},

@@ -4,7 +4,7 @@ name: "Pi Durable agent program"
 purpose: "One Node.js process per agent store: takes the store's lock, runs Pi Durable's Harness on SQLite, and serves Pi Durable calls as JSON lines over stdin and stdout."
 status: active
 created: "2026-11-04"
-last_updated: "2026-12-07"
+last_updated: "2026-12-08"
 ---
 
 # Pi Durable agent program
@@ -63,6 +63,12 @@ On Nov 18, 2026, the ordinary online build regenerated Pi AI model data with a t
 For this fold, the fix was to preserve the regenerated data, obtain the exact public `@earendil-works/pi-ai@1.5.2` release package with lifecycle scripts disabled, validate its `dist/providers/data` against the folded source, use those release data as the generated input, and build offline. The release data's earlier timestamp allowed the newer cached catalog to load; a fresh staged program then answered on both required models. The package integrity, manifest hashes, backup path and proof are in `/Users/Admin/core-root/vault/01_Projects/workbench/skills/provider-version-pin/_meta/rewrite-2026-11-18/staged-proof/Build-Input-Provenance.json` and `Pi-Fold-Staged-Receipt.json` beside it.
 
 For a future fold, verify the exact release package and its data against that fold's source, preserve any existing generated data before replacing it, run the offline build and the model-data validator, then check the staged program's actual model catalog and required model turns. Do not edit the manifest timestamp, silently change a user's model settings, or assume the older release package always fits a different source revision. An ordinary online build can recreate this mismatch; stop before shipping if a required model disappears.
+
+## Admitted workers on macOS
+
+A controller can give a fresh worker only audited inputs, without giving its model the host's file and tool access (`src/execution-confinement.ts`). Before the first start, the controller writes an `ExecutionProfile` to the path returned by `confinementProfilePath(cwd)`, outside the working folder. It names read-only context and skills, admitted file/directory roots, private writable home/temp folders, and the exact public `pi-env` daemon artifact with its SHA-256. The daemon is a separately admitted dependency, not a new default process or a download performed by this program. The controller must audit the granted inputs and test negative access before releasing work; a broad profile is not isolation.
+
+File and shell tools then use Pi's public `RemoteExecutionEnv` and `Connection` over the daemon running under a deny-default macOS sandbox. Only core file tools, this store's own history/work/ledger, and Code Mode are admitted; nested tool calls face the same check. Exact `ryan workspace open` and `ryan workspace show` calls use a host capability with the native caller identity, not a general host shell. Other host tools, component hooks and network access are not granted. Ordinary shell commands inherit only the private runtime environment and native public `PI_*` identity, never the host's credentials or prior-run variables. The immutable profile binding in the fresh store refuses a missing or changed profile and refuses relabelling an old store. With no profile and no binding, normal sessions use their existing execution path. Current confined execution is Mac-only; other hosts refuse it rather than falling back. This boundary does not supply scoped broker calls: those require separately admitted adapters or controller-produced new results.
 
 ## Not yet
 

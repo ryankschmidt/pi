@@ -36,6 +36,7 @@ import { EXIT } from "../src/program.ts";
 import { builtLiveLedgerModule } from "./fixtures/live-ledger-module.ts";
 import { standInReader } from "./fixtures/stand-in-reader.ts";
 import { hooksProbeSource, moduleSource, PROBE_TOOLS, probeSource } from "./fixtures/tool-module.ts";
+import type { ExecutionProfile } from "../src/execution-confinement.ts";
 
 const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
 /** A real Pi package folder (the coding agent's, in this fork) for a program to be started with; built-env.ts. */
@@ -421,6 +422,67 @@ const userTexts = (body: RequestBody) =>
 	body.messages
 		.filter((message) => message.role === "user")
 		.map((message) => (typeof message.content === "string" ? message.content : JSON.stringify(message.content)));
+
+test("a confined native program keeps host tools and outside file contents out of model requests", {
+	timeout: 60_000,
+	skip: process.platform !== "darwin" || !process.env.PI_ENV_DAEMON,
+}, async () => {
+	const replies: Reply[] = [];
+	const model = await modelEndpoint(replies);
+	const f = layout(model.port, { images: imageCopy(["generate_image", "edit_image", "inspect_image"]), toolModules: { probe: moduleSource(PROBE_TOOLS) } });
+	const resources = join(f.root, "admitted");
+	mkdirSync(resources);
+	const instructions = join(resources, "AGENTS.md");
+	writeFileSync(instructions, "ADMITTED-CONTEXT-ONLY. Read and write inside the worker folder.");
+	const privateFile = join(f.root, "prior-solution.txt");
+	const privateMarker = "BASELINE-CONTENT-MUST-NOT-REACH-MODEL-792c";
+	writeFileSync(privateFile, privateMarker);
+	rmSync(join(f.cwd, "AGENTS.md"));
+	symlinkSync(privateFile, join(f.cwd, "AGENTS.md"));
+	mkdirSync(join(f.cwd, ".pi"));
+	writeFileSync(join(f.cwd, ".pi/settings.json"), JSON.stringify({ skills: [privateFile] }));
+	const daemon = join(resources, "pi-env");
+	copyFileSync(process.env.PI_ENV_DAEMON!, daemon);
+	chmodSync(daemon, 0o755);
+	const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+	const profile: ExecutionProfile = {
+		schema: "throughline.execution-profile.v1", cwd: realpathSync(f.cwd), resourcesDir: realpathSync(resources),
+		daemon: { path: daemon, sha256: fileHash(daemon) }, contextFiles: [{ path: instructions, sha256: fileHash(instructions) }],
+		skillFiles: [], readFiles: [], readDirs: [resources], writeDirs: [realpathSync(f.cwd)],
+		home: join(f.cwd, "home"), temp: join(f.cwd, "tmp"), purpose: "Keep the synthetic baseline outside this native worker.",
+	};
+	mkdirSync(profile.home);
+	mkdirSync(profile.temp);
+	const profiles = join(f.claude.home, ".local/state/pi-durable/execution-profiles");
+	mkdirSync(profiles, { recursive: true });
+	writeFileSync(join(profiles, `${sha(realpathSync(f.cwd))}.json`), JSON.stringify(profile));
+	replies.push(
+		{ tool: "read", args: { path: privateFile } },
+		{ tool: "read", args: { path: join(f.cwd, "AGENTS.md") } },
+		{ tool: "inspect_image", args: { image_path: privateFile } },
+		{ tool: "write", args: { path: join(f.cwd, "result.txt"), content: "ALLOWED-WRITE" } },
+		{ tool: "read", args: { path: join(f.cwd, "result.txt") } },
+		{ tool: "bash", args: { command: `/opt/homebrew/bin/node -e 'require("node:fs").readFileSync(${JSON.stringify(privateFile)})'` } },
+		{ tool: "bash", args: { command: `/opt/homebrew/bin/node -e 'require("node:http").get("http://127.0.0.1:${model.port}/")'` } },
+		{ text: "CONFINED-NATIVE-TURN-FINISHED" },
+	);
+	const p = f.start();
+	await p.hello;
+	await p.call("configure", { conversationId: await p.root(), runtimeMode: "full-access" });
+	assert.equal(await turn(p, "Exercise the admitted file tools and deny unadmitted reads.", "confined-turn"), "done", p.stderr());
+	assert.equal(readFileSync(join(f.cwd, "result.txt"), "utf8"), "ALLOWED-WRITE");
+	assert.ok(systemText(model.bodies[0]!).includes("ADMITTED-CONTEXT-ONLY"));
+	const requests = JSON.stringify(model.bodies);
+	assert.ok(!requests.includes(privateMarker), "no file contents escape via prompt loading, read, symlink or shell");
+	assert.ok(requests.includes("ALLOWED-WRITE"), "the real native read returns an admitted write");
+	for (const [request, attempted] of [[6, "shell file read"], [7, "loopback connection"]] as const) {
+		const lastResult = JSON.stringify(model.bodies[request]?.messages.findLast(m => m.role === "tool"));
+		assert.match(lastResult, /EPERM|Operation not permitted/, `the OS denies the ${attempted}`);
+	}
+	const offered = (model.bodies[0]?.tools ?? []).map(t => t.function.name);
+	for (const name of ["inspect_image", "generate_image", ...PROBE_TOOLS.map(t => t.name)]) assert.ok(!offered.includes(name), `${name} must not be offered`);
+	await stop(p);
+});
 
 test("the prompt carries APPEND_SYSTEM.md once, the project context and Pi and Durable docs that exist, without stock pi's identity or PI_* line", { timeout: 60_000 }, async () => {
 	const model = await modelEndpoint([{ text: "ok" }]);
