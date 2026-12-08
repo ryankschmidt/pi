@@ -330,19 +330,85 @@ test("with no compaction in the conversation every tool runs as before", async (
 	assert.equal(acted, 1);
 });
 
-test("after an automatic compaction a short text is not the answer: the run ends on it as before, and the question is asked again", async () => {
+const OWED = "[live ledger] Your context was compacted at entry ";
+const owedWords = (compaction: number) =>
+	`${OWED}${compaction}, and your message just now is not the post boundary onboarding: it is under 400 characters. The onboarding comes before any other work. Read each document under your readback list in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
+
+// Ryan, Dec 8, 2026, thread 076a04d0, on a conversation that answered in one word after a compaction: "one skip is one too many."
+test("after an automatic compaction a short text does not end the run: it goes on, on a message that says the onboarding is owed, and the long answer that follows is taken as the first", async () => {
+	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
+	const big = bigFile(w);
+	let short = 0;
+	// Reads past the line; then one short text; then the onboarding.
+	for (let i = 0; i < 9; i++)
+		w.script.push((transcript) =>
+			!lastText(transcript.messages).startsWith("[live ledger]") ? fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" }) : short++ === 0 ? fauxAssistantMessage("Read.") : fauxAssistantMessage(LONG),
+		);
+	const first = w.requests.length;
+	const settled = await w.say("Read big.txt until you know its last word.");
+	w.script.length = 0;
+	const entries = await w.entries();
+	const at = entries.findIndex((entry) => entry.kind === "pi.compaction");
+	const compaction = Number(entries[at]!.id);
+	assert.equal((entries[at]!.data as { reason?: string }).reason, "threshold");
+	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
+	assert.equal(w.requests.length, asked + 3, "the short text, the onboarding, and the work going on: three requests after the compaction");
+	// The request after the short text holds the message, and ends with the question that is still owed.
+	assert.ok(w.requests[asked + 1]!.some((message) => message.role === "user" && lastText([message]) === owedWords(compaction)));
+	assert.ok(lastText(w.requests[asked + 1]!).startsWith(ASKED));
+	assert.equal(lastText(w.requests[asked + 2]!), KEEP_WORKING, "the long answer is the first answer, so the run goes on as after any automatic compaction");
+	const after = entries.slice(at + 1).filter((entry) => ["pi.assistant", "pi.user", "throughline.sender"].includes(entry.kind));
+	assert.deepEqual(after.map((entry) => entry.kind), ["pi.assistant", "throughline.sender", "pi.user", "pi.assistant", "throughline.sender", "pi.user", "pi.assistant"]);
+	assert.equal(textOf(after[2]), owedWords(compaction));
+	const record = after[1]!.data as { requestId?: string; textSha256?: string; sender?: unknown };
+	assert.equal(record.requestId, `live-ledger:answer-owed:${compaction}:1`);
+	assert.equal(record.textSha256, textSha256(owedWords(compaction)));
+	assert.deepEqual(record.sender, { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null });
+	assert.equal(settled.status, "done");
+	assert.deepEqual(w.reports, []);
+	assert.equal((await w.doc()).runs, 1, "one run, not three");
+});
+
+test("a model that keeps answering in short texts after a compaction is sent the message twice and no more: the run then ends, and the question is asked again", async () => {
 	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
 	readsPastTheLine(w, "Read.");
 	const first = w.requests.length;
-	await w.say("Read big.txt until you know its last word.");
+	const settled = await w.say("Read big.txt until you know its last word.");
 	w.script.length = 0;
-	assert.equal(((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!.data as { reason?: string }).reason, "threshold");
+	const entries = await w.entries();
+	const compaction = Number(entries.findLast((entry) => entry.kind === "pi.compaction")!.id);
 	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
-	assert.equal(w.requests.length, asked + 1, "the run ended on the short text");
-	assert.ok(!(await w.entries()).some((entry) => textOf(entry).includes("[live ledger]")), "no message was written");
+	assert.equal(w.requests.length, asked + 3, "three short texts: the first and one after each of the two messages");
+	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && textOf(entry) === owedWords(compaction)).length, 2);
+	assert.deepEqual(
+		entries.filter((entry) => entry.kind === "throughline.sender").map((entry) => (entry.data as { requestId?: string }).requestId),
+		[`live-ledger:answer-owed:${compaction}:1`, `live-ledger:answer-owed:${compaction}:2`],
+	);
+	assert.equal(settled.status, "done");
 	const next = w.requests.length;
 	await w.say("Go on.");
 	assert.ok(lastText(w.requests[next]!).startsWith(ASKED), "the question is still owed an answer");
+});
+
+test("after a compaction that was asked for, a short text does not end the run either, and the long answer that follows ends it: the hold stands", async () => {
+	const w = await world({ settings: { keepRecentTokens: 400 } });
+	await w.say("First, list the files in the store folder.");
+	await w.say("Then tell me which is the largest.");
+	await w.compact();
+	const compaction = Number((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!.id);
+	w.script.push(() => fauxAssistantMessage("KESTREL"));
+	const first = w.requests.length;
+	const settled = await w.say("Which word did I ask you to remember? Reply with the word only.");
+	assert.equal(w.requests.length, first + 2, "the one word, then the onboarding; nothing after it");
+	assert.ok(w.requests[first + 1]!.some((message) => message.role === "user" && lastText([message]) === owedWords(compaction)));
+	const entries = await w.entries();
+	const after = entries.slice(entries.findIndex((entry) => Number(entry.id) === compaction) + 1).filter((entry) => ["pi.assistant", "pi.user", "throughline.sender"].includes(entry.kind));
+	assert.deepEqual(after.map((entry) => entry.kind), ["pi.user", "pi.assistant", "throughline.sender", "pi.user", "pi.assistant"]);
+	assert.equal(textOf(after[1]), "KESTREL");
+	assert.equal(textOf(after[4]), LONG);
+	assert.ok(!entries.some((entry) => textOf(entry) === KEEP_WORKING), "a compaction that was asked for holds after the answer");
+	assert.equal(settled.status, "done");
+	assert.equal((await w.doc()).boundaries.at(-1)!.reason, "manual");
 });
 
 test("an account too large for the room under the line: the compaction that follows the message at once ends the run, so nothing loops", async () => {
@@ -358,6 +424,24 @@ test("an account too large for the room under the line: the compaction that foll
 	assert.equal(w.requests.length, first + 3);
 	assert.ok(lastText(w.requests[first + 2]!).startsWith(ASKED));
 	assert.equal(settled.status, "done");
+});
+
+test("a program named in the agent's note is not on the readback list; a text file named beside it is", async () => {
+	const w = await world({ settings: { keepRecentTokens: 400, noteWindowTokens: 2200 } });
+	const program = join(w.tmp, "node");
+	writeFileSync(program, Buffer.concat([Buffer.from("\u00cf\u00fa\u00ed\u00fe"), Buffer.alloc(64), Buffer.from("not text")]));
+	const notes = join(w.tmp, "Plan.md");
+	writeFileSync(notes, "# Plan\n\nOne step.\n");
+	const note = `The launcher's line is: exec ${program} ${notes}`;
+	await w.say("First, list the files in the store folder.");
+	w.script.push(() => fauxAssistantMessage(fauxToolCall("ledger_note", { note }), { stopReason: "toolUse" }));
+	await w.say("Keep going.");
+	assert.equal((await w.doc()).note?.words, note);
+	await w.compact();
+	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction" && textOf(entry).includes(MARK)));
+	const rows = account.split("\n").filter((line) => line.startsWith("READ "));
+	assert.ok(rows.some((line) => line.startsWith(`READ ${notes} | named in your note`)), rows.join("\n"));
+	assert.ok(!rows.some((line) => line.startsWith(`READ ${program} `)), rows.join("\n"));
 });
 
 test("(f) the agent is asked for a note near the boundary line, ledger_note saves it, and it is in the next account byte for byte", async () => {

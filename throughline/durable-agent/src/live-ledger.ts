@@ -56,7 +56,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -484,7 +484,7 @@ function foldTask(pass: (pass: number, runtime: FoldRuntime, context: Context) =
 	});
 }
 
-type KeepWorking = { compaction: number; words: string };
+type KeepWorking = { compaction: number; words: string; request?: string };
 type KeepRuntime = TaskRuntime<KeepWorking, { phase: "keep" }, YieldDecision, object>;
 /**
  * `liveledger.keep-working`: the task the first answer after an automatic compaction asks for. Its one commit stores who
@@ -511,6 +511,16 @@ const keepWorkingWords = (hold: string | undefined): string =>
 const KEEP_WORKING_SENDER: SubmitSender = { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null };
 /** How that sender record's request id begins; the compaction's entry follows. */
 const KEEP_WORKING_REQUEST = "live-ledger:keep-working:";
+/**
+ * What the agent is sent when its first message after a compaction is too short to be the onboarding. It names no asker,
+ * as the two questions in `ask` do since Dec 8, 2026. Chosen by an agent, not dictated by Ryan (Linear WCC-497).
+ */
+const answerOwedWords = (compaction: number): string =>
+	`[live ledger] Your context was compacted at entry ${compaction}, and your message just now is not the post boundary onboarding: it is under 400 characters. The onboarding comes before any other work. Read each document under your readback list in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
+/** How the sender record of that message begins; the compaction's entry and the number of the try follow. */
+const ANSWER_OWED_REQUEST = "live-ledger:answer-owed:";
+/** How many times one compaction's short answer is followed by that message inside the same run. Chosen by an agent. */
+const ANSWER_OWED_TRIES = 2;
 
 export type LiveLedger = {
 	/**
@@ -1250,7 +1260,25 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		}
 		return { kept, from };
 	};
-	/** A file's length in characters, or null when the path is not a file now; each path is looked at once for one list. */
+	/**
+	 * Whether a file's first 8,000 bytes hold a zero byte: a program or other binary, which nobody reads back. The module
+	 * leaves files out by their ending (`NOT_A_DOCUMENT`), and a program often has none: on Dec 8, 2026 thread 076a04d0's
+	 * readback list told its agent to read `/opt/homebrew/opt/node/bin/node`, 64 MB priced at 16 million tokens, because
+	 * the agent's note quoted a launcher line that names it.
+	 */
+	const isBinary = (path: string): boolean => {
+		const fd = openSync(path, "r");
+		try {
+			const head = Buffer.alloc(8000);
+			return head.subarray(0, readSync(fd, head, 0, head.length, 0)).includes(0);
+		} finally {
+			closeSync(fd);
+		}
+	};
+	/**
+	 * A file's length in characters, or null when the path is not a file now or is a binary; each path is looked at once
+	 * for one list.
+	 */
 	const fileLengths = (): ((path: string) => number | null) => {
 		const seen = new Map<string, number | null>();
 		return (path) => {
@@ -1259,7 +1287,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				try {
 					const stat = statSync(path);
 					// A file too large to be a document someone reads back is given by its bytes and is not opened here.
-					if (stat.isFile()) length = stat.size <= 4_000_000 ? readFileSync(path, "utf8").length : stat.size;
+					if (stat.isFile() && !isBinary(path)) length = stat.size <= 4_000_000 ? readFileSync(path, "utf8").length : stat.size;
 				} catch {
 					length = null;
 				}
@@ -1458,35 +1486,53 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		await runtime.commit(async (tx) => {
 			await tx.appendEntry(runtime.conversationId, {
 				kind: "throughline.sender",
-				data: { requestId: `${KEEP_WORKING_REQUEST}${input.compaction}`, submissionId: 0, textSha256: createHash("sha256").update(input.words).digest("hex"), sender: KEEP_WORKING_SENDER },
+				data: { requestId: input.request ?? `${KEEP_WORKING_REQUEST}${input.compaction}`, submissionId: 0, textSha256: createHash("sha256").update(input.words).digest("hex"), sender: KEEP_WORKING_SENDER },
 			});
 			return { status: "terminal", outcome: { status: "completed", result: { continue: input.words } } } as const;
 		}, context);
 	});
-	async function firstAnswerAfterAutomatic(answer: AssistantMessage, api: HookApi, context: Context): Promise<KeepWorking | undefined> {
+	// Ryan, Dec 8, 2026, thread 076a04d0, on a Claude Haiku 5.5 conversation that answered its next message in one word
+	// after a compaction and did no onboarding: "one skip is one too many." A text with no tool call ends a run, the tool
+	// refusal (`answerFirstHook`) never fires when no tool is called, and the question in `ask` reaches only the next
+	// request, which someone has to send. So a first message after a compaction that is under 400 characters does not end
+	// the run either: the run goes on, on a message that says the onboarding is still owed, at most ANSWER_OWED_TRIES
+	// times for one compaction. This holds for a compaction Ryan asked for too: its hold begins at the answer.
+	const messageOfMine = (entry: EntryRecord): string | undefined => {
+		if (entry.kind !== "throughline.sender") return undefined;
+		const request = String((entry.data as { requestId?: unknown } | undefined)?.requestId ?? "");
+		return request.startsWith(KEEP_WORKING_REQUEST) || request.startsWith(ANSWER_OWED_REQUEST) ? request : undefined;
+	};
+	async function afterCompactionAnswer(answer: AssistantMessage, api: HookApi, context: Context): Promise<KeepWorking | undefined> {
 		// The same compaction, found the same way, as the one `ask` puts the onboarding question after.
 		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
 		const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
 		if (compaction === undefined) return undefined;
-		// Pi Durable's own record of why it compacted. A reason this code does not know ends the run as before.
-		const reason = (compaction.data as { reason?: unknown } | undefined)?.reason;
-		if (reason !== "threshold" && reason !== "overflow") return undefined;
 		if (recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry))) return undefined;
 		// An account too large for the room under the line is compacted again at the next request. Following each of those
 		// compactions would start the reader and the model again without end, so a compaction that comes after this
-		// program's last such message with no tool result in between is left to end the run, as every compaction did before.
+		// program's last message of either kind with no tool result in between is left to end the run, as every compaction
+		// did before.
 		const before = recent.filter((entry) => Number(entry.id) < Number(compaction.id));
-		const last = before.find((entry) => entry.kind === "throughline.sender" && String((entry.data as { requestId?: unknown } | undefined)?.requestId ?? "").startsWith(KEEP_WORKING_REQUEST));
+		const last = before.find((entry) => messageOfMine(entry) !== undefined);
 		if (last !== undefined && !before.some((entry) => entry.kind === "pi.tool-result" && Number(entry.id) > Number(last.id))) return undefined;
 		// The answer being given is not a stored entry yet; the same 400 characters decide whether it is one.
-		if (answer.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0) < 400) return undefined;
+		if (answer.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0) < 400) {
+			const mine = `${ANSWER_OWED_REQUEST}${Number(compaction.id)}:`;
+			const tries = recent.filter((entry) => Number(entry.id) > Number(compaction.id) && messageOfMine(entry)?.startsWith(mine)).length;
+			if (tries >= ANSWER_OWED_TRIES) return undefined;
+			return { compaction: Number(compaction.id), words: answerOwedWords(Number(compaction.id)), request: `${mine}${tries + 1}` };
+		}
+		// Pi Durable's own record of why it compacted. After a compaction Ryan asked for, or one whose reason this code does
+		// not know, the answer ends the run as before.
+		const reason = (compaction.data as { reason?: unknown } | undefined)?.reason;
+		if (reason !== "threshold" && reason !== "overflow") return undefined;
 		const hold = entryText(compaction).split("\n").map((line) => line.trim()).find((line) => line.startsWith("NO HOLD"));
 		return { compaction: Number(compaction.id), words: keepWorkingWords(hold) };
 	}
 	const generationHook = hook(GenerationTask, {
 		onYield: async (answer, api, context) => {
 			try {
-				const keep = await firstAnswerAfterAutomatic(answer, api, context);
+				const keep = await afterCompactionAnswer(answer, api, context);
 				return keep === undefined ? undefined : { kind: "tasks", tasks: [hookTask(keepWorking, keep)] };
 			} catch (error) {
 				log(`live ledger: an answer after a compaction was left to end its run: ${message(error)}`);
