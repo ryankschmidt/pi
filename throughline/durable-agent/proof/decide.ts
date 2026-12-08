@@ -20,7 +20,10 @@ const facts: Record<string, { ok: boolean; why: string }> = {
 	},
 	bashOnceAfterFinish: { ok: m.bashResults === 1 && m.proofFileLines === 1, why: "a kill after bash finished must not run bash again" },
 	bashInterrupted: {
-		ok: b.bashStarts === 1 && b.toolResults.length === 1 && b.toolResults[0].isError === true && /interrupted/.test(b.toolResults[0].text),
+		// Bash started once, its one call got the interrupted result, and the model never asked for bash again. Until Dec 7,
+		// 2026 this also required no other tool call at all; a model that read its deliverables (work_view) after the
+		// interrupted result failed the ship's test run of 23f0f1be6 though bash ran once and was never asked for again.
+		ok: b.bashStarts === 1 && (b.entries as Json[]).filter((e) => e.role === "assistant" && /\[toolCall bash /.test(e.text)).length === 1 && b.toolResults[0]?.isError === true && /interrupted/.test(b.toolResults[0].text),
 		why: "a kill during bash must give the model an interrupted result and never start bash a second time",
 	},
 	secondRefused: { ok: m.secondProgram.exit === 3 && /STORE_ALREADY_OWNED/.test(m.secondProgram.refused), why: "two programs on one store would corrupt it" },
