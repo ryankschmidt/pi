@@ -506,7 +506,7 @@ function keepWorkingTask(keep: (input: KeepWorking, runtime: KeepRuntime, contex
  * agent received it. Chosen by an agent, not dictated by Ryan (design note of Dec 5, 2026, Linear WCC-462).
  */
 const keepWorkingWords = (hold: string | undefined): string =>
-	`[From Live Ledger] Your answer is saved. ${hold === undefined ? "This compaction was automatic, so nothing holds you." : `The account you were given says: "${hold}" You have answered.`} Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.`;
+	`[live ledger] Your answer is saved. ${hold === undefined ? "This compaction was automatic, so nothing holds you." : `The account you were given says: "${hold}" You have answered.`} Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.`;
 /** The sender stored with that message: the program, never a person. Live Ledger lists it as the system's. */
 const KEEP_WORKING_SENDER: SubmitSender = { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null };
 /** How that sender record's request id begins; the compaction's entry follows. */
@@ -701,7 +701,7 @@ const isLongAnswer = (entry: EntryRecord): boolean => entry.kind === "pi.assista
 export const BEFORE_THE_ANSWER_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "tool_search", "search_history", "ledger_view", "work_view", "file_query", "inspect_image"]);
 /** Why a tool did not run before the answer: what the check is for and what is lost without it, as Ryan's rule for a refusal asks. */
 const answerFirstWords = (tool: string, compaction: number): string =>
-	`[From Live Ledger] ${tool} did not run. Your context was compacted at entry ${compaction}, and the question Ryan asks after a compaction has no answer from you yet. The answer comes before any other work: after a compaction you work from an account instead of the conversation itself, and your answer is how Ryan sees that you have got back what you lost. Without it he cannot tell whether what you do next rests on the account or on what you misremember; on Dec 6, 2026 an agent went on working for two hours without answering, until Ryan stopped it. Read what you need first (${[...BEFORE_THE_ANSWER_TOOLS].join(", ")}), then answer him in a message of your own of 400 characters or more. Every tool works again after that.`;
+	`[live ledger] ${tool} did not run. Your context was compacted at entry ${compaction}, and the question Ryan asks after a compaction has no answer from you yet. The answer comes before any other work: after a compaction you work from an account instead of the conversation itself, and your answer is how Ryan sees that you have got back what you lost. Without it he cannot tell whether what you do next rests on the account or on what you misremember; on Dec 6, 2026 an agent went on working for two hours without answering, until Ryan stopped it. Read what you need first (${[...BEFORE_THE_ANSWER_TOOLS].join(", ")}), then answer him in a message of your own of 400 characters or more. Every tool works again after that.`;
 const isFile = (path: string): boolean => {
 	try {
 		return statSync(path).isFile();
@@ -1548,18 +1548,19 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// you about it?" reads "lens in full. What jumps out at you about it?".
 				// "gated" beside the main message's NO HOLD is on purpose; do not reconcile them. Ryan, Dec 1, 2026, 3:35 AM PST,
 				// thread 708f03b5: "this is no gap. Telling the agent their onboarded is gated but they may continue. It tells them there's eyes on them, and yeah, if they don't onboard properly, they will be stopped and their  work rejected. they can continue but I said gated on purpose to see what would happen in the wild".
-				// Ryan, Dec 7, 2026, thread 076a04d0, on agents asking themselves after each compaction whether the message is his:
-				// "It's such a waste that the message doesn't clearly say it's not me or it is me." His choice: "Let's just try with a
-				// little tag something like "[From Live Ledger]" and try the wording to say "tell Ryan what jumps out at you". Try
-				// swapping out the first person. This still shows Ryan is the intended audience of the agent's answer and is a more
-				// accurate orientation to the agent." So every message this file writes opens with that tag, and "the words I used"
-				// and "tell me" read "the words Ryan used" and "tell Ryan"; the rest is his Dec 1 text, unchanged.
-				return "[From Live Ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words Ryan used to ask for it?";
+				// The two questions below name no asker since Dec 8, 2026. For two hours that day (program 0.1.39) these messages
+				// opened "[From Live Ledger]" and said "tell Ryan" and "the words Ryan used", on his Dec 7 choice. The first
+				// compaction seen on that wording skipped its onboarding and called the note "harness text". Ryan, Dec 8, 2026,
+				// thread 076a04d0: "one skip is one too many." And: "Remove "[From Live Ledger]" and reship so it doesn't say that
+				// in messages. Change the third person "tell Ryan what jumps out at you" to something the agent can't tell if it's
+				// me or not like "describe in detail what jumps out at you?"" So the opening is the one these messages had before,
+				// "the words I used" reads "the words used", and "tell me what jumps out" reads "describe in detail what jumps out".
+				return "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words used to ask for it?";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
 				const unread = [...new Set(boundary.reading.filter((listed) => !listed.read).map((listed) => listed.path))];
-				return `[From Live Ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them in full, and tell Ryan what jumps out at you about them? How does the material map to the work you are doing?`;
+				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
 			}
 		}
 		// For a note: the request's newest assistant message names the model; its usage plus what came after is the context.
@@ -1573,9 +1574,9 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const now = current();
 		if (tokens < boundaryAt - now.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[From Live Ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
 		}
-		return `[From Live Ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
+		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
 
 	// ── 9.6: the two tools ─────────────────────────────────────────────────────
