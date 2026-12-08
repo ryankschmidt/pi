@@ -10,10 +10,11 @@
 // (protocol.ts). It also writes the Pi session file T3 Code reads, as a projection of the store: this process is the
 // file's only writer.
 //
-// What it does not do: it does not load T3 Code's Pi add-on (the --extension file). The three things that add-on gives
+// What it does not do: it does not load T3 Code's Pi add-on (the --extension file). The four things that add-on gives
 // stock Pi are given here from the Durable side: T3 Code's tools (called at T3 Code's MCP address, which T3 Code hands
-// this process in its environment), the approval question (Pi RPC's own extension_ui_request "confirm"), and the
-// permission mode (the program's own runtime mode).
+// this process in its environment), the approval question (Pi RPC's own extension_ui_request "confirm"), the
+// permission mode (the program's own runtime mode), and T3 Code's instructions for the agent (read out of the add-on
+// file and handed to the agent program, t3code-instructions.ts; since Dec 8, 2026).
 //
 // Where things are, none of it written in here: the agent program is the file beside this one; a new conversation's
 // store goes under PI_RPC_STORES, or under `pi-durable` in the data folder of the T3 Code that started this process
@@ -28,6 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgentProgram, startProgram } from "./client.ts";
 import { restoreCitationLinks } from "./t3code-citations.ts";
+import { t3CodeInstructions } from "./t3code-instructions.ts";
 import { senderOf } from "./t3code-sender.ts";
 
 type Json = Record<string, any>;
@@ -68,9 +70,27 @@ function stockPi(): string {
  * token is in its store and was sent to its model. Upstream drops the same two names from an environment it inherits
  * (packages/provider-pi/src/server/mcpInjection.ts, "MCP credentials belong to this T3 session").
  */
-function programEnvironment(): NodeJS.ProcessEnv {
+function programEnvironment(instructions: string | undefined): NodeJS.ProcessEnv {
 	const { T3_MCP_URL: _address, T3_MCP_BEARER_TOKEN: _token, ...rest } = process.env;
-	return rest;
+	return instructions === undefined ? rest : { ...rest, T3_CODE_ORCHESTRATION_INSTRUCTIONS: instructions };
+}
+
+/**
+ * T3 Code's instructions for the agent, read from the add-on file T3 Code hands its Pi binary (t3code-instructions.ts),
+ * or why there are none. Stock Pi adds them to its system prompt through that add-on; this process does not load the
+ * add-on, so it hands them to the agent program, which puts them in its system prompt as their own section.
+ */
+function addOnInstructions(): { text: string; from: string } | { text: undefined; why: string } {
+	const path = flag("--extension") ?? flag("-e") ?? process.env.T3_PI_MCP_EXTENSION_PATH;
+	if (!path) return { text: undefined, why: "T3 Code named no add-on file" };
+	let source: string;
+	try {
+		source = readFileSync(path, "utf8");
+	} catch (error) {
+		return { text: undefined, why: `T3 Code's add-on file ${path} could not be read: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	const text = t3CodeInstructions(source);
+	return text === undefined ? { text: undefined, why: `T3 Code's add-on file ${path} carries no orchestration paragraph` } : { text, from: path };
 }
 
 const flag = (name: string): string | undefined => {
@@ -210,11 +230,13 @@ async function session(): Promise<void> {
 	const startEngine = async (): Promise<void> => {
 		mkdirSync(binding.store, { recursive: true });
 		logFile = join(binding.store, "..", `${binding.agent}.rpc.log`);
-		const started = startProgram(NODE, [ENGINE, "--store", binding.store, "--agent", binding.agent, "--cwd", cwd, "--runtime-mode", runtimeMode], { cwd, env: programEnvironment() });
+		const instructions = addOnInstructions();
+		const started = startProgram(NODE, [ENGINE, "--store", binding.store, "--agent", binding.agent, "--cwd", cwd, "--runtime-mode", runtimeMode], { cwd, env: programEnvironment(instructions.text) });
 		program = started;
 		watching = undefined;
 		const hello = await started.hello;
 		log(`engine started pid ${hello.pid} version ${hello.version} root ${hello.rootConversationId}`);
+		log(instructions.text === undefined ? `no T3 Code instructions for the agent: ${instructions.why}` : `T3 Code's instructions handed to the agent (${instructions.text.length} characters, from ${instructions.from})`);
 		conversationId = binding.conversationId ?? Number(hello.rootConversationId);
 		if (binding.conversationId === null) {
 			binding.conversationId = conversationId;
