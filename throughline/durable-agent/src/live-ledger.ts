@@ -58,7 +58,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -502,25 +502,41 @@ function keepWorkingTask(keep: (input: KeepWorking, runtime: KeepRuntime, contex
 	});
 }
 /**
- * What the agent is sent once its answer to the onboarding question is saved. The hold line is the account's own, as the
- * agent received it. Chosen by an agent, not dictated by Ryan (design note of Dec 5, 2026, Linear WCC-462).
+ * What the agent is sent once its answer to Ryan's two questions is saved, after an automatic compaction. The account's
+ * last line told it this message would come ("When your answer is saved you are told so in this same turn, every tool
+ * runs again, and you go back to that message then."). Chosen by an agent, not dictated by Ryan (Linear WCC-462, WCC-497).
  */
-const keepWorkingWords = (hold: string | undefined): string =>
-	`[live ledger] Your answer is saved. ${hold === undefined ? "This compaction was automatic, so nothing holds you." : `The account you were given says: "${hold}" You have answered.`} Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.`;
+const keepWorkingWords = (): string =>
+	"[live ledger] Your answer is saved, and every tool runs again. Go back now to what this compaction interrupted: the work you were doing or the message you had just been sent.";
 /** The sender stored with that message: the program, never a person. Live Ledger lists it as the system's. */
 const KEEP_WORKING_SENDER: SubmitSender = { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null };
 /** How that sender record's request id begins; the compaction's entry follows. */
 const KEEP_WORKING_REQUEST = "live-ledger:keep-working:";
 /**
- * What the agent is sent when its first message after a compaction is too short to be the onboarding. It names no asker,
- * as the two questions in `ask` do since Dec 8, 2026. Chosen by an agent, not dictated by Ryan (Linear WCC-497).
+ * What the agent is sent when its message after a compaction is not taken as the answer to Ryan's two questions: it is
+ * under 400 characters, or it came before every document on the readback list was opened (the account says so: "your
+ * answer is not taken until you have opened every document on the list"). The number is said only here, to an agent that
+ * fell under it: Ryan took it out of the message on Dec 8, 2026, after an agent's own reasoning showed it planning
+ * around the number instead of the material. Chosen by an agent, not dictated by Ryan (Linear WCC-497).
  */
-const answerOwedWords = (compaction: number): string =>
-	`[live ledger] Your context was compacted at entry ${compaction}, and your message just now is not the post boundary onboarding: it is under 400 characters. The onboarding comes before any other work. Read each document under your readback list in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
+const answerOwedWords = (unopened: readonly string[] | null): string =>
+	unopened === null
+		? "[live ledger] Your message just now is not taken as your answer to Ryan's two questions: it is under 400 characters, and no answer that engages with the onboarding material is that short. His questions come before any other work. Read each document on your readback list, then answer both questions, at the end of the account, in one message."
+		: `[live ledger] Your answer is not taken yet: you have not opened ${unopened.length === 1 ? "this document" : "these documents"} on your readback list: ${unopened.join(", ")}. Read ${unopened.length === 1 ? "it" : "them"} in full, then answer Ryan's two questions again in one message.`;
 /** How the sender record of that message begins; the compaction's entry and the number of the try follow. */
 const ANSWER_OWED_REQUEST = "live-ledger:answer-owed:";
-/** How many times one compaction's short answer is followed by that message inside the same run. Chosen by an agent. */
-const ANSWER_OWED_TRIES = 2;
+/**
+ * The circuit breaker on that message. Ryan, Dec 8, 2026, thread 076a04d0: "why would we allow a short answer?" and "The
+ * strongest choice is every agent engaging with the lens, saying what jumps out at it, and not moving forward until it
+ * does." So the agent is asked until it answers, and this number is not a count of allowed skips: it stops a model that
+ * will never answer from being sent requests without end on Ryan's subscription. After it the run ends with every tool
+ * but reading still refused and the question asked again at the next request. Chosen by an agent.
+ */
+const ANSWER_OWED_TRIES = 10;
+/** How far back the checks after a compaction look: far enough that reading a long list in pieces does not lose the compaction. */
+const AFTER_COMPACTION_ENTRIES = 600;
+/** A row of the account's readback list, as Live Ledger's module writes it ("READ path | why | N characters"). */
+const READBACK_ROW = /^READ (.+?)(?: lines \d+-\d+)? \| .+ \| \d+ characters$/;
 
 export type LiveLedger = {
 	/**
@@ -704,6 +720,42 @@ function textBlocks(entry: EntryRecord): string[] {
 const entryText = (entry: EntryRecord | undefined): string => (entry === undefined ? "" : textBlocks(entry).join("\n"));
 /** Rule 14 and 9.3: an answer after a boundary is an assistant entry whose text blocks total 400 characters or more. */
 const isLongAnswer = (entry: EntryRecord): boolean => entry.kind === "pi.assistant" && textBlocks(entry).reduce((sum, text) => sum + text.length, 0) >= 400;
+/** The paths an assistant entry asked the `read` tool for, made absolute against the agent's folder. */
+function readsOf(entry: EntryRecord, cwd: string): string[] {
+	if (entry.kind !== "pi.assistant") return [];
+	const paths: string[] = [];
+	for (const item of entry.model ?? []) {
+		const content = (item as { content?: unknown }).content;
+		if (!Array.isArray(content)) continue;
+		for (const part of content as { type?: string; name?: string; arguments?: { path?: unknown } }[]) {
+			if (part.type !== "toolCall" || part.name !== "read" || typeof part.arguments?.path !== "string") continue;
+			const path = part.arguments.path;
+			paths.push(path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(cwd, path));
+		}
+	}
+	return paths;
+}
+/**
+ * The documents on a compaction's readback list that are files now and that no `read` call has opened since the
+ * compaction, up to entry `before` when given. Entries are the newest first, as the checks read them.
+ */
+function unopenedSince(recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string, before?: number): string[] {
+	const listed = entryText(compaction).split("\n").map((line) => READBACK_ROW.exec(line)?.[1]).filter((path): path is string => path !== undefined);
+	if (listed.length === 0) return [];
+	const opened = new Set<string>();
+	for (const entry of recent) {
+		const id = Number(entry.id);
+		if (id > Number(compaction.id) && (before === undefined || id < before)) for (const path of readsOf(entry, cwd)) opened.add(path);
+	}
+	return listed.filter((path) => !opened.has(resolve(cwd, path)) && isFile(resolve(cwd, path)));
+}
+/**
+ * Whether Ryan's two questions have an answer after this compaction: a message of 400 characters or more, given once
+ * every listed document had been opened. The account tells the agent so ("your answer is not taken until you have
+ * opened every document on the list"); the asks, the tool refusal and the end-of-answer check all use this one rule.
+ */
+const answeredSince = (recent: readonly EntryRecord[], compaction: EntryRecord, cwd: string): boolean =>
+	recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry) && unopenedSince(recent, compaction, cwd, Number(entry.id)).length === 0);
 /**
  * The tools an agent keeps between a compaction and its answer to Ryan's question: reading the documents its readback
  * list names, and looking back at its own record. Every other tool waits for the answer (`answerFirstHook`).
@@ -711,7 +763,7 @@ const isLongAnswer = (entry: EntryRecord): boolean => entry.kind === "pi.assista
 export const BEFORE_THE_ANSWER_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "tool_search", "search_history", "ledger_view", "work_view", "file_query", "inspect_image"]);
 /** Why a tool did not run before the answer: what the check is for and what is lost without it, as Ryan's rule for a refusal asks. */
 const answerFirstWords = (tool: string, compaction: number): string =>
-	`[live ledger] ${tool} did not run. Your context was compacted at entry ${compaction}, and the question Ryan asks after a compaction has no answer from you yet. The answer comes before any other work: after a compaction you work from an account instead of the conversation itself, and your answer is how Ryan sees that you have got back what you lost. Without it he cannot tell whether what you do next rests on the account or on what you misremember; on Dec 6, 2026 an agent went on working for two hours without answering, until Ryan stopped it. Read what you need first (${[...BEFORE_THE_ANSWER_TOOLS].join(", ")}), then answer him in a message of your own of 400 characters or more. Every tool works again after that.`;
+	`[live ledger] ${tool} did not run. Your context was compacted at entry ${compaction}, and Ryan's two questions at the end of the account have no answer from you yet. The answer comes before any other work: after a compaction you work from an account instead of the conversation itself, and your answer is how Ryan sees that you have got back what you lost. Without it he cannot tell whether what you do next rests on the account or on what you misremember; on Dec 6, 2026 an agent went on working for two hours without answering, until Ryan stopped it. Read what you need first (${[...BEFORE_THE_ANSWER_TOOLS].join(", ")}), then answer his two questions in one message of your own, text only. It is taken once you have opened every document on your readback list, and every tool works again after that.`;
 const isFile = (path: string): boolean => {
 	try {
 		return statSync(path).isFile();
@@ -1491,12 +1543,15 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			return { status: "terminal", outcome: { status: "completed", result: { continue: input.words } } } as const;
 		}, context);
 	});
-	// Ryan, Dec 8, 2026, thread 076a04d0, on a Claude Haiku 5.5 conversation that answered its next message in one word
-	// after a compaction and did no onboarding: "one skip is one too many." A text with no tool call ends a run, the tool
-	// refusal (`answerFirstHook`) never fires when no tool is called, and the question in `ask` reaches only the next
-	// request, which someone has to send. So a first message after a compaction that is under 400 characters does not end
-	// the run either: the run goes on, on a message that says the onboarding is still owed, at most ANSWER_OWED_TRIES
-	// times for one compaction. This holds for a compaction Ryan asked for too: its hold begins at the answer.
+	// Ryan, Dec 8, 2026, thread 076a04d0, on a conversation that answered its next message in one word after a compaction
+	// and did no onboarding: "one skip is one too many." And, on a first design that asked once more and then let the run
+	// end: "why would we allow a short answer?" "The strongest choice is every agent engaging with the lens, saying what
+	// jumps out at it, and not moving forward until it does." A text with no tool call ends a run, the tool refusal
+	// (`answerFirstHook`) never fires when no tool is called, and the question in `ask` reaches only the next request,
+	// which someone has to send. So a message after a compaction that is not the answer (`answeredSince`: under 400
+	// characters, or given before every listed document was opened) does not end the run: the run goes on, on a message
+	// that says why the answer was not taken, until there is an answer. ANSWER_OWED_TRIES is a circuit breaker, not a
+	// number of skips allowed. This holds for a compaction that was asked for too: its hold begins at the answer.
 	const messageOfMine = (entry: EntryRecord): string | undefined => {
 		if (entry.kind !== "throughline.sender") return undefined;
 		const request = String((entry.data as { requestId?: unknown } | undefined)?.requestId ?? "");
@@ -1504,10 +1559,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	};
 	async function afterCompactionAnswer(answer: AssistantMessage, api: HookApi, context: Context): Promise<KeepWorking | undefined> {
 		// The same compaction, found the same way, as the one `ask` puts the onboarding question after.
-		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
+		const recent = (await api.entries({ order: "descending" }, AFTER_COMPACTION_ENTRIES, undefined, context)).items;
 		const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
 		if (compaction === undefined) return undefined;
-		if (recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry))) return undefined;
+		if (answeredSince(recent, compaction, options.cwd)) return undefined;
 		// An account too large for the room under the line is compacted again at the next request. Following each of those
 		// compactions would start the reader and the model again without end, so a compaction that comes after this
 		// program's last message of either kind with no tool result in between is left to end the run, as every compaction
@@ -1515,19 +1570,20 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const before = recent.filter((entry) => Number(entry.id) < Number(compaction.id));
 		const last = before.find((entry) => messageOfMine(entry) !== undefined);
 		if (last !== undefined && !before.some((entry) => entry.kind === "pi.tool-result" && Number(entry.id) > Number(last.id))) return undefined;
-		// The answer being given is not a stored entry yet; the same 400 characters decide whether it is one.
-		if (answer.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0) < 400) {
+		// The answer being given is not a stored entry yet; the same rule decides whether it is taken.
+		const short = answer.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : 0), 0) < 400;
+		const unopened = unopenedSince(recent, compaction, options.cwd);
+		if (short || unopened.length > 0) {
 			const mine = `${ANSWER_OWED_REQUEST}${Number(compaction.id)}:`;
 			const tries = recent.filter((entry) => Number(entry.id) > Number(compaction.id) && messageOfMine(entry)?.startsWith(mine)).length;
 			if (tries >= ANSWER_OWED_TRIES) return undefined;
-			return { compaction: Number(compaction.id), words: answerOwedWords(Number(compaction.id)), request: `${mine}${tries + 1}` };
+			return { compaction: Number(compaction.id), words: answerOwedWords(short ? null : unopened), request: `${mine}${tries + 1}` };
 		}
-		// Pi Durable's own record of why it compacted. After a compaction Ryan asked for, or one whose reason this code does
-		// not know, the answer ends the run as before.
+		// Pi Durable's own record of why it compacted. After a compaction that was asked for, or one whose reason this code
+		// does not know, the answer ends the run as before.
 		const reason = (compaction.data as { reason?: unknown } | undefined)?.reason;
 		if (reason !== "threshold" && reason !== "overflow") return undefined;
-		const hold = entryText(compaction).split("\n").map((line) => line.trim()).find((line) => line.startsWith("NO HOLD"));
-		return { compaction: Number(compaction.id), words: keepWorkingWords(hold) };
+		return { compaction: Number(compaction.id), words: keepWorkingWords() };
 	}
 	const generationHook = hook(GenerationTask, {
 		onYield: async (answer, api, context) => {
@@ -1561,10 +1617,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		beforeTool: async (call, api, context) => {
 			if (call.parent !== undefined || BEFORE_THE_ANSWER_TOOLS.has(call.name)) return undefined;
 			try {
-				const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
+				const recent = (await api.entries({ order: "descending" }, AFTER_COMPACTION_ENTRIES, undefined, context)).items;
 				const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
 				if (compaction === undefined) return undefined;
-				if (recent.some((entry) => Number(entry.id) > Number(compaction.id) && isLongAnswer(entry))) return undefined;
+				if (answeredSince(recent, compaction, options.cwd)) return undefined;
 				return { block: answerFirstWords(call.name, Number(compaction.id)) };
 			} catch (error) {
 				log(`live ledger: a tool call after a compaction was let through unchecked: ${message(error)}`);
@@ -1573,13 +1629,13 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		},
 	});
 	async function ask(messages: readonly Message[], api: HookApi, context: Context): Promise<string | undefined> {
-		const recent = (await api.entries({ order: "descending" }, 200, undefined, context)).items;
+		const recent = (await api.entries({ order: "descending" }, AFTER_COMPACTION_ENTRIES, undefined, context)).items;
 		const ledger = ledgerOf(await api.snapshot(doc, api.conversationId, context));
 		// The ask follows a compaction whose text is Live Ledger's account. A rewind is not one and is followed by no ask.
 		const compaction = recent.find((entry) => entry.kind === "pi.compaction" && entryText(entry).includes(module.MARK));
 		const answeredAfter = (id: number) => recent.some((entry) => Number(entry.id) > id && isLongAnswer(entry));
 		if (compaction !== undefined) {
-			if (!answeredAfter(Number(compaction.id))) {
+			if (!answeredSince(recent, compaction, options.cwd)) {
 				// Ryan, Nov 30, 2026, thread 708f03b5: "It should say something like, your context was compacted. You need to
 				// restore the high fidelity you lost by doing this proper post boundary onboarding. Read each document under your
 				// read back list in full, and tell me what jumps out at you about them, how they map, and how the material maps to
@@ -1601,12 +1657,16 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// in messages. Change the third person "tell Ryan what jumps out at you" to something the agent can't tell if it's
 				// me or not like "describe in detail what jumps out at you?"" So the opening is the one these messages had before,
 				// "the words I used" reads "the words used", and "tell me what jumps out" reads "describe in detail what jumps out".
-				return "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words used to ask for it?";
+				// Since Dec 8, 2026 (Linear WCC-497) the question is given as what it is: Ryan's words, quoted, in his first
+				// person again, behind a lead-in that says whose they are. He approved the redesign of the message that day
+				// ("I approve your revised system prompt append and post-compacting message live ledger edits. please ship
+				// both"); its opening tells the agent that the two questions are his and that this program delivers them.
+				return "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {
 				const unread = [...new Set(boundary.reading.filter((listed) => !listed.read).map((listed) => listed.path))];
-				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
+				return `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${unread.length > 0 ? unread.join(", ") : "none"}. Read them in full, and tell Ryan what jumps out at you about them? How does the material map to the work you are doing?`;
 			}
 		}
 		// For a note: the request's newest assistant message names the model; its usage plus what came after is the context.

@@ -1140,7 +1140,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.deepEqual(inputLines.map((line) => given[0]!.facts[`E${line.id}`]?.speaker), ["ryan", "system", "ryan", "system"], "the two untouched human requests also produce system deliverable reminders, never extra Ryan messages");
 	assert.deepEqual(inputLines.filter((line) => given[0]!.facts[`E${line.id}`]?.speaker === "ryan").map((line) => line.message!.content), ["List the files in the store folder and say which is the largest.", "Show me the ledger before you go on."]);
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(second.firstRequest), /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
+	assert.match(lastUser(second.firstRequest), /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\. In his words: “Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
@@ -1161,7 +1161,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	// The fork is the thread as it stood just after the compaction, before the agent had answered what jumps out: the compaction's own
 	// ask is made there, as it was then. That is the compaction's rule, not the rewind's.
 	const third = await say("Now name the smallest file.", "l4", fork.conversationId);
-	assert.match(lastUser(third.firstRequest), /\[live ledger\] Your context was compacted\./);
+	assert.match(lastUser(third.firstRequest), /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\./);
 	assert.ok(!JSON.stringify(model.bodies.at(-1)?.messages).includes("Carry on from where you left off."));
 	assert.equal(file().conversationId, fork.conversationId, "the thread's file follows the conversation that runs");
 	// A rewind where no compaction is waiting for its answer: the next request ends with the next message, as on a thread with
@@ -1288,7 +1288,7 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	assert.equal(given.length, 1);
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "system", from: "deliverables" }, { speaker: "ryan", from: null }, { speaker: "system", from: "deliverables" }]);
 	const resumed = await say("Carry on from where you left off.", "d3", ryan, 3);
-	assert.match(userTexts(resumed).at(-1) ?? "", /\[live ledger\] Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
+	assert.match(userTexts(resumed).at(-1) ?? "", /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\. In his words: “Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);

@@ -167,7 +167,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words used to ask for it?");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -188,7 +188,7 @@ test("an answer after a compaction that JEV reads as a repeat is asked for once 
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
 	const second = w.requests.length;
 	await w.say("go on");
-	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: none. Read them in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?");
+	assert.equal(lastText(w.requests[second]!), "[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: none. Read them in full, and tell Ryan what jumps out at you about them? How does the material map to the work you are doing?");
 	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
 	const third = w.requests.length;
 	await w.say("and again");
@@ -209,8 +209,8 @@ const readsPastTheLine = (w: World, answer: string = LONG): void => {
 	const big = bigFile(w);
 	for (let i = 0; i < 8; i++) w.script.push((transcript) => (lastText(transcript.messages).startsWith("[live ledger]") ? fauxAssistantMessage(answer) : fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" })));
 };
-const ASKED = "[live ledger] Your context was compacted. ";
-const KEEP_WORKING = '[live ledger] Your answer is saved. The account you were given says: "NO HOLD — this compaction was automatic: answer the question first, then keep working." You have answered. Keep working now: go back to what this compaction interrupted, the work you were doing or the message you had just been sent.';
+const ASKED = "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. ";
+const KEEP_WORKING = "[live ledger] Your answer is saved, and every tool runs again. Go back now to what this compaction interrupted: the work you were doing or the message you had just been sent.";
 
 // Ryan, Nov 30, 2026, thread 708f03b5: "If it's automatic compacting, we can keep trying where the agent keeps moving and doesn't have to stop."
 test("after an automatic compaction the answer to the onboarding question does not end the run: it goes on once, on a message recorded as the system's", async () => {
@@ -226,7 +226,7 @@ test("after an automatic compaction the answer to the onboarding question does n
 	const compaction = entries[at]!;
 	assert.equal((compaction.data as { reason?: string }).reason, "threshold", "an automatic compaction, by Pi Durable's own record");
 	const account = textOf(compaction);
-	assert.ok(account.includes(MARK) && account.includes("\nNO HOLD — this compaction was automatic: answer the question first, then keep working."), account.slice(-300));
+	assert.ok(account.includes(MARK) && account.includes("\n- Leave the message this compaction interrupted out of your answer. When your answer is saved you are told so in this same turn, every tool runs again, and you go back to that message then.\n"), account.slice(-300));
 	// The onboarding question comes in the middle of the run; its answer is followed by one more request, the work going on.
 	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
 	assert.ok(asked > first, "the question was asked after the reads, in the same run");
@@ -309,7 +309,7 @@ test("after a compaction a tool other than reading is blocked with the reason un
 	// The two calls of one answer: the block is written as soon as it is decided, the read when it has run.
 	const blocked = results.filter((text) => text.includes("[live ledger] act did not run."));
 	assert.equal(blocked.length, 1, results.map((text) => text.slice(0, 120)).join(" || "));
-	assert.ok(blocked[0]!.includes("answer him in a message of your own") && blocked[0]!.includes("what you misremember"), blocked[0]);
+	assert.ok(blocked[0]!.includes("answer his two questions in one message of your own") && blocked[0]!.includes("what you misremember") && !blocked[0]!.includes("400"), blocked[0]);
 	assert.ok(results.slice(0, 2).some((text) => text.startsWith("word ")), "the read beside it ran before the answer");
 	assert.equal(acted, 1, "act ran once: after the answer, not before it");
 	assert.ok(results.at(-1)!.includes("acted"), "the call after the answer ran");
@@ -330,9 +330,8 @@ test("with no compaction in the conversation every tool runs as before", async (
 	assert.equal(acted, 1);
 });
 
-const OWED = "[live ledger] Your context was compacted at entry ";
-const owedWords = (compaction: number) =>
-	`${OWED}${compaction}, and your message just now is not the post boundary onboarding: it is under 400 characters. The onboarding comes before any other work. Read each document under your readback list in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`;
+const OWED_SHORT = "[live ledger] Your message just now is not taken as your answer to Ryan's two questions: it is under 400 characters, and no answer that engages with the onboarding material is that short. His questions come before any other work. Read each document on your readback list, then answer both questions, at the end of the account, in one message.";
+const owedWords = (_compaction: number) => OWED_SHORT;
 
 // Ryan, Dec 8, 2026, thread 076a04d0, on a conversation that answered in one word after a compaction: "one skip is one too many."
 test("after an automatic compaction a short text does not end the run: it goes on, on a message that says the onboarding is owed, and the long answer that follows is taken as the first", async () => {
@@ -369,20 +368,22 @@ test("after an automatic compaction a short text does not end the run: it goes o
 	assert.equal((await w.doc()).runs, 1, "one run, not three");
 });
 
-test("a model that keeps answering in short texts after a compaction is sent the message twice and no more: the run then ends, and the question is asked again", async () => {
-	const w = await world({ contextWindow: 12_000, settings: { keepRecentTokens: 400 } });
-	readsPastTheLine(w, "Read.");
+test("a model that never answers at length is asked until the circuit breaker, ten times, and no more: the run then ends with the question still owed", async () => {
+	const w = await world({ contextWindow: 40_000, settings: { keepRecentTokens: 400, boundaryTokens: 9_000 } });
+	const big = bigFile(w);
+	for (let i = 0; i < 30; i++) w.script.push((transcript) => (lastText(transcript.messages).startsWith("[live ledger]") ? fauxAssistantMessage("Read.") : fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" })));
 	const first = w.requests.length;
 	const settled = await w.say("Read big.txt until you know its last word.");
 	w.script.length = 0;
 	const entries = await w.entries();
+	assert.equal(entries.filter((entry) => entry.kind === "pi.compaction").length, 1);
 	const compaction = Number(entries.findLast((entry) => entry.kind === "pi.compaction")!.id);
 	const asked = w.requests.findIndex((request, i) => i > first && lastText(request).startsWith(ASKED));
-	assert.equal(w.requests.length, asked + 3, "three short texts: the first and one after each of the two messages");
-	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && textOf(entry) === owedWords(compaction)).length, 2);
+	assert.equal(w.requests.length, asked + 11, "eleven short texts: the first and one after each of the ten messages");
+	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && textOf(entry) === owedWords(compaction)).length, 10);
 	assert.deepEqual(
 		entries.filter((entry) => entry.kind === "throughline.sender").map((entry) => (entry.data as { requestId?: string }).requestId),
-		[`live-ledger:answer-owed:${compaction}:1`, `live-ledger:answer-owed:${compaction}:2`],
+		Array.from({ length: 10 }, (_, i) => `live-ledger:answer-owed:${compaction}:${i + 1}`),
 	);
 	assert.equal(settled.status, "done");
 	const next = w.requests.length;
@@ -1060,7 +1061,7 @@ test("ruling 5: a kill in the middle of a compaction (the account stored, the co
 	assert.deepEqual([first.role, first.content[0]!.text], ["user", account]);
 	// And the agent is asked what jumps out on its next request.
 	await w.say("carry on", w.root, OPERATOR);
-	assert.ok(lastText(w.requests.at(-1)!).startsWith("[live ledger] Your context was compacted."));
+	assert.ok(lastText(w.requests.at(-1)!).startsWith(ASKED));
 });
 
 // ─── Round 7 (the second outside check): pacing, what a pass reads, a rewind that never fails, a slow broker ────────
@@ -1135,7 +1136,8 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 		assert.ok(i > 0, `${start}: ${account}`);
 		return i;
 	};
-	assert.ok(lines[3]!.startsWith(MARK), "the line the asks after a compaction look for");
+	assert.ok(lines[3]!.startsWith("Hi, this is Ryan. Your context was just compacted."), "Ryan's opening is the account's first line");
+	assert.ok(lines[4]!.startsWith(MARK), "the line the asks after a compaction look for");
 	const note = at("YOUR NOTE, word for word");
 	assert.deepEqual(lines.slice(note + 1, note + 3), ["I stopped after reading the order.", "Next: the lens."]);
 	const his = at(`RYAN'S LAST MESSAGE, whole — entry ${second}, `);
@@ -1160,7 +1162,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const asked = w.requests.length;
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words used to ask for it?");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”");
 	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");
@@ -1231,22 +1233,40 @@ test("the second and third compactions: the reader is given the whole message th
 	assert.equal(w.jev.seen.length, 0);
 });
 
-test("by default the agent is asked once more when it answered before opening a listed document, on the code check alone, and never a third time", async () => {
+// Ryan, Dec 8, 2026, thread 076a04d0: "The strongest choice is every agent engaging with the lens, saying what jumps out at
+// it, and not moving forward until it does." The account he approved that day says: "your answer is not taken until you
+// have opened every document on the list."
+test("an answer given before a listed document was opened is not taken: the run goes on, on a message that names the document, and the answer given after reading it is taken", async () => {
 	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
 	const plan = join(w.tmp, "plan.md");
 	writeFileSync(plan, "the plan\n");
 	await w.say(`First, read ${plan} in full.`, w.root, OPERATOR);
 	await w.say("Then tell me which step is the largest.", w.root, OPERATOR);
 	await w.compact();
-	await w.say("carry on", w.root, OPERATOR);
-	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "due");
-	const second = w.requests.length;
-	await w.say("go on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[second]!), `[live ledger] Your answer after the boundary repeated the account, or came before you opened these documents on your readback list: ${plan}. Read them in full, and describe in detail what jumps out at you about them? How does the material map to the work you are doing?`);
-	assert.equal((await w.doc()).boundaries.at(-1)!.secondAsk, "done");
-	const third = w.requests.length;
+	const compaction = (await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!;
+	assert.ok(textOf(compaction).split("\n").some((line) => line.startsWith(`READ ${plan} | `)), "the document is on the readback list");
+	assert.ok(textOf(compaction).includes("\n- Read first. Until your answer is saved only reading tools run, and your answer is not taken until you have opened every document on the list.\n"));
+	const notTaken = `[live ledger] Your answer is not taken yet: you have not opened this document on your readback list: ${plan}. Read it in full, then answer Ryan's two questions again in one message.`;
+	// A long answer with nothing read; then, told why, the read; then the answer.
+	w.script.push(
+		() => fauxAssistantMessage(LONG),
+		() => fauxAssistantMessage(fauxToolCall("read", { path: plan }), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage(LONG),
+	);
+	const first = w.requests.length;
+	const settled = await w.say("carry on", w.root, OPERATOR);
+	assert.equal(w.requests.length, first + 3, "the answer that was not taken, the read, the answer that was");
+	assert.ok(w.requests[first + 1]!.some((message) => message.role === "user" && lastText([message]) === notTaken));
+	assert.ok(lastText(w.requests[first + 1]!).startsWith(ASKED), "the questions are still owed after the first answer");
+	assert.ok(lastText(w.requests[first + 2]!).startsWith(ASKED), "and still owed while the document is being read");
+	const entries = await w.entries();
+	const senders = entries.filter((entry) => entry.kind === "throughline.sender").map((entry) => (entry.data as { requestId?: string }).requestId).filter((id) => id?.startsWith("live-ledger:"));
+	assert.deepEqual(senders, [`live-ledger:answer-owed:${Number(compaction.id)}:1`]);
+	assert.equal(settled.status, "done");
+	// Taken: the next message is answered as any other, with no question before it.
+	const next = w.requests.length;
 	await w.say("and again", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[third]!), "and again");
+	assert.equal(lastText(w.requests[next]!), "and again");
 	assert.equal(w.jev.seen.length, 0);
 });
 
@@ -1270,7 +1290,7 @@ test("when the reader fails, the compaction is still Live Ledger's: it says why,
 	// The ask follows as after any compaction of Live Ledger's, and the record keeps why there was no reading.
 	const asked = w.requests.length;
 	await w.say("carry on", w.root, OPERATOR);
-	assert.ok(lastText(w.requests[asked]!).startsWith("[live ledger] Your context was compacted."));
+	assert.ok(lastText(w.requests[asked]!).startsWith(ASKED));
 	assert.deepEqual(((await w.doc()).boundaries.at(-1)! as unknown as { reader: unknown }).reader, { ok: false, reason: "the reader exited 3: pi model call failed on pass 1 (exit 1): not signed in" });
 });
 
@@ -1842,7 +1862,7 @@ test("round 10: messages rewound away that no fold had read (an aborted run, a r
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nepsilon: sort them\.\n/);
 	const requests = w.requests.length;
 	await w.say("zeta: carry on.", next, OPERATOR);
-	assert.ok(lastText(w.requests[requests]!).startsWith("[live ledger] Your context was compacted."), "the ask after a compaction is unchanged");
+	assert.ok(lastText(w.requests[requests]!).startsWith(ASKED), "the ask after a compaction is unchanged");
 });
 
 test("round 10: a rewind reads the entries it reads without Live Ledger", async () => {
@@ -1979,7 +1999,7 @@ test("round 11: nothing the add-on puts in front of a model carries the word Rya
 	const asks = [...new Set(w.requests.map(lastText).filter((text) => text.startsWith("[live ledger]")))];
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context is at ")), "the ask for a note was made");
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your note is saved")), "its second form was made");
-	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your context was ")), "the ask after the compaction was made");
+	assert.ok(asks.some((text) => text.startsWith(ASKED)), "the ask after the compaction was made");
 	assert.ok(asks.some((text) => text.startsWith("[live ledger] Your answer after ")), "the ask was made once more");
 	const entries = await w.entries();
 	const results = entries.filter((entry) => entry.kind === "pi.tool-result").map(textOf);
