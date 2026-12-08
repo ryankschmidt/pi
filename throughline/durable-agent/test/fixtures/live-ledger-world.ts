@@ -257,7 +257,7 @@ export async function world(options: WorldOptions = {}) {
 	};
 	/** One message and its answer; then, unless `fold` is false, the background fold of the run. */
 	const say = async (text: string, conversation: Conversation = base.root, sender?: Parameters<typeof admit>[2], wait: { fold?: boolean } = {}) => {
-		const id = await admit(conversation, { type: "input", content: text }, sender, context, undefined, true, options.owed === true ? { lost: (error) => logs.push(`owed work not recorded: ${String(error)}`) } : undefined);
+		const id = await admit(conversation, { type: "input", content: text }, sender, context, undefined, undefined, options.owed === true ? { lost: (error) => logs.push(`owed work not recorded: ${String(error)}`) } : undefined);
 		const settled = await (await base.harness.submission(id, context))!.wait(context);
 		await conversation.waitForIdle(context);
 		if (wait.fold !== false) await folded(conversation);

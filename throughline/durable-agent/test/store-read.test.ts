@@ -23,7 +23,7 @@ import { claudeCodeFactsFromCheck } from "../build.ts";
 import { claudeCodeFacts } from "../src/claude-code-version.ts";
 import { ModelRuntime } from "../src/setup.ts";
 import { admit } from "../src/program.ts";
-import { rewind } from "../src/rewind.ts";
+import { forkConversation, rewind } from "../src/rewind.ts";
 import { openStoreReadOnly, readStore, type StoreReadHeader } from "../src/store-read.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -196,6 +196,37 @@ test("the shown conversation: an admitted input records its conversation in the 
 	assert.equal(namedHeader.conversationId, Number(plainFork.id));
 	const forkUsers = namedPages.flatMap((page) => page.items).filter((item) => item.kind === "pi.user" && (item as { conversationId?: number }).conversationId === Number(plainFork.id));
 	assert.equal(forkUsers.length, 1, "the admitted turn is read");
+	assert.deepEqual(namedHeader.shownByThread, {}, "no other thread lives in this store yet");
+
+	// Another thread forked into the store: the same rule, recorded per thread, in the same commits. Each read below is
+	// made while the program holds the store open.
+	const held = await Harness.open(await openNodeSqliteStorage(join(dir, "store.sqlite")), { models, registry: createRegistry(), env: () => new NodeExecutionEnv({ cwd: dir }) }, context);
+	const headerNow = async (name: string) => {
+		const out = join(outs, name);
+		roots.push(out);
+		await readStore({ store: dir }, out);
+		return lines(out)[0];
+	};
+	const heldRoot = await held.conversation(root.id, context);
+	assert.ok(heldRoot);
+	// The fork made for the thread is the one it shows, from the fork's creating commit.
+	const first = (await forkConversation(held, heldRoot, { at: amber.answer }, context, "pi-thread-b")).conversationId;
+	let told = await headerNow("thread-forked.jsonl");
+	assert.deepEqual(told.shownByThread, { "pi-thread-b": first });
+	assert.equal(told.namedConversationId, Number(plainFork.id), "the store's own thread is left where it was");
+	// A rewind inside that thread: the new fork is shown before any input reaches it.
+	const firstConversation = await held.conversation(first as ConversationId, context);
+	assert.ok(firstConversation);
+	const second = (await forkConversation(held, firstConversation, { at: amber.answer }, context, "pi-thread-b")).conversationId;
+	told = await headerNow("thread-rewound.jsonl");
+	assert.deepEqual(told.shownByThread, { "pi-thread-b": second });
+	// An input admitted on a conversation of that thread: the admitting commit records it.
+	const back = await admit(firstConversation, { type: "input", content: "dune" }, undefined, context, undefined, "pi-thread-b");
+	await (await held.submission(back, context))!.wait(context);
+	told = await headerNow("thread-admitted.jsonl");
+	assert.deepEqual(told.shownByThread, { "pi-thread-b": first });
+	assert.equal(told.namedConversationId, Number(plainFork.id), "an input for another thread never moves the store's own");
+	await held.close(context);
 });
 
 test("four single reads: no owner and an owner holding the store open, each read once, every file before unchanged after", async () => {

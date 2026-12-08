@@ -17,7 +17,7 @@ import type { ConversationId, ConversationRecord } from "@earendil-works/pi-dura
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage, type SqliteStorageOptions } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type EntryScan, lastEntryOf, pageOf, READ_LIMITS, ReadRefused } from "./owner-read.ts";
-import { readShownConversation } from "./shown-conversation.ts";
+import { readShown } from "./shown-conversation.ts";
 
 /**
  * What a store read is asked for: the store, the conversation (when absent, the one the store records as shown, else the
@@ -41,8 +41,10 @@ export type StoreReadHeader = {
 	kind: "store-read";
 	store: string;
 	conversationId: number;
-	/** The conversation the store records the thread as showing (shown-conversation.ts); null when never recorded. */
+	/** The conversation the store records its own thread as showing (shown-conversation.ts); null when never recorded. */
 	namedConversationId: number | null;
+	/** The conversation the store records each thread forked into it as showing, by thread name; a thread with no record yet is absent. */
+	shownByThread: Record<string, number>;
 	lastEntryId: number;
 	after: number;
 	schemaVersion: number;
@@ -106,7 +108,7 @@ export async function readStore(request: StoreReadRequest, out: string | undefin
 	const partial = out === undefined ? undefined : `${out}.partial`;
 	try {
 		const conversations = await listConversations(storage);
-		const namedConversationId = await readShownConversation(storage);
+		const { conversationId: namedConversationId, threads: shownByThread } = await readShown(storage);
 		const conversationId = request.conversationId ?? location.conversationId ?? namedConversationId ?? rootOf(conversations);
 		if (!conversations.some((conversation) => conversation.id === conversationId)) {
 			throw new ReadRefused("NO_CONVERSATION", `the store has no conversation ${conversationId}; it has ${conversations.map((c) => c.id).join(", ") || "none"}`);
@@ -115,7 +117,7 @@ export async function readStore(request: StoreReadRequest, out: string | undefin
 		const lastEntryId = request.lastEntryId ?? (await lastEntryOf(scan));
 		const after = request.after ?? 0;
 		const sink = partial === undefined ? process.stdout : createWriteStream(partial, { flags: "wx" });
-		const header: StoreReadHeader = { kind: "store-read", store: location.folder, conversationId, namedConversationId, lastEntryId, after, schemaVersion, conversations };
+		const header: StoreReadHeader = { kind: "store-read", store: location.folder, conversationId, namedConversationId, shownByThread, lastEntryId, after, schemaVersion, conversations };
 		let bytes = await write(sink, `${JSON.stringify(header)}\n`);
 		const summary: StoreReadSummary = { pages: 0, entries: 0, bytes, more: false, lastEntryId, lastWrittenId: after };
 		// Each page line's `more` says whether entries follow it up to the fixed end, as on the socket. The read stops at the

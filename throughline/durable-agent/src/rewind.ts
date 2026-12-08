@@ -72,8 +72,9 @@ export function rewind(harness: Harness, from: Conversation, before: string, con
 /**
  * The one fork behind a rewind and a fork into a new thread. `point.before` forks just before that user message (see
  * `rewind`); `point.at` forks at that entry and refuses one `from` does not show (FORK_POINT_NOT_IN_THREAD).
- * With `thread`, the fork belongs to that other ThroughLine thread: its creating commit records it (threads.ts) and
- * leaves the store's shown conversation alone. Without it, the fork is the conversation the store's own thread shows.
+ * With `thread`, the fork belongs to that other ThroughLine thread: its creating commit records it (threads.ts) and that
+ * the thread shows it, and leaves the store's own thread's shown conversation alone. Without it, the fork is the
+ * conversation the store's own thread shows (shown-conversation.ts).
  */
 export async function forkConversation(
 	harness: Harness,
@@ -96,7 +97,8 @@ export async function forkConversation(
 	if (first === undefined && previous === undefined) throw new Refused("FORK_POINT_NOT_IN_THREAD", "the entry to fork at is not one this conversation shows");
 	/** In the fork's creating commit: whose conversation it is. */
 	const claim = async (tx: Parameters<typeof markShown>[0], id: number) => {
-		await (thread === undefined ? markShown(tx, id) : recordThread(tx, id, thread));
+		if (thread !== undefined) await recordThread(tx, id, thread);
+		await markShown(tx, id, thread);
 		await carry?.(tx, id);
 	};
 	// A carried thread's carried-from note is configured after its carried entries, so a fork at an earlier entry would
@@ -120,7 +122,7 @@ export async function forkConversation(
 				)
 			: await (await ownerOf(harness, previous!, context)).fork(
 					previous!.id,
-					// The store's own thread shows its fork from now (shown-conversation.ts); another thread's fork is recorded as its.
+					// The thread the fork is for shows it from now (shown-conversation.ts); another thread's fork is also recorded as its.
 					{ ownership: { kind: "ownerless" }, agent, init: (tx, id) => claim(tx, Number(id)) },
 					context,
 				);
