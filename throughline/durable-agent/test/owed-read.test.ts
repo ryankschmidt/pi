@@ -1,7 +1,7 @@
 // What each thread owes now (src/owed-read.ts), read from real stores the program's own code wrote: deliverables recorded
 // when a message arrived and adopted or left by the agent (work.ts), a blocked step, a rewind, a second thread living in
 // the same store and a rewind inside it. The default prints only the conversation each thread shows now; where the store
-// cannot tell (a thread forked in before the store recorded what each thread shows), rows say `shown: null`. A store the reader cannot read is named and the others are still read, with
+// cannot tell, rows say `shown: null`. A store the reader cannot read is named and the others are still read, with
 // nothing written. The command is run at the real entry: src/main.ts, or the built main.mjs when
 // DURABLE_AGENT_TEST_ENTRY names it, one child process at a time.
 import assert from "node:assert/strict";
@@ -22,7 +22,6 @@ import { Binding } from "../src/binding.ts";
 import { type OwedRow, type OwedSummary, owedText, readOwed, readStoreOwed } from "../src/owed-read.ts";
 import { admit } from "../src/program.ts";
 import { forkConversation, rewind } from "../src/rewind.ts";
-import { ShownConversation } from "../src/shown-conversation.ts";
 import { AgentResources, createAgentRegistry, SettingsManager } from "../src/setup.ts";
 import { followAdmission, initializeConversationWork, WorkDoc } from "../src/work.ts";
 
@@ -60,10 +59,9 @@ async function world() {
 	await harness.commit(async (tx) => { (await tx.doc(Binding)).agentId = "pi-thread-a"; }, context);
 	const lost: unknown[] = [];
 	/** As the program does (program.ts `submit`): the admitting commit, its follow-up, then the turn to its end. */
-	/** `thread`: the other thread the conversation belongs to; undefined for the store's own. */
-	const send = async (conversation: Conversation, content: string, sender: typeof RYAN | undefined, thread: string | undefined, responses: Parameters<typeof faux.setResponses>[0]) => {
+	const send = async (conversation: Conversation, content: string, sender: typeof RYAN | undefined, own: boolean, responses: Parameters<typeof faux.setResponses>[0]) => {
 		faux.setResponses(responses);
-		const id = await admit(conversation, { type: "input", content }, sender, context, undefined, thread, { lost: (error) => lost.push(error) });
+		const id = await admit(conversation, { type: "input", content }, sender, context, undefined, own, { lost: (error) => lost.push(error) });
 		const record = await (await harness.submission(id, context))!.status(context);
 		await followAdmission(harness, conversation.id, sender, content, id, record.entry !== undefined, context, (line) => lost.push(line));
 		await (await harness.submission(id, context))!.wait(context);
@@ -97,7 +95,7 @@ test("what each thread owes now: recorded messages, an adopted one with a blocke
 	const ask = "Build the roster of what every thread owes.";
 
 	// Ryan's first message: recorded when it arrives, then adopted by the agent's own work_create with one step.
-	const first = await w.send(w.root, ask, RYAN, undefined, [
+	const first = await w.send(w.root, ask, RYAN, true, [
 		async () => {
 			// The first request: the document holds exactly the item recorded when the message arrived.
 			const recorded = Object.values((await w.doc(w.root.id)).items)[0]!;
@@ -107,12 +105,12 @@ test("what each thread owes now: recorded messages, an adopted one with a blocke
 	]);
 	const m1 = `m${Number(first)}`;
 	// A message with no sender record owes nothing; it only drives the agent's work_update.
-	await w.send(w.root, "Mark the step blocked.", undefined, undefined, [
+	await w.send(w.root, "Mark the step blocked.", undefined, true, [
 		fauxAssistantMessage(fauxToolCall("work_update", { id: `${m1}.1`, revision: 1, status: "blocked", progress: "Waiting for the store folder.", blocker: { who: "Thread B", owes: "the folder of stores", to: "this conversation", blockedBy: "it has not answered" } }), { stopReason: "toolUse" }),
 		fauxAssistantMessage("Marked."),
 	]);
-	const second = await w.send(w.root, "Good morning.", RYAN, undefined, [fauxAssistantMessage("Hello.")]);
-	const third = await w.send(w.root, "Also draft the release notes.", RYAN, undefined, [fauxAssistantMessage("Will do.")]);
+	const second = await w.send(w.root, "Good morning.", RYAN, true, [fauxAssistantMessage("Hello.")]);
+	const third = await w.send(w.root, "Also draft the release notes.", RYAN, true, [fauxAssistantMessage("Will do.")]);
 	const [m2, m3] = [`m${Number(second)}`, `m${Number(third)}`];
 	assert.deepEqual(w.lost, []);
 
@@ -151,24 +149,16 @@ test("what each thread owes now: recorded messages, an adopted one with a blocke
 	assert.ok(now.rows.filter((row) => row.conversation === other).every((row) => row.thread === "thread-b" && row.shown === true));
 	assert.ok(now.rows.filter((row) => row.conversation === fork).every((row) => row.thread === "thread-a" && row.shown === true), "the store's own thread still shows its fork");
 
-	// That thread takes a message, then is rewound: the fork's creating commit records that the thread shows it, so the
-	// store can tell before anything is sent into the new fork.
-	const asked = await w.send(await w.conversation(other), "A question for thread B.", RYAN, "pi-thread-b", [fauxAssistantMessage("Answered.")]);
+	// That thread takes a message, then is rewound: nothing was sent into the new fork yet, so the store cannot tell.
+	const asked = await w.send(await w.conversation(other), "A question for thread B.", RYAN, false, [fauxAssistantMessage("Answered.")]);
 	const otherFork = (await forkConversation(w.harness, await w.conversation(other), { before: String((await w.placed(asked)).entry) }, context, "pi-thread-b")).conversationId;
-	now = await read(w.stores, { thread: "thread-b" });
-	assert.deepEqual([...new Set(now.rows.map((row) => row.conversation))], [otherFork]);
-	assert.ok(now.rows.every((row) => row.shown === true && row.thread === "thread-b"));
-	assert.deepEqual(now.summary.shown_not_told, []);
-	// A store written before each thread's shown conversation was recorded has the thread's conversations and no such
-	// record: with nothing sent into the newest one yet, the store cannot tell.
-	await w.harness.commit(async (tx) => { delete (await tx.doc(ShownConversation)).threads; }, context);
 	now = await read(w.stores, { thread: "thread-b" });
 	assert.deepEqual([...new Set(now.rows.map((row) => row.conversation))].sort((a, b) => a - b), [other, otherFork]);
 	assert.ok(now.rows.every((row) => row.shown === null && row.thread === "thread-b"));
 	assert.deepEqual(now.summary.shown_not_told, [{ store: "pi-copied-folder", thread: "thread-b", conversations: [other, otherFork] }]);
 	assert.match(owedText(now.rows), /the store cannot tell whether its thread shows this conversation now/);
-	// One message into the new fork: its admitting commit records it, and the older one is the branch left behind.
-	await w.send(await w.conversation(otherFork), "A new question for thread B.", RYAN, "pi-thread-b", [fauxAssistantMessage("Answered.")]);
+	// One message into the new fork: ThroughLine went there, and the older one is now the branch left behind.
+	await w.send(await w.conversation(otherFork), "A new question for thread B.", RYAN, false, [fauxAssistantMessage("Answered.")]);
 	now = await read(w.stores, { thread: "thread-b" });
 	assert.ok(now.rows.length > 0 && now.rows.every((row) => row.conversation === otherFork && row.shown === true));
 	assert.deepEqual(now.summary.shown_not_told, []);

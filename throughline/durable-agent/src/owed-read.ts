@@ -22,7 +22,7 @@ import type { ConversationId, ConversationRecord, DocumentRecord, JsonObject } f
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { Binding } from "./binding.ts";
 import { ReadRefused } from "./owner-read.ts";
-import { readShown } from "./shown-conversation.ts";
+import { readShownConversation } from "./shown-conversation.ts";
 import { openStoreReadOnly } from "./store-read.ts";
 import { ConversationThreads } from "./threads.ts";
 import { type WorkBlocker, WorkDoc, type WorkItem, type WorkOrigin, type WorkState } from "./work.ts";
@@ -111,7 +111,7 @@ export async function readStoreOwed(folder: string): Promise<OwedRow[]> {
 		const bound = (await currentValue(storage, { kind: "session" }, Binding.definition.kind))?.agentId;
 		const own = typeof bound === "string" && bound.length > 0 ? bound : store;
 		const others = ((await currentValue(storage, { kind: "session" }, ConversationThreads.definition.kind))?.threads ?? {}) as Record<string, string>;
-		const recorded = await readShown(storage);
+		const recorded = await readShownConversation(storage);
 		const byId = new Map(conversations.map((conversation) => [Number(conversation.id), conversation]));
 		/** The agent whose thread a conversation belongs to; a subagent's conversation belongs to the thread that started it. */
 		const agentOf = (conversation: ConversationRecord): string => {
@@ -128,10 +128,8 @@ export async function readStoreOwed(folder: string): Promise<OwedRow[]> {
 			else threads.set(agentOf(conversation), [...(threads.get(agentOf(conversation)) ?? []), Number(conversation.id)]);
 		}
 		for (const [agent, ids] of threads) {
-			// What the store records this thread as showing: its own thread's conversation, or a forked thread's (shown-conversation.ts).
-			const said = agent === own ? recorded.conversationId : recorded.threads[agent];
-			if (said !== null && said !== undefined && ids.includes(said)) {
-				for (const id of ids) shown.set(id, id === said);
+			if (agent === own && recorded !== null && ids.includes(recorded)) {
+				for (const id of ids) shown.set(id, id === recorded);
 				continue;
 			}
 			// No record of which one is shown: from the newest back to the last one an input was admitted into.

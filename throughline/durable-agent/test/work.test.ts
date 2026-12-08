@@ -350,7 +350,7 @@ async function owedWorld(options: { storage?: Storage; folder?: string } = {}) {
 	const lost: unknown[] = [];
 	// As the program does: the admitting commit, then its follow-up (program.ts `submit`).
 	const send = async (content: string, sender: Parameters<typeof admit>[2] = RYAN, extra: Partial<{ whenBusy: "steer" | "followUp" }> = {}) => {
-		const id = await admit(root, { type: "input", content, ...extra }, sender, context, undefined, undefined, { lost: (error) => lost.push(error) });
+		const id = await admit(root, { type: "input", content, ...extra }, sender, context, undefined, true, { lost: (error) => lost.push(error) });
 		const record = await (await harness.submission(id, context))!.status(context);
 		await followAdmission(harness, root.id, sender, content, id, record.entry !== undefined, context, (line) => lost.push(line));
 		return id;
@@ -538,7 +538,7 @@ test("which senders owe: an agent naming its thread and a scheduled prompt do; a
 		];
 		for (const [sender, owes] of cases) {
 			w.faux.setResponses([fauxAssistantMessage("Ok."), fauxAssistantMessage("Ok.")]);
-			const id = sender === undefined ? await admit(w.root, { type: "input", content: "A message with no sender record." }, undefined, context, undefined, undefined, { lost: (error) => w.lost.push(error) }) : await w.send(`A message from ${JSON.stringify(sender)}.`, sender);
+			const id = sender === undefined ? await admit(w.root, { type: "input", content: "A message with no sender record." }, undefined, context, undefined, true, { lost: (error) => w.lost.push(error) }) : await w.send(`A message from ${JSON.stringify(sender)}.`, sender);
 			await w.settle(id);
 			assert.equal((await w.doc()).items[`m${Number(id)}`] !== undefined, owes, JSON.stringify(sender));
 		}

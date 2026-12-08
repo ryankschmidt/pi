@@ -128,9 +128,8 @@ export function textSha256(content: unknown): string {
  * second sender entry is written. A failure to store the sender never costs the message: when that commit fails, the
  * input is admitted the way it is without a sender (a refusal of the input itself then repeats and is the answer), and
  * `senderLost` hears why; the message is then read as sent by a sender that was not recorded.
- * `thread`: the other thread the conversation belongs to (threads.ts), undefined for the store's own. The admitting
- * commit records that this thread shows the conversation (shown-conversation.ts); an input for another thread never
- * moves the store's own thread's record.
+ * `own` false: the conversation belongs to another thread than the store's own (threads.ts), so the store's shown
+ * conversation is left as it is.
  * `owed` (the program passes it; Order A, Dec 6, 2026): what the message owes is recorded in the same commit
  * (work.ts `planOwedWork`, `recordOwedWork`), so it exists exactly when the message does, queued or placed. That part can
  * never cost the message or its sender: when the commit holding it fails, `owed.lost` hears why and the message is
@@ -142,20 +141,20 @@ export async function admit(
 	sender: SubmitSender | undefined,
 	context: Context,
 	senderLost?: (error: unknown) => void,
-	thread?: string,
+	own = true,
 	owed?: { lost: (error: unknown) => void },
 ): Promise<SubmissionId> {
 	if (draft.type !== "input") return (await conversation.submit(draft, context)).id;
 	if (owed !== undefined && sender !== undefined) {
 		try {
-			return await admitWithSender(conversation, draft, sender, thread, context, true);
+			return await admitWithSender(conversation, draft, sender, own, context, true);
 		} catch (error) {
 			// A refusal of the input itself is the answer on every path; anything else was this commit's extra part.
 			if (!(error instanceof ConversationBusy) && !(error instanceof ConversationIdle)) owed.lost(error);
 		}
 	}
 	try {
-		return await admitWithSender(conversation, draft, sender, thread, context, false);
+		return await admitWithSender(conversation, draft, sender, own, context, false);
 	} catch (error) {
 		const id = (await conversation.submit(draft, context)).id;
 		if (sender !== undefined) senderLost?.(error);
@@ -164,7 +163,7 @@ export async function admit(
 }
 
 /** One commit: the input, who sent it, the shown conversation, and (with `recordOwed`) what it owes. */
-async function admitWithSender(conversation: Conversation, draft: Extract<SubmissionDraft, { type: "input" }>, sender: SubmitSender | undefined, thread: string | undefined, context: Context, recordOwed: boolean): Promise<SubmissionId> {
+async function admitWithSender(conversation: Conversation, draft: Extract<SubmissionDraft, { type: "input" }>, sender: SubmitSender | undefined, own: boolean, context: Context, recordOwed: boolean): Promise<SubmissionId> {
 	return conversation.commit(async (tx) => {
 		const requestId = draft.requestId === undefined ? undefined : String(draft.requestId);
 		const seen = sender === undefined || requestId === undefined ? undefined : await tx.submissionByRequest(conversation.id, requestId);
@@ -178,8 +177,8 @@ async function admitWithSender(conversation: Conversation, draft: Extract<Submis
 				data: { requestId: requestId ?? "", submissionId: Number(id), textSha256: textSha256(draft.content), sender },
 			});
 		}
-		// The conversation a thread admits an input on is the one it shows (shown-conversation.ts).
-		await markShown(tx, Number(conversation.id), thread);
+		// The conversation the store's own thread admits an input on is the one it shows (shown-conversation.ts).
+		if (own) await markShown(tx, Number(conversation.id));
 		if (plan !== undefined) await recordOwedWork(tx, conversation.id, plan, id);
 		return id;
 	}, context);
@@ -511,7 +510,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 						submitSender(params.sender),
 						context,
 						(error) => log(`a message's sender was not stored: ${error instanceof Error ? error.message : String(error)}`),
-						threads.of(Number(conversation.id)),
+						threads.of(Number(conversation.id)) === undefined,
 						{ lost: (error) => log(`what a message owes was not recorded with it: ${error instanceof Error ? error.message : String(error)}`) },
 					);
 					const submission = await opened.submission(submissionId, context);

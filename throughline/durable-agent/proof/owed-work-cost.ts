@@ -96,7 +96,7 @@ const ryan: SubmitSender = { by: "user", source: "web", threadId: null, schedule
 for (const row of owed.slice(0, 60)) {
 	const before = await sectionLength();
 	faux.setResponses([fauxAssistantMessage("ok")]);
-	const id: SubmissionId = await admit(root, { type: "input", content: row.text }, ryan, context, undefined, undefined, { lost: () => undefined });
+	const id: SubmissionId = await admit(root, { type: "input", content: row.text }, ryan, context, undefined, true, { lost: () => undefined });
 	await (await harness.submission(id, context))!.wait(context);
 	await root.waitForIdle(context);
 	itemChars.push((await sectionLength()) - before);
