@@ -500,6 +500,36 @@ test("an answer that leaves a recorded message untouched goes on once, naming it
 	} finally { await w.harness.close(context); }
 });
 
+// Ryan, Dec 8, 2026, thread 076a04d0: "if it's not a change that a changed variable in the environment is producing it
+// doesn't hold value beyond this turn."
+test("a run that makes forty tool rounds on a message of Ryan's is told, in that one request, that he has no reply; a run on a message nobody is recorded as sending is not", async () => {
+	const w = await owedWorld();
+	try {
+		const lasts: string[] = [];
+		const text = (request: { messages: readonly unknown[] }) => { const m = request.messages.at(-1) as { content?: unknown }; return typeof m.content === "string" ? m.content : ((m.content as { text?: string }[] | undefined) ?? []).map((part) => part.text ?? "").join(""); };
+		const rounds = (n: number, answer: string) => [
+			...Array.from({ length: n }, () => async (request: { messages: readonly unknown[] }) => { lasts.push(text(request)); return fauxAssistantMessage(fauxToolCall("work_view", {}), { stopReason: "toolUse" }); }),
+			async (request: { messages: readonly unknown[] }) => { lasts.push(text(request)); return fauxAssistantMessage(answer); },
+			fauxAssistantMessage("Recorded."),
+		];
+		w.registry.install(createWorkExtension());
+		w.faux.setResponses(rounds(41, "Here is the answer."));
+		const id = await w.send("Port the first feature.");
+		await w.settle(id);
+		const told = lasts.map((last, i) => [i, last] as const).filter(([, last]) => last.startsWith("[deliverables] Ryan's message "));
+		assert.deepEqual(told.map(([i]) => i), [40], "once, in the request made after the fortieth tool round");
+		assert.ok(told[0]![1].includes(`m${Number(id)} has had no reply from you for 40 tool calls.`) && told[0]![1].includes("stop and answer him first"), told[0]![1]);
+		assert.ok(!(await w.userTexts()).some((stored) => stored.startsWith("[deliverables] Ryan's message ")), "the line is stored nowhere");
+		// A message with no recorded sender starts no count.
+		lasts.length = 0;
+		w.faux.setResponses(rounds(41, "Done."));
+		const next = await w.root.submit({ type: "input", content: "A follow-up from nobody in particular." }, context);
+		await next.wait(context);
+		await w.root.waitForIdle(context);
+		assert.equal(lasts.filter((last) => last.startsWith("[deliverables] Ryan's message ")).length, 0);
+	} finally { await w.harness.close(context); }
+});
+
 test("a restart while the reminded run is still working does not remind twice", async () => {
 	const folder = mkdtempSync(join(tmpdir(), "work-owed-"));
 	try {

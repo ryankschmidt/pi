@@ -783,9 +783,46 @@ const CheckTask = defineTask<{ ids: string[] }, { phase: "check" }, YieldDecisio
 });
 
 /**
+ * How many tool rounds a run may make on a message recorded as Ryan's before it is reminded that he has no reply, and
+ * again at each further multiple. Chosen by an agent: the run this came from made about 250 tool calls before it answered.
+ */
+export const UNANSWERED_ROUNDS = 40;
+/**
+ * What an agent is sent when Ryan's message has waited that long. It says why the check exists and what is lost without
+ * it, as his rule for a check asks. Ryan, Dec 8, 2026, thread 076a04d0, on an agent that told him it would answer his
+ * message first from then on: "if it's not a change that a changed variable in the environment is producing it doesn't
+ * hold value beyond this turn."
+ */
+const unansweredWords = (id: string, rounds: number): string =>
+	`[deliverables] Ryan's message ${id} has had no reply from you for ${rounds} tool calls. This check exists because on Dec 8, 2026 an agent spent 41 minutes on fixes Ryan had not asked for while his message waited, and his next message was "Things should not get slower and more difficult." If what you are doing now is not what ${id} asks for, stop and answer him first. If it is, go on, and keep to what he asked.`;
+/**
+ * The newest message recorded as Ryan's that no answer follows, with the tool rounds made since it arrived; undefined
+ * once an answer (an assistant message with no tool call) exists after it. Read from the store, newest entries first.
+ */
+function unanswered(doc: WorkState, recent: readonly EntryRecord[]): { id: string; rounds: number } | undefined {
+	// The newest message on the record, whoever sent it: a run on another agent's or a scheduled message is not counted
+	// against an older message of Ryan's.
+	const asked = Object.values(doc.items)
+		.filter((item) => item.origin !== undefined && typeof item.source?.entryId === "number")
+		.sort((a, b) => Number(b.source!.entryId) - Number(a.source!.entryId))[0];
+	if (asked === undefined || asked.origin!.from !== "ryan") return undefined;
+	let rounds = 0;
+	for (const entry of recent) {
+		if (Number(entry.id) <= Number(asked.source!.entryId)) break;
+		const message = entry.model?.[0] as { role?: string; content?: unknown } | undefined;
+		if (message?.role !== "assistant") continue;
+		const calls = Array.isArray(message.content) && (message.content as { type?: string }[]).some((part) => part.type === "toolCall");
+		if (!calls) return undefined;
+		rounds += 1;
+	}
+	return { id: asked.id, rounds };
+}
+
+/**
  * The end-of-answer check. Install it after Live Ledger's extension: Durable takes the first `onYield` result, so
  * installed first it would take Live Ledger's keep-working away. Read-only; it asks its task only when a recorded
- * message is untouched, and a failure lets the answer stand.
+ * message is untouched, and a failure lets the answer stand. Since Dec 8, 2026 it also reminds an agent, inside a run, that a message of
+ * Ryan's has had no reply for UNANSWERED_ROUNDS tool rounds (`beforeRequest`).
  */
 export function createWorkCheckExtension(log?: (line: string) => void) {
 	return defineExtension({
@@ -800,6 +837,21 @@ export function createWorkCheckExtension(log?: (line: string) => void) {
 					return ids.length === 0 ? undefined : { kind: "tasks" as const, tasks: [hookTask(CheckTask, { ids })] };
 				} catch (error) {
 					log?.(`deliverables: the end-of-answer check let an answer stand: ${error instanceof Error ? error.message : String(error)}`);
+					return undefined;
+				}
+			},
+			// The line is added to the one request made at each multiple of UNANSWERED_ROUNDS and is stored nowhere, so
+			// nothing has to remember that it was sent. A failure here adds nothing: it never stops a request.
+			beforeRequest: async (request, api, context) => {
+				try {
+					const doc = await api.snapshot(WorkDoc, api.conversationId, context);
+					if (doc === undefined) return undefined;
+					const recent = (await api.entries({ order: "descending" }, UNANSWERED_ROUNDS * 30, undefined, context)).items;
+					const waiting = unanswered(doc, recent);
+					if (waiting === undefined || waiting.rounds === 0 || waiting.rounds % UNANSWERED_ROUNDS !== 0) return undefined;
+					return { messages: [...request.messages, { role: "user" as const, content: [{ type: "text" as const, text: unansweredWords(waiting.id, waiting.rounds) }], timestamp: Date.now() }] };
+				} catch (error) {
+					log?.(`deliverables: no reminder that Ryan's message waits was added to a request: ${error instanceof Error ? error.message : String(error)}`);
 					return undefined;
 				}
 			},
