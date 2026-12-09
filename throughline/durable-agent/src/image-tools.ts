@@ -23,6 +23,8 @@ export const IMAGE_MODULE_DIR = IMAGE_FEATURE.folder;
 /** The image tools that never write or call the broker (the manifest's contract); approvals pass them like read. */
 export const READ_ONLY_IMAGE_TOOLS: ReadonlySet<string> = new Set(IMAGE_FEATURE.contract.read_only_tools);
 const EXTENSION_NAME = "subscription-images";
+/** An empty registration for execution scopes that do not admit host image tools. */
+export const NO_IMAGE_TOOLS = defineExtension({ name: EXTENSION_NAME });
 
 type RunImageTool = (
 	name: string,
@@ -36,7 +38,7 @@ type RunImageTool = (
  * copy cannot give working tools, the extension has none, `missing` says why, and the agent starts anyway.
  */
 export async function loadImageTools(defaultCwd: string, dir = IMAGE_MODULE_DIR) {
-	const empty = defineExtension({ name: EXTENSION_NAME });
+	const empty = NO_IMAGE_TOOLS;
 	const built = await buildImageTools(dir, defaultCwd);
 	if (typeof built === "string") return { extension: empty, empty, missing: built };
 	return { extension: defineExtension({ name: EXTENSION_NAME, tools: built }), empty, missing: undefined };

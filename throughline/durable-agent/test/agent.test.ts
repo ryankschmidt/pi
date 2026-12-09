@@ -472,6 +472,7 @@ test("a confined native program keeps host tools and outside file contents out o
 	assert.equal(await turn(p, "Exercise the admitted file tools and deny unadmitted reads.", "confined-turn"), "done", p.stderr());
 	assert.equal(readFileSync(join(f.cwd, "result.txt"), "utf8"), "ALLOWED-WRITE");
 	assert.ok(systemText(model.bodies[0]!).includes("ADMITTED-CONTEXT-ONLY"));
+	assert.doesNotMatch(systemText(model.bodies[0]!), /\b(?:generate_image|edit_image|inspect_image)\b/, "Code Mode must not advertise host image tools excluded from this worker");
 	const requests = JSON.stringify(model.bodies);
 	assert.ok(!requests.includes(privateMarker), "no file contents escape via prompt loading, read, symlink or shell");
 	assert.ok(requests.includes("ALLOWED-WRITE"), "the real native read returns an admitted write");

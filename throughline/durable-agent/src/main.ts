@@ -30,7 +30,7 @@ import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
 import { checkComponents, loadedAtStart } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
-import { loadImageTools, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
+import { loadImageTools, NO_IMAGE_TOOLS, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
 import { loadLiveLedger } from "./live-ledger.ts";
 import { createWorkCheckExtension, WORK_TOOL_NAMES } from "./work.ts";
 import { EXIT, runProgram } from "./program.ts";
@@ -196,7 +196,10 @@ if (settings.getImageAutoResize()) {
 		log(`image preparation unavailable: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-const images = await loadImageTools(cwd);
+// Code Mode describes registered tools too: an unadmitted host tool must not enter this registry at all.
+const images = confinement
+	? { extension: NO_IMAGE_TOOLS, empty: NO_IMAGE_TOOLS, missing: "execution confinement: host image tools are not admitted" }
+	: await loadImageTools(cwd);
 if (images.missing !== undefined) log(images.missing);
 // Set when the read socket cannot be created (program.ts); the prompt then tells the thread.
 let readsUnavailable: string | undefined;
@@ -213,7 +216,7 @@ const registryWith = (imageExtension: typeof images.extension) =>
 		// Claude Code's standard prompt renders before every other section.
 		first: [claudeStandard, ...(confinement ? [confinement.extension()] : [])],
 		after: [
-			createToolSearchExtension(),
+			...(confinement ? [] : [createToolSearchExtension()]),
 			createCodemodeExtension({ sandbox: codeSandbox, models: false }),
 			createReadBudgetExtension(storeDir, imageProcessor === undefined ? {} : { images: imageProcessor }),
 			createHistoryExtension(threadOf),
