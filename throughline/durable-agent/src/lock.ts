@@ -12,8 +12,14 @@ import { join } from "node:path";
  * this program's always do, so a reader never mistakes a current owner for an older one.
  */
 export type Reads = { state: "starting" } | { state: "ready"; socket: string } | { state: "unavailable"; reason: string };
-export type LockOwner = { pid: number; startedAt: string; nonce: string; reads?: Reads };
-export type StoreLock = { readonly owner: LockOwner; setReads(reads: Reads): Promise<void>; release(): Promise<void> };
+/**
+ * Where a second client reaches this owner (owner-control.ts): another process speaking the program's own protocol for
+ * a conversation of the same store, such as the new T3 Code's process for a thread forked into this store. Absent while
+ * the program starts, and in an older program's record.
+ */
+export type Control = { socket: string };
+export type LockOwner = { pid: number; startedAt: string; nonce: string; reads?: Reads; control?: Control };
+export type StoreLock = { readonly owner: LockOwner; setReads(reads: Reads): Promise<void>; setControl(control: Control): Promise<void>; release(): Promise<void> };
 
 /**
  * The permanent marker this program writes in a store folder once it has fully started with its read socket serving,
@@ -60,6 +66,12 @@ async function readOwner(path: string): Promise<LockOwner | undefined> {
 	}
 }
 
+/** The live owner's record of a store, or undefined when no live program holds it. */
+export async function liveOwner(directory: string): Promise<LockOwner | undefined> {
+	const current = await readOwner(join(directory, "owner.lock"));
+	return current !== undefined && alive(current.pid) ? current : undefined;
+}
+
 /**
  * Take the store's lock: publish this owner's record (reads "starting") atomically, so no reader ever sees a partial
  * record. The program marks the store (markStore) only once it has fully started.
@@ -87,6 +99,12 @@ export async function lockStore(directory: string): Promise<StoreLock> {
 				if (current?.nonce !== owner.nonce) return;
 				owner.reads = reads;
 				// rename() replaces the record whole; a reader sees the old record or the new one.
+				await rename(await writeDraft(directory, owner), path);
+			},
+			async setControl(control) {
+				const current = await readOwner(path);
+				if (current?.nonce !== owner.nonce) return;
+				owner.control = control;
 				await rename(await writeDraft(directory, owner), path);
 			},
 			async release() {

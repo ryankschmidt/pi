@@ -27,7 +27,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type AgentProgram, startProgram } from "./client.ts";
+import { connectProgram, type ProgramLink, startProgram } from "./client.ts";
+import { liveOwner } from "./lock.ts";
 import { restoreCitationLinks } from "./t3code-citations.ts";
 import { t3CodeInstructions } from "./t3code-instructions.ts";
 import { senderOf } from "./t3code-sender.ts";
@@ -111,6 +112,8 @@ if (!isRpc || argv.includes("--no-session")) {
 async function session(): Promise<void> {
 	const cwd = process.cwd();
 	const threadId = process.env.T3CODE_THREAD_ID;
+	/** This thread's own name, as its own store would be named: a thread forked into another thread's store keeps it. */
+	const ownName = threadId ? `pi-${threadId.replace(/[^A-Za-z0-9-]/g, "_")}` : undefined;
 	const runtimeMode = process.env.T3_PI_RUNTIME_MODE ?? "full-access";
 	const out = (record: Json) => process.stdout.write(`${JSON.stringify(record)}\n`);
 	/** This start of this process; part of each message's request id. */
@@ -121,7 +124,12 @@ async function session(): Promise<void> {
 	};
 
 	// ── The session file and what it is a projection of ────────────────────────────────────────────────────────────
-	type Binding = { store: string; agent: string; conversationId: number | null };
+	/**
+	 * What the session file is a projection of. `forkOf`: a fork T3 Code asked for (a side chat, Fork into new thread, a
+	 * move to another folder) and not made yet: it is made in the source's store by the first process that opens this file,
+	 * once it knows the thread it is for (T3CODE_THREAD_ID), and a binding naming the made conversation follows it.
+	 */
+	type Binding = { store: string; agent: string; conversationId: number | null; forkOf?: { conversationId: number; at?: number; before?: string } };
 	let sessionFile = "";
 	let sessionId = "";
 	let binding: Binding = { store: "", agent: "", conversationId: null };
@@ -170,7 +178,7 @@ async function session(): Promise<void> {
 		}
 		sessionId = randomUUID();
 		const now = new Date().toISOString();
-		const name = threadId ? `pi-${threadId.replace(/[^A-Za-z0-9-]/g, "_")}` : `pi-rpc-${sessionId}`;
+		const name = ownName ?? `pi-rpc-${sessionId}`;
 		binding = fresh ?? { store: newStore(name), agent: name, conversationId: null };
 		sessionFile = path !== undefined ? resolve(path) : join(sessionDir(), `${now.replace(/[:.]/g, "-")}_${sessionId}.jsonl`);
 		mkdirSync(dirname(sessionFile), { recursive: true });
@@ -196,7 +204,9 @@ async function session(): Promise<void> {
 	};
 
 	// ── The engine: the shipped Pi Durable agent program, started again if it dies ──────────────────────────────────
-	let program: AgentProgram;
+	let program: ProgramLink;
+	/** The program is reached and its conversation followed; commands wait for this. */
+	let ready: Promise<void> = Promise.resolve();
 	let conversationId = 0;
 	let stopping = false;
 	let view: View = { entries: [], docs: {} };
@@ -227,16 +237,55 @@ async function session(): Promise<void> {
 		caughtUp = true;
 		watching = ((await program.call("watch", { conversationId })) as { watch: string }).watch;
 	};
+	/**
+	 * The program that owns the store: the one already running for another thread of it (a thread this one was forked
+	 * from, or forked into it), reached on its control socket (owner-control.ts), or a new one started here. One program
+	 * per store (lock.ts): two threads of one store are two clients of one program, as in ThroughLine.
+	 */
+	const reach = async (instructions: ReturnType<typeof addOnInstructions>): Promise<ProgramLink> => {
+		for (let attempt = 0; attempt < 100; attempt++) {
+			const owner = await liveOwner(binding.store);
+			if (owner === undefined) {
+				const started = startProgram(NODE, [ENGINE, "--store", binding.store, "--agent", binding.agent, "--cwd", cwd, "--runtime-mode", runtimeMode], { cwd, env: programEnvironment(instructions.text) });
+				try {
+					await started.hello;
+					return started;
+				} catch (error) {
+					// Another thread's process started it first: reach that one.
+					if (!String(error).includes("STORE_ALREADY_OWNED")) throw error;
+				}
+			} else if (owner.control !== undefined) {
+				const linked = connectProgram(owner.control.socket);
+				try {
+					await linked.hello;
+					log(`reached the program of process ${owner.pid}, which owns ${binding.store}, on its control socket`);
+					return linked;
+				} catch {
+					// It is stopping, or not serving yet: ask again.
+				}
+			}
+			await new Promise((done) => setTimeout(done, 200));
+		}
+		throw new Error(`STORE_UNREACHABLE: ${binding.store} is held by a program that does not answer on a control socket`);
+	};
 	const startEngine = async (): Promise<void> => {
 		mkdirSync(binding.store, { recursive: true });
-		logFile = join(binding.store, "..", `${binding.agent}.rpc.log`);
+		logFile = join(binding.store, "..", `${ownName ?? binding.agent}.rpc.log`);
 		const instructions = addOnInstructions();
-		const started = startProgram(NODE, [ENGINE, "--store", binding.store, "--agent", binding.agent, "--cwd", cwd, "--runtime-mode", runtimeMode], { cwd, env: programEnvironment(instructions.text) });
+		const started = await reach(instructions);
 		program = started;
 		watching = undefined;
 		const hello = await started.hello;
 		log(`engine started pid ${hello.pid} version ${hello.version} root ${hello.rootConversationId}`);
 		log(instructions.text === undefined ? `no T3 Code instructions for the agent: ${instructions.why}` : `T3 Code's instructions handed to the agent (${instructions.text.length} characters, from ${instructions.from})`);
+		if (binding.conversationId === null && binding.forkOf !== undefined) {
+			// The fork T3 Code asked for, made now in the source's store for this thread (rpc fork mode below).
+			const from = binding.forkOf;
+			const made = (await started.call("fork", { conversationId: from.conversationId, ...(from.at !== undefined ? { at: from.at } : { before: String(from.before) }), thread: ownName ?? `pi-rpc-${sessionId}` })) as { conversationId: number };
+			log(`forked conversation ${from.conversationId} ${from.at !== undefined ? `at entry ${from.at}` : `before entry ${from.before}`} for ${ownName ?? sessionId}: conversation ${made.conversationId} of ${binding.store}`);
+			binding = { store: binding.store, agent: binding.agent, conversationId: made.conversationId };
+			writeBinding();
+		}
 		conversationId = binding.conversationId ?? Number(hello.rootConversationId);
 		if (binding.conversationId === null) {
 			binding.conversationId = conversationId;
@@ -252,15 +301,18 @@ async function session(): Promise<void> {
 			log(`engine exited ${code}; ${stopping ? "stopping" : "starting it again"}\n${started.stderr().slice(-1500)}`);
 			if (stopping) return;
 			// The store holds the run. A new program resumes it, and the view that follows carries on from the same entries.
-			await startEngine().catch((error) => fail(error));
+			// Commands wait for it (`ready`): a link that ended answers no call. When it was another thread's program that
+			// stopped, this process reaches the next owner, or starts it.
+			ready = startEngine().catch((error) => fail(error));
+			await ready;
 		});
 		await attach();
 	};
-	/** Stop the engine this process started and wait until it has let go of its store. */
+	/** Stop the engine this process started, or leave the one it reached, and wait until the link has ended. */
 	const stopEngine = async (): Promise<void> => {
 		const old = program;
 		program = undefined as never;
-		old.child.kill("SIGTERM");
+		old.close();
 		await old.exited;
 	};
 	const fail = (error: unknown) => {
@@ -484,6 +536,9 @@ async function session(): Promise<void> {
 		}
 	};
 	const t3Tool = async (call: { id: string; conversationId: number; name: string; arguments: unknown }) => {
+		// Another thread's call (a thread of the same store this process's program also serves) is that thread's to make
+		// with its own T3 Code token: it is sent to that thread's process again when it names its conversation.
+		if (call.conversationId !== conversationId) return;
 		try {
 			await mcpStart();
 			const result = await mcp("tools/call", { name: call.name, arguments: call.arguments ?? {} });
@@ -673,32 +728,110 @@ async function session(): Promise<void> {
 	};
 
 	// ── Start, then serve stdin ─────────────────────────────────────────────────────────────────────────────────────
-	// T3 Code forks a thread, and moves a session to another folder, by starting a second Pi process with --fork <file>
-	// (packages/provider-pi/src/server/adapter.ts, forkSessionIntoCwd). Not built here: the fork would be one more
-	// conversation in the source thread's store, and the Pi Durable agent program allows one process per store, which
-	// the source thread's own process may hold. Every command is refused in words, so T3 Code shows the fork as failed
-	// and never shows an empty thread as if it were the fork.
-	if (flag("--fork") !== undefined) {
-		const why = "Forking a Pi Durable thread into a new thread, or moving it to another folder, is not built yet in the RPC program on Pi Durable. Nothing was changed.";
+	/** The short --fork process (below): answers T3 Code's few commands from the source session file and writes the new one. */
+	function forkMode(source: string): void {
+		openSession(source);
+		const from = { ...binding };
+		const sourceLines = [...lines];
+		logFile = join(from.store, "..", `${from.agent}.rpc.log`);
+		if (from.conversationId === null) throw new Error(`NOTHING_TO_FORK: ${source} names no conversation of ${from.store} yet`);
+		const entryOf = (line: Json) => Number(String(line.id).split(".")[0]);
+		const isMessage = (line: Json) => line.type === "message" || line.type === "compaction";
+		// With no turn named: at the end of the source's last answered turn, its last answer that calls no tool. A fork while
+		// the source runs never takes a tool call without its result.
+		const answered = sourceLines.findLastIndex((line) => line.type === "message" && line.message?.role === "assistant" && !(line.message.content ?? []).some((part: Json) => part?.type === "toolCall"));
+		let point: { at: number } | { before: string } | undefined = answered < 0 ? undefined : { at: entryOf(sourceLines[answered]) };
+		/** How many of the source's lines the new file starts with: every line up to the fork point. */
+		let cut = answered < 0 ? 0 : sourceLines.findLastIndex((line) => isMessage(line) && entryOf(line) <= entryOf(sourceLines[answered])) + 1;
+		let file: string | undefined;
+		const forkId = randomUUID();
+		const writeFork = () => {
+			if (point === undefined) throw new Error(`NOTHING_TO_FORK: conversation ${from.conversationId} of ${from.store} has no answered turn yet`);
+			const now = new Date().toISOString();
+			file ??= join(sessionDir(), `${now.replace(/[:.]/g, "-")}_${forkId}.jsonl`);
+			// The source's lines up to the fork point; never its bindings or its name: the new thread gets its own.
+			const kept = sourceLines.slice(0, cut).filter((line) => !(line.type === "custom" && line.customType === BINDING) && line.type !== "session_info");
+			const pending: Binding = { store: from.store, agent: from.agent, conversationId: null, forkOf: { conversationId: from.conversationId!, ...point } };
+			const text = [
+				{ type: "session", version: 3, id: forkId, timestamp: now, cwd, parentSession: source },
+				...kept,
+				{ type: "custom", id: `b${randomUUID().slice(0, 7)}`, parentId: kept.at(-1)?.id ?? null, timestamp: now, customType: BINDING, data: pending },
+			];
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, `${text.map((line) => JSON.stringify(line)).join("\n")}\n`);
+			log(`fork of ${source}: ${file}, conversation ${from.conversationId} ${"at" in point ? `at entry ${point.at}` : `before entry ${point.before}`}, made when its thread starts`);
+			return file;
+		};
+		const answer = (command: Json): unknown => {
+			switch (command.type) {
+				case "get_entries":
+					return { entries: sourceLines, leafId: sourceLines.at(-1)?.id ?? null };
+				case "fork": {
+					// A turn named: the fork leaves out this user message and everything after it.
+					const at = sourceLines.findIndex((line) => line.id === command.entryId);
+					const line = sourceLines[at];
+					if (line === undefined || line.type !== "message" || line.message?.role !== "user") throw new Error("Invalid entry ID for forking");
+					point = { before: String(command.entryId).split(".")[0] };
+					cut = at;
+					return { text: textOf(line.message.content), cancelled: false };
+				}
+				case "get_state": {
+					const made = writeFork();
+					return { thinkingLevel: "off", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", sessionFile: made, sessionId: forkId, autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0 };
+				}
+				case "get_available_models":
+					return { models: [] };
+				case "get_commands":
+					return { commands: [] };
+				default:
+					throw new Error(`a fork's short process answers get_entries, fork and get_state, not ${String(command.type)}`);
+			}
+		};
 		let held = "";
 		process.stdin.setEncoding("utf8");
 		process.stdin.on("data", (chunk: string) => {
 			held += chunk;
 			for (let at = held.indexOf("\n"); at >= 0; at = held.indexOf("\n")) {
-				const text = held.slice(0, at);
+				const text = held.slice(0, at).replace(/\r$/, "");
 				held = held.slice(at + 1);
+				if (!text.trim()) continue;
+				let command: Json;
 				try {
-					const command = JSON.parse(text) as Json;
-					out({ ...(command.id === undefined ? {} : { id: command.id }), type: "response", command: command.type, success: false, error: why });
-				} catch {}
+					command = JSON.parse(text) as Json;
+				} catch {
+					continue;
+				}
+				const id = command.id === undefined ? {} : { id: command.id };
+				try {
+					const data = answer(command);
+					out({ ...id, type: "response", command: command.type, success: true, ...(data === undefined ? {} : { data }) });
+				} catch (error) {
+					log(`fork of ${source}: ${command.type}: ${error instanceof Error ? error.message : String(error)}`);
+					out({ ...id, type: "response", command: command.type, success: false, error: error instanceof Error ? error.message : String(error) });
+				}
 			}
 		});
 		process.stdin.on("end", () => process.exit(0));
+	}
+
+	// T3 Code forks a thread (a side chat, Fork into new thread) and moves a session to another folder by starting a short
+	// Pi process with --fork <source session file> (packages/provider-pi/src/server/adapter.ts, forkSessionIntoCwd): it may
+	// read the entries and name a turn to fork before (`fork`), then reads the new session file from `get_state`, and the
+	// new thread's own process opens that file. This short process touches no store: it writes the new file, holding the
+	// source's lines up to the fork point and a binding that says which fork to make (`forkOf`). The new thread's process
+	// makes it, as one more conversation of the source's store for that thread, on the program that owns the store.
+	if (flag("--fork") !== undefined) {
+		try {
+			forkMode(resolve(flag("--fork")!));
+		} catch (error) {
+			fail(error);
+		}
 		return;
 	}
 	try {
 		openSession(flag("--session"));
-		await startEngine();
+		ready = startEngine();
+		await ready;
 	} catch (error) {
 		fail(error);
 	}
@@ -706,7 +839,7 @@ async function session(): Promise<void> {
 		if (stopping) return;
 		stopping = true;
 		if (program === undefined) process.exit(0);
-		program.child.kill("SIGTERM");
+		program.close();
 		void program.exited.then(() => process.exit(0));
 		setTimeout(() => process.exit(0), 5_000).unref();
 	};
@@ -737,7 +870,19 @@ async function session(): Promise<void> {
 			chain = chain.then(async () => {
 				log(`> ${command.type}`);
 				try {
-					const data = await handle(command);
+					await ready;
+					let data: unknown;
+					try {
+						data = await handle(command);
+					} catch (error) {
+						// The program's link ended under the command (the store's owner stopped): once more on the next program, for
+						// a command that can be repeated (a message carries its request id, so Pi Durable takes it once).
+						if (!String(error).includes("EXITED") || ["fork", "new_session", "switch_session"].includes(String(command.type))) throw error;
+						await new Promise((done) => setTimeout(done, 50));
+						await ready;
+						log(`${command.type} again: the program's link ended under it`);
+						data = await handle(command);
+					}
 					out({ ...(command.id === undefined ? {} : { id: command.id }), type: "response", command: command.type, success: true, ...(data === undefined ? {} : { data }) });
 					if (!hostReady && ["get_entries", "prompt", "steer", "follow_up"].includes(command.type)) {
 						hostReady = true;

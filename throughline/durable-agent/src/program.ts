@@ -1,6 +1,8 @@
 // The Pi Durable agent program: one process per agent store. It takes the store's lock, opens Pi Durable's Harness on
 // SQLite, installs the same extensions every start, resumes what the last process left, and serves Pi Durable calls
-// to one client as JSON lines (stdin and stdout on the Mac; the cell socket on the tower carries the same messages).
+// to one client as JSON lines (stdin and stdout on the Mac; the cell socket on the tower carries the same messages),
+// and to any other process of the same user that reaches its control socket (owner-control.ts) for a thread of the
+// same store: in the new T3 Code each thread is its own process.
 // A store holds one thread and the threads forked from it (threads.ts), so that one client, ThroughLine's server, may
 // speak for several threads on the one link: every conversation-scoped call names its conversation, and so does every
 // question and ThroughLine tool call the program sends.
@@ -8,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import type { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { Context } from "@earendil-works/chord/context";
@@ -36,6 +39,7 @@ import { imageLimits, isAttachmentNote, prepareAttachedImages } from "./attachme
 import { Binding } from "./binding.ts";
 import { carrySession } from "./carry.ts";
 import { lockStore, markStore, StoreAlreadyOwned, type StoreLock } from "./lock.ts";
+import { type OwnerControl, serveOwnerControl } from "./owner-control.ts";
 import { type AddressedNow, type OwnerReads, type OwnerStatus, READ_LIMITS, serveOwnerReads } from "./owner-read.ts";
 import { openParentView } from "./parent-view.ts";
 import { reapLeftovers, startReaper } from "./reaper.ts";
@@ -272,6 +276,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 
 	let harness: Harness | undefined;
 	let reads: OwnerReads | undefined;
+	let control: OwnerControl | undefined;
 	let workObservation: WorkObservation | undefined;
 	const watches = new Map<string, ConversationWatch>();
 	let stopping: Promise<number> | undefined;
@@ -286,6 +291,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		stopping = (async () => {
 			for (const watch of watches.values()) await watch.stop().catch(() => undefined);
 			watches.clear();
+			await control?.close();
 			await reads?.close();
 			workObservation?.close();
 			if (harness) await harness.close(context);
@@ -437,7 +443,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		workObservation = await observeWork(opened, workConversations, telemetry, context, log);
 		opened.resume();
 
-		send({
+		const hello: ProgramMessage = {
 			kind: "hello",
 			protocol: PROTOCOL_VERSION,
 			engine: ENGINE,
@@ -447,18 +453,36 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			pid: process.pid,
 			rootConversationId: Number(root.id),
 			threadForks: true,
-		});
-		approvals?.connect((question) => send({ kind: "question", question }));
-		options.tools?.link.connect((call) => send({ kind: "tool", ...call }));
+		};
+		send(hello);
 
-		let greeted = false;
+		// The clients: the one on stdin and stdout, which started the program and whose closing stops it, and any that reach
+		// the control socket (owner-control.ts). A question or a ThroughLine tool call goes to the client that last named its
+		// conversation, so each thread's process answers its own; a conversation no client has named goes to stdin.
+		type Client = { send: (message: ProgramMessage) => void; greeted: boolean; open: boolean; primary: boolean; watches: Set<string> };
+		const primary: Client = { send, greeted: false, open: true, primary: true, watches: new Set() };
+		const routes = new Map<number, Client>();
+		const clientFor = (conversationId: number): Client => {
+			const found = routes.get(conversationId);
+			return found !== undefined && found.open ? found : primary;
+		};
+		/** `client` named the conversation: what it is waiting on goes to that client from now, and calls still waiting are sent to it again. */
+		const route = (conversationId: number, client: Client) => {
+			const before = clientFor(conversationId);
+			routes.set(conversationId, client);
+			if (before !== client) for (const call of options.tools?.link.pendingFor(conversationId) ?? []) client.send({ kind: "tool", ...call });
+		};
+		approvals?.connect((question) => clientFor(Number(question.conversationId)).send({ kind: "question", question }));
+		options.tools?.link.connect((call) => clientFor(call.conversationId).send({ kind: "tool", ...call }));
+
 		let watchSerial = 0;
-		const handle = async (call: Call): Promise<unknown> => {
+		const handle = async (call: Call, client: Client): Promise<unknown> => {
 			const params = call.params ?? {};
 			if (!CONVERSATION_METHODS.includes(call.method)) return await handleStoreWide(call.method, params);
 			const conversation = await named(params);
 			if (threads.of(Number(conversation.id)) === undefined) follow(conversation);
-			return await handleConversation(call.method, conversation, params);
+			route(Number(conversation.id), client);
+			return await handleConversation(call.method, conversation, params, client);
 		};
 
 		/**
@@ -474,7 +498,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 		};
 
 		/** A call on the conversation the client named. */
-		const handleConversation = async (method: Method, conversation: Conversation, params: Record<string, unknown>): Promise<unknown> => {
+		const handleConversation = async (method: Method, conversation: Conversation, params: Record<string, unknown>, client: Client): Promise<unknown> => {
 			switch (method) {
 				case "contextUsage": {
 					const view = await conversation.context(context, typeof params.at === "number" ? { at: params.at as EntryId } : undefined);
@@ -542,10 +566,13 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					// `after`: the submission of the turn to fork at (a fork into a new thread); the fork is made at the entry that
 					// answered it, a fixed point of the store, so nothing a later turn wrote can be in it, whatever the source
 					// thread has done since ThroughLine looked. A rewind and a fork into a new thread are this one call (rewind.ts).
+					// `at`: an entry this conversation shows, the last the fork keeps (the new T3 Code's fork of a thread, rpc.ts,
+					// names the end of the source's last answered turn by its entry; T3 Code keeps no submission ids).
 					let point: ForkPoint;
 					if (typeof params.after === "number") point = { at: await answerOf(params.after as SubmissionId) };
 					else if (typeof params.before === "string") point = { before: params.before };
-					else throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to leave out in params.before, or the submission of the turn to fork at in params.after");
+					else if (typeof params.at === "number" && Number.isSafeInteger(params.at)) point = { at: params.at };
+					else throw new Refused("REWIND_POINT_REQUIRED", "name the first turn to leave out in params.before, the submission of the turn to fork at in params.after, or the entry to fork at in params.at");
 					// `thread`: the fork is for another ThroughLine thread (a fork into a new thread). Without it the fork stays with
 					// the thread of the conversation it is made from: a rewind inside a forked thread stays that thread's.
 					const thread = typeof params.thread === "string" && params.thread.length > 0 ? params.thread : threads.of(Number(conversation.id));
@@ -574,15 +601,16 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 					const id = `w${++watchSerial}`;
 					const watch = await conversation.watch(context);
 					watches.set(id, watch);
-					// The whole view once; after that only what each commit changed (protocol.ts, `ViewUpdate`).
+					client.watches.add(id);
+					// The whole view once; after that only what each commit changed (protocol.ts, `ViewUpdate`). To the client that opened it.
 					let sent: WireView = watch.value as unknown as WireView;
-					send({ kind: "view", watch: id, value: sent });
+					client.send({ kind: "view", watch: id, value: sent });
 					watch.start(async (update) => {
 						if (update.kind !== "value") return;
 						const next = update.value as unknown as WireView;
 						const change = viewUpdate(sent, next);
 						sent = next;
-						if (change !== undefined) send({ kind: "view", watch: id, ...change });
+						if (change !== undefined) client.send({ kind: "view", watch: id, ...change });
 					});
 					// `asking`: the questions this conversation is waiting on now, so a client that starts watching it after they
 					// were asked (ThroughLine serves several threads on this link, each watching its own conversation) shows them.
@@ -706,7 +734,8 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			}
 		};
 
-		const onLine = (line: string) => {
+		const lineHandler = (client: Client, close: () => void) => (line: string) => {
+			const send = client.send;
 			let message: unknown;
 			try {
 				message = JSON.parse(line);
@@ -725,10 +754,10 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 						code: "PROTOCOL_MISMATCH",
 						message: `program speaks ${ENGINE} protocol ${PROTOCOL_VERSION}; client sent ${message.engine} ${message.protocol}`,
 					});
-					void stop(EXIT.protocol);
+					close();
 					return;
 				}
-				greeted = true;
+				client.greeted = true;
 				return;
 			}
 			if (message.kind === "ping") {
@@ -743,7 +772,7 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				// Cancelling a wait never cancels the work; the client simply stops listening for that id.
 				return;
 			}
-			if (!greeted) {
+			if (!client.greeted) {
 				send({ kind: "error", id: message.id, code: "HELLO_REQUIRED", message: "send hello first" });
 				return;
 			}
@@ -751,7 +780,12 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 				send({ kind: "error", id: message.id, code: "UNKNOWN_METHOD", message: String(message.method) });
 				return;
 			}
-			handle(message).then(
+			// Only the client that started the program stops it: a thread forked into the store leaves by closing its socket.
+			if (message.method === "drain" && !client.primary) {
+				send({ kind: "error", id: message.id, code: "NOT_THE_OWNER_CLIENT", message: "only the client that started the program can drain it; close the control socket instead" });
+				return;
+			}
+			handle(message, client).then(
 				(value) => {
 					send({ kind: "result", id: message.id, value: value ?? null });
 					if (message.method === "drain") void stop(EXIT.ok);
@@ -764,7 +798,39 @@ export async function runProgram(options: ProgramOptions): Promise<number> {
 			);
 		};
 
-		const feed = lineSplitter(onLine);
+		// A second client on the control socket: greeted with the same hello, served by the same calls. Its watches stop and
+		// its conversations go back to stdin when it closes; the program goes on.
+		const serveClient = (socket: Socket) => {
+			const client: Client = {
+				send: (message) => {
+					if (!socket.destroyed && socket.writable) socket.write(encode(message));
+				},
+				greeted: false,
+				open: true,
+				primary: false,
+				watches: new Set(),
+			};
+			const feedClient = lineSplitter(lineHandler(client, () => socket.end()));
+			socket.setEncoding("utf8");
+			socket.on("data", (chunk: string) => feedClient(chunk));
+			socket.on("close", () => {
+				client.open = false;
+				for (const id of client.watches) {
+					void watches.get(id)?.stop().catch(() => undefined);
+					watches.delete(id);
+				}
+				for (const [conversationId, owner] of [...routes]) if (owner === client) routes.delete(conversationId);
+			});
+			client.send(hello);
+		};
+		try {
+			control = await serveOwnerControl(serveClient);
+			await lock.setControl({ socket: control.socket });
+		} catch (error) {
+			log(`a second client cannot reach this store: the control socket could not be created: ${error instanceof Error ? error.message : String(error)}`);
+		}
+
+		const feed = lineSplitter(lineHandler(primary, () => void stop(EXIT.protocol)));
 		options.input.setEncoding("utf8");
 		options.input.on("data", (chunk: string) => feed(chunk));
 		// Closing the input stops the program, as closing stdin stops Pi's RPC mode.

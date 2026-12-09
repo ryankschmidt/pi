@@ -8,6 +8,8 @@
 // and a `tool` message name their conversation; `fork` also takes `after` (the submission of the turn to fork at) and
 // `thread` (a fork for another ThroughLine thread, threads.ts); `configure` takes `cwd`; the answer to `watch` names
 // what its conversation is asking (`asking`); the hello says `threadForks`.
+// Still 4, added Dec 8, 2026 for the same reason: `fork` also takes `at` (an entry the conversation shows, the last the
+// fork keeps), and the same messages are served on the owner's control socket (owner-control.ts) to a second client.
 export const PROTOCOL_VERSION = 4;
 export const ENGINE = "pi-durable";
 

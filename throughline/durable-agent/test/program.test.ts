@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Cursor } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { type AgentProgram, startProgram } from "../src/client.ts";
+import { type AgentProgram, connectProgram, startProgram } from "../src/client.ts";
 import { ENGINE, PROTOCOL_VERSION } from "../src/protocol.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/faux-program.ts", import.meta.url));
@@ -835,4 +835,67 @@ test("a watch sends its whole view once, then only what each commit changed: a l
 	for (let tries = 0; tries < 100 && !latest.has(again.watch); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
 	assert.deepEqual(merged, latest.get(again.watch));
 	program.kill();
+});
+
+test("a second client on the owner's control socket: a thread forked into the store (at an entry) is driven from another process on the same program; its questions, tool calls and views go to it alone; it cannot drain the program; closing it leaves the owner running", async () => {
+	const { store, cwd } = await fresh();
+	const owner = startApprovals(store, cwd);
+	const root = await owner.root();
+	const ownerSaw: string[] = [];
+	owner.onQuestion((question) => ownerSaw.push(`question ${question.conversationId}`));
+	owner.onToolCall((call) => {
+		ownerSaw.push(`tool ${call.conversationId}`);
+		owner.answerTool(call.id, { content: [{ type: "text", text: "from the owner" }] });
+	});
+	await owner.call("configure", { conversationId: root, runtimeMode: "full-access", tools: [TASK_STATUS] });
+	const { submissionId } = (await owner.call("submit", { conversationId: root, content: "one", requestId: "o1" })) as { submissionId: number };
+	assert.equal(((await owner.call("wait", { submissionId })) as { status: string }).status, "done", owner.stderr());
+	const last = (await storedEntries(owner)).at(-1)!.id;
+
+	// The owner record names the control socket; the second client gets the same hello.
+	const record = JSON.parse(await readFile(join(store, "owner.lock"), "utf8")) as { pid: number; control?: { socket: string } };
+	assert.equal(record.pid, owner.child.pid);
+	assert.ok(record.control?.socket, "the owner record names its control socket");
+	const second = connectProgram(record.control.socket);
+	assert.equal((await second.hello).rootConversationId, root);
+	const secondSaw: string[] = [];
+	second.onQuestion((question) => {
+		secondSaw.push(`question ${question.conversationId}`);
+		void second.call("answer", { key: question.key, answer: "accept" });
+	});
+	second.onToolCall((call) => {
+		secondSaw.push(`tool ${call.conversationId}`);
+		second.answerTool(call.id, { content: [{ type: "text", text: "from the second" }] });
+	});
+	const views: string[] = [];
+	owner.onView(({ watch }) => views.push(`owner ${watch}`));
+	second.onView(({ watch }) => views.push(`second ${watch}`));
+
+	// A fork at an entry, for another thread, made from the second client.
+	const fork = (await second.call("fork", { conversationId: root, at: last, thread: "pi-side-chat" })) as { conversationId: number; parent: { conversationId: number; at: number } };
+	assert.deepEqual(fork.parent, { conversationId: root, at: last });
+	const forked = fork.conversationId;
+	await second.call("configure", { conversationId: forked, runtimeMode: "approval-required", tools: [TASK_STATUS] });
+	const { watch } = (await second.call("watch", { conversationId: forked })) as { watch: string };
+	const run = async (client: typeof second, conversationId: number, content: string, requestId: string) => {
+		const placed = (await client.call("submit", { conversationId, content, requestId })) as { submissionId: number };
+		assert.equal(((await client.call("wait", { submissionId: placed.submissionId })) as { status: string }).status, "done", owner.stderr());
+	};
+	await run(second, forked, "bash c1: echo side >> witness.txt", "s1");
+	await run(second, forked, "tool: task_status", "s2");
+	assert.deepEqual(secondSaw, [`question ${forked}`, `tool ${forked}`]);
+	assert.deepEqual(ownerSaw, [], "nothing of the forked thread reached the owner's client");
+	assert.ok(views.length > 0 && views.every((line) => line === `second ${watch}`), "the watch's views went to the client that opened it");
+	// The fork holds the source's turn and its own; the source holds only its own.
+	assert.deepEqual((await storedEntries(owner, forked)).filter((entry) => entry.kind === "pi.user").map(userText), ["one", "bash c1: echo side >> witness.txt", "tool: task_status"]);
+	assert.deepEqual((await storedEntries(owner, root)).filter((entry) => entry.kind === "pi.user").map(userText), ["one"]);
+
+	await assert.rejects(second.call("drain"), /NOT_THE_OWNER_CLIENT/);
+	second.close();
+	assert.equal(await second.exited, null);
+	// The owner goes on, and the conversation the second client left is the owner's to hear again.
+	await run(owner, root, "tool: task_status", "o2");
+	assert.deepEqual(ownerSaw, [`tool ${root}`]);
+	await owner.call("drain");
+	assert.equal(await owner.exited, 0);
 });

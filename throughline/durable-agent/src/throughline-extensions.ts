@@ -281,6 +281,11 @@ export class ToolLink {
 		});
 	}
 
+	/** The calls of one conversation still waiting for an answer: sent again when another client takes that conversation. */
+	pendingFor(conversationId: number): ToolCallRequest[] {
+		return [...this.#pending.values()].map(({ message }) => message).filter((message) => message.conversationId === conversationId);
+	}
+
 	/** ThroughLine's answer; false when no call with that id is waiting. */
 	answer(id: string, result: ToolCallResult): boolean {
 		const entry = this.#pending.get(id);
