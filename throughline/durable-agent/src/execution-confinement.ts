@@ -50,6 +50,7 @@ export class ExecutionConfinement {
 	readonly store: string;
 	readonly #file: string;
 	readonly #resources: FolderResources;
+	readonly #outputDir: string;
 	#connection?: Connection;
 	#remote?: RemoteExecutionEnv;
 	readonly #host: NodeExecutionEnv;
@@ -58,6 +59,7 @@ export class ExecutionConfinement {
 		this.profileHash = hash;
 		this.#file = file;
 		this.store = store;
+		this.#outputDir = join(store, 'tool-output');
 		this.#host = new NodeExecutionEnv({ cwd: profile.cwd });
 		this.#resources = { contextFiles: profile.contextFiles.map(f => ({ path: f.path, content: readFileSync(f.path, 'utf8') })), skills: loadSkills({ cwd: profile.resourcesDir, agentDir: profile.resourcesDir, skillPaths: profile.skillFiles.map(f => f.path), includeDefaults: false }).skills };
 	}
@@ -135,7 +137,7 @@ export class ExecutionConfinement {
 		if (this.#remote)
 			return this.#remote;
 		const policy = join(this.store, 'Execution-Sandbox.sb');
-		writeFileSync(policy, sandboxPolicy(this.profile), { mode: 0o600 });
+		writeFileSync(policy, sandboxPolicy(this.profile, this.#outputDir), { mode: 0o600 });
 		const owner = this;
 		const connection = new Connection({ transport: async (token, events) => {
 				owner.#unchanged();
@@ -189,7 +191,7 @@ export class ExecutionConfinement {
 			if (!row || typeof row !== 'object' || row.kind !== 'file' || typeof row.ref !== 'string')
 				continue;
 			const path = canonical(row.ref);
-			if (![this.profile.cwd, ...this.profile.readDirs].some(root => within(path, root)) && !this.profile.readFiles.includes(path) && !this.profile.contextFiles.some(f => f.path === path))
+			if (![this.profile.cwd, ...this.profile.readDirs, this.#outputDir].some(root => within(path, root)) && !this.profile.readFiles.includes(path) && !this.profile.contextFiles.some(f => f.path === path))
 				return path;
 		}
 		return undefined;
@@ -222,9 +224,11 @@ function parseProfile(input: unknown): ExecutionProfile {
 }
 function workerEnvironment(p: ExecutionProfile): Record<string, string> { return { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME: p.home, TMPDIR: p.temp, LANG: 'en_US.UTF-8', TZ: 'America/Los_Angeles' }; }
 /** Deny by default; the dyld, own-stack and AudioComponent permissions are needed for Node and the real Mac AAC encoder. */
-function sandboxPolicy(p: ExecutionProfile): string {
-	const readDirs = ['/System/Library', '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Cryptexes/OS/System/Library/dyld', '/usr/lib', '/usr/share', '/usr/bin', '/bin', '/sbin', '/opt/homebrew/Cellar', '/opt/homebrew/lib', '/opt/homebrew/bin', '/private/var/db/timezone', ...p.readDirs, ...p.writeDirs];
+function sandboxPolicy(p: ExecutionProfile, ownOutputDir: string): string {
+	// Only this fresh store's generated tool-output receipts are readable, never its binding, database or control files.
+	const readDirs = ['/System/Library', '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Cryptexes/OS/System/Library/dyld', '/usr/lib', '/usr/share', '/usr/bin', '/bin', '/sbin', '/opt/homebrew/Cellar', '/opt/homebrew/lib', '/opt/homebrew/bin', '/private/var/db/timezone', ownOutputDir, ...p.readDirs, ...p.writeDirs];
 	const readFiles = ['/', '/System/Volumes/Preboot', '/System/Volumes/Preboot/Cryptexes', '/private/etc/ssl/openssl.cnf', '/opt/homebrew/etc/openssl@3/openssl.cnf', '/dev/null', '/dev/random', '/dev/urandom', '/private/etc/localtime', p.daemon.path, ...p.readFiles, ...p.contextFiles.map(f => f.path), ...p.skillFiles.map(f => f.path)];
-	const sysctls = ['hw.machine', 'hw.model', 'hw.ncpu', 'hw.activecpu', 'hw.memsize', 'hw.logicalcpu', 'hw.physicalcpu', 'hw.pagesize', 'hw.optional.arm64', 'hw.optional.arm.caps', 'hw.pagesize_compat', 'vm.pagesize', 'kern.dyld_flags', 'kern.usrstack', 'kern.usrstack64', 'kern.ostype', 'kern.osrelease', 'kern.osversion', 'kern.version'];
+	// ESM builtin exports initialize node:os; uname needs the public hostname value as well as the kernel version.
+	const sysctls = ['hw.machine', 'hw.model', 'hw.ncpu', 'hw.activecpu', 'hw.memsize', 'hw.logicalcpu', 'hw.physicalcpu', 'hw.pagesize', 'hw.optional.arm64', 'hw.optional.arm.caps', 'hw.pagesize_compat', 'vm.pagesize', 'kern.dyld_flags', 'kern.usrstack', 'kern.usrstack64', 'kern.ostype', 'kern.hostname', 'kern.osrelease', 'kern.osversion', 'kern.version'];
 	return `(version 1)\n(deny default)\n(allow process-exec)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))\n(allow file-read-metadata)\n(allow sysctl-read ${sysctls.map(x => `(sysctl-name ${JSON.stringify(x)})`).join(' ')})\n(allow file-read* ${readDirs.map(x => `(subpath ${JSON.stringify(x)})`).join(' ')} ${readFiles.map(x => `(literal ${JSON.stringify(x)})`).join(' ')})\n(allow file-write* ${p.writeDirs.map(x => `(subpath ${JSON.stringify(x)})`).join(' ')} (literal "/dev/null"))\n`;
 }

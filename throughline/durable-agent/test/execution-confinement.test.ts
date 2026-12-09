@@ -142,6 +142,9 @@ test('real admitted daemon permits work and denies outside files, links and loop
 	const allowed = join(f.cwd, 'allowed.txt'), privateFile = join(f.root, 'private.txt');
 	writeFileSync(allowed, 'allowed');
 	writeFileSync(privateFile, 'forbidden baseline');
+	const ownOutput = join(f.store, 'tool-output', 'own.txt');
+	mkdirSync(join(f.store, 'tool-output'));
+	writeFileSync(ownOutput, 'this worker’s generated output');
 	symlinkSync(privateFile, join(f.cwd, 'link'));
 	const scoped = ExecutionConfinement.load(f.cwd, f.store, { profilesDir: f.profiles });
 	assert.ok(scoped);
@@ -155,7 +158,14 @@ test('real admitted daemon permits work and denies outside files, links and loop
 		const yes = await env.readTextFile(allowed, context);
 		assert.ok(yes.ok);
 		assert.equal(yes.value, 'allowed');
-		for (const file of [privateFile, join(f.cwd, 'link')]) {
+		const generated = await env.readTextFile(ownOutput, context);
+		assert.ok(generated.ok, 'the worker can read its own native output receipts');
+		assert.equal(generated.value, 'this worker’s generated output');
+		const overwrite = await env.exec(`printf tampered > ${JSON.stringify(ownOutput)}`, { timeout: 5 }, context);
+		assert.ok(overwrite.ok);
+		assert.notEqual(overwrite.value.exitCode, 0, 'native output receipts stay read-only');
+		assert.equal(readFileSync(ownOutput, 'utf8'), 'this worker’s generated output');
+		for (const file of [privateFile, join(f.cwd, 'link'), join(f.store, 'Execution-Profile.json')]) {
 			const no = await env.openBinaryReader(file, undefined, context);
 			if (no.ok)
 				await no.value.close(context);
@@ -168,6 +178,11 @@ test('real admitted daemon permits work and denies outside files, links and loop
 		assert.ok(node.ok);
 		assert.equal(node.value.exitCode, 0);
 		assert.match(output, /darwin/);
+		output = '';
+		const esm = await env.exec('node --input-type=module -e \'import * as fs from "node:fs"; import * as http from "node:http"; console.log("esm-ready")\'', { timeout: 5, onOutput: text => { output += text; } }, context);
+		assert.ok(esm.ok);
+		assert.equal(esm.value.exitCode, 0, output);
+		assert.match(output, /esm-ready/);
 		output = '';
 		const identity = await env.exec('node -e \'console.log(JSON.stringify({session:process.env.PI_SESSION_ID,prior:process.env.PRIOR_RUN_DATA}))\'', {
 			timeout: 5,
