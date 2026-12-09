@@ -503,11 +503,39 @@ function messageText(content: UserInput): string {
 type DelegationPlan = { stepId: string; status: string; sleeping: boolean; link: string | null; taskId: string };
 export type OwedPlan = { from: WorkOrigin["from"]; threadId: string | null; quote: string };
 
+/**
+ * The first line the shared workspace page puts on what Ryan sends from it (Workbench object-surface v2,
+ * `server/handlers.ts`, op `thread.tell`). Ryan, Dec 8, 2026, thread 27dc057f: "every served up interaction mechanism in
+ * the workspace must be tied to a mechanism in the agent's session/store". The page reaches a thread only through its
+ * install's own sender, and neither install lets a caller set the sender: ThroughLine records it as `user` from `mcp`,
+ * and T3 Code's `thread send` puts its tools note first, which `t3code-sender.ts` reads as `agent` from `mcp`. Both come
+ * with no thread named, as restart notices and agents' thread-less sends do, so the page's own first line is what tells
+ * them apart (the same reading of a first line `t3code-sender.ts` does for T3 Code's notes). The page's server sends
+ * only for a request from the page itself, and a request from another device only with its Tailscale sign-in.
+ */
+export const PAGE_MARK = "From the shared workspace page";
+const T3_TOOLS_NOTE = "[T3 Code: this message came through T3 Code's tools";
+
+/** Ryan's words in a message the workspace page sent: the text after its first line (and after T3 Code's tools note), or undefined for any other message. */
+export function pageWords(sender: SubmitSender | undefined, text: string): string | undefined {
+	if (sender === undefined || sender.threadId !== null || sender.source !== "mcp" || (sender.by !== "user" && sender.by !== "agent")) return undefined;
+	const lines = text.split("\n");
+	const start = lines[0]?.startsWith(T3_TOOLS_NOTE) ? lines.findIndex((line, i) => i > 0 && line.trim().length > 0) : 0;
+	if (start < 0 || !lines[start]!.startsWith(PAGE_MARK)) return undefined;
+	return lines.slice(start + 1).join("\n").trim();
+}
+
+/** Whose message owes a recorded item, from its sender and its words: `owedFrom`, and Ryan's for a message the workspace page sent. */
+export function owedFor(sender: SubmitSender | undefined, text: string): WorkOrigin["from"] | undefined {
+	return owedFrom(sender) ?? (pageWords(sender, text) !== undefined ? "ryan" : undefined);
+}
+
 /** What a stored message owes, from its sender and words; no table read, so it may run anywhere in the commit. */
 export async function planOwedWork(_tx: Tx, _conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput): Promise<OwedPlan | undefined> {
 	const text = messageText(content);
-	const from = owedFrom(sender);
-	return from === undefined || text.trim().length === 0 ? undefined : { from, threadId: sender!.threadId, quote: ownWords(text).slice(0, QUOTE_CHARS) };
+	const from = owedFor(sender, text);
+	const words = owedFrom(sender) === undefined ? (pageWords(sender, text) ?? text) : text;
+	return from === undefined || words.trim().length === 0 ? undefined : { from, threadId: sender!.threadId, quote: ownWords(words).slice(0, QUOTE_CHARS) };
 }
 
 /**
@@ -531,7 +559,7 @@ export async function settleDelegationMessage(committer: Committer, conversation
  */
 export async function followAdmission(committer: Committer, conversationId: ConversationId, sender: SubmitSender | undefined, content: UserInput, submissionId: SubmissionId, placed: boolean, context: Context, log: (line: string) => void): Promise<void> {
 	const deferred = (what: string) => (error: unknown) => log(`${what} was left for the next work commit: ${error instanceof Error ? error.message : String(error)}`);
-	if (placed && owedFrom(sender) !== undefined) await refreshConversationWork(committer, conversationId, context).catch(deferred("a recorded message's entry"));
+	if (placed && owedFor(sender, messageText(content)) !== undefined) await refreshConversationWork(committer, conversationId, context).catch(deferred("a recorded message's entry"));
 	await settleDelegationMessage(committer, conversationId, sender, content, submissionId, context).catch(deferred("a delegated child's result"));
 }
 

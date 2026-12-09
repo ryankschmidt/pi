@@ -194,6 +194,27 @@ test("a background work tree lets the actual owner close between turns", async (
 });
 
 // Order A, Dec 6, 2026: the program's own `submit` records what a message of Ryan's owes, with no agent act.
+test("what Ryan sends from the shared workspace page is recorded as his on arrival, through either install; a thread-less send without the page's first line is not", async () => {
+	const p = await program();
+	try {
+		const page = "From the shared workspace page, Dec 8, 2026, 4:30 PM PST. Ryan's reply about the step “Ship it”.";
+		const cases = [
+			{ sender: { by: "user", source: "mcp", threadId: null, scheduledTaskId: null, messageId: "page-1" }, content: `${page}\n\nApproved, go ahead.`, owed: "Approved, go ahead." },
+			{ sender: { by: "agent", source: "mcp", threadId: null, scheduledTaskId: null, messageId: null }, content: `[T3 Code: this message came through T3 Code's tools, not typed by the user.]\n\n${page}\n\nNot yet: answer the audit first.`, owed: "Not yet: answer the audit first." },
+			{ sender: { by: "user", source: "mcp", threadId: null, scheduledTaskId: null, messageId: "restart-1" }, content: "ThroughLine restarts in 120 seconds to install 0.1.4.", owed: null },
+		];
+		for (const c of cases) {
+			p.faux.setResponses([fauxAssistantMessage("Seen.")]);
+			const submitted = await p.call<{ submissionId: number; entry: number }>("submit", { conversationId: p.root, content: c.content, sender: c.sender });
+			await p.call("wait", { submissionId: submitted.submissionId });
+			const items = JSON.parse((await p.tool(p.root, "work_view", {})).text).items as { id: string; from?: string; source: { quote: string } | null }[];
+			const item = items.find((i) => i.id === `m${submitted.submissionId}`);
+			if (c.owed === null) assert.equal(item, undefined, "a thread-less send without the page's first line owes nothing");
+			else assert.deepEqual([item?.from, item?.source?.quote], ["ryan", c.owed], c.content.slice(0, 40));
+		}
+	} finally { await p.close(); p.remove(); }
+});
+
 test("the program records a message of Ryan's on arrival with its entry, and a host fork keeps it open with a task of its own", async () => {
 	const p = await program();
 	try {
