@@ -52,6 +52,21 @@ export type ProgramLink = {
 	close(): void;
 };
 
+/**
+ * Every entry one conversation shows, oldest first, read through the program's `entries` call page by page: a page's
+ * continuation is its `next` (pi-durable's `Page`), sent back as `cursor`. The RPC program read `cursor` from the page
+ * until Dec 9, 2026, so it stopped after its first 500 entries.
+ */
+export async function allEntries<T>(program: Pick<ProgramLink, "call">, conversationId: number, pageSize = 500): Promise<T[]> {
+	const all: T[] = [];
+	for (let cursor: unknown; ; ) {
+		const page = (await program.call("entries", { conversationId, order: "ascending", limit: pageSize, ...(cursor === undefined ? {} : { cursor }) })) as { items: T[]; next?: unknown };
+		all.push(...page.items);
+		if (page.next === undefined || page.next === null || page.items.length === 0) return all;
+		cursor = page.next;
+	}
+}
+
 export type AgentProgram = ProgramLink & {
 	readonly child: ChildProcess;
 	/** Kill outright: no cleanup, as a crash or power cut would leave it. */

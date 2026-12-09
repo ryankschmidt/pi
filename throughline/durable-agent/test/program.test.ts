@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Cursor } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { type AgentProgram, connectProgram, startProgram } from "../src/client.ts";
+import { type AgentProgram, allEntries, connectProgram, startProgram } from "../src/client.ts";
 import { ENGINE, PROTOCOL_VERSION } from "../src/protocol.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/faux-program.ts", import.meta.url));
@@ -35,15 +35,7 @@ async function fresh() {
 type Stored = { id: number; kind: string; conversationId: number; model?: { role: string; content: unknown }[] };
 /** Every entry a conversation shows (the root unless named), through the program's own `entries` call (what ThroughLine reads). */
 async function storedEntries(program: AgentProgram, conversationId?: number): Promise<Stored[]> {
-	const all: Stored[] = [];
-	const named = conversationId ?? (await program.root());
-	let cursor: unknown;
-	do {
-		const page = (await program.call("entries", { conversationId: named, limit: 100, ...(cursor === undefined ? {} : { cursor }) })) as { items: Stored[]; next?: unknown };
-		all.push(...page.items);
-		cursor = page.next;
-	} while (cursor !== undefined && cursor !== null);
-	return all;
+	return allEntries<Stored>(program, conversationId ?? (await program.root()), 100);
 }
 const userText = (entry: Stored) => {
 	const content = entry.model?.[0]?.content;
@@ -425,6 +417,8 @@ test("submit returns the placed user entry, equal to its settled record's, and s
 	await turn(first, "two", "b");
 	assert.equal((await senders()).length, 1);
 	const rootIds = (await storedEntries(first)).map((entry) => entry.id);
+	assert.ok(rootIds.length > 2);
+	assert.deepEqual((await allEntries<Stored>(first, root, 1)).map((entry) => entry.id), rootIds, "read one entry a page, every entry arrives (the RPC program read only its first page until Dec 9, 2026)");
 	const second = (await storedEntries(first)).find((entry) => userText(entry) === "two");
 	assert.ok(second);
 	const fork = (await first.call("fork", { conversationId: root, before: String(second.id) })) as { conversationId: number; parent: { conversationId: number; at: number }; head: number };

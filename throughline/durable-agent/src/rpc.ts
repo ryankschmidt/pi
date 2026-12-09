@@ -27,7 +27,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectProgram, type ProgramLink, startProgram } from "./client.ts";
+import { allEntries, connectProgram, type ProgramLink, startProgram } from "./client.ts";
 import { liveOwner } from "./lock.ts";
 import { restoreCitationLinks } from "./t3code-citations.ts";
 import { t3CodeInstructions } from "./t3code-instructions.ts";
@@ -225,14 +225,9 @@ async function session(): Promise<void> {
 		await program.call("configure", { conversationId, runtimeMode, cwd, ...(await t3Tools()) });
 		// Every entry the conversation shows: remembered, and written to the file when the file does not hold it yet (a
 		// first start, a fork, or a stop between a commit and its line).
-		for (let cursor: unknown; ; ) {
-			const page = (await program.call("entries", { conversationId, order: "ascending", limit: 500, ...(cursor === undefined ? {} : { cursor }) })) as { items: Entry[]; cursor?: unknown };
-			for (const entry of page.items) {
-				seen(entry);
-				project(entry);
-			}
-			if (page.cursor === undefined || page.items.length === 0) break;
-			cursor = page.cursor;
+		for (const entry of await allEntries<Entry>(program, conversationId)) {
+			seen(entry);
+			project(entry);
 		}
 		caughtUp = true;
 		watching = ((await program.call("watch", { conversationId })) as { watch: string }).watch;
