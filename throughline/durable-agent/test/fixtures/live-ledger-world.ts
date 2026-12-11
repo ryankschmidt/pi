@@ -139,8 +139,8 @@ export type WorldOptions = {
 	after?: Extension[];
 	/** Messages record what they owe, as the program admits them (program.ts `admit` with `owed`). */
 	owed?: boolean;
-	/** Called when the add-on finds a new module copy installed at a run end (LiveLedgerOptions.newModule). */
-	newModule?: () => void;
+	/** Where a newly installed module copy is copied before it is loaded (LiveLedgerOptions.loadedCopies). */
+	loadedCopies?: string;
 };
 
 /** One store, one faux model, the add-on loaded from `dir`. */
@@ -163,7 +163,7 @@ export async function world(options: WorldOptions = {}) {
 	const reports: Report[] = [];
 	const jev = options.jev ?? fakeJev();
 	// Without `post` the add-on sends through the module's own fetch to the broker its settings name.
-	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.newModule ? { newModule: options.newModule } : {}), ...(options.realBroker ? {} : { post: (url: string, body: string) => jev.post(url, body) }), log: (line) => logs.push(line) });
+	const ledger: LiveLedger = await loadLiveLedger({ storeDir, cwd: tmp, dir: options.dir ?? MODULE, settingsFile, ...(options.loadedCopies ? { loadedCopies: options.loadedCopies } : {}), ...(options.realBroker ? {} : { post: (url: string, body: string) => jev.post(url, body) }), log: (line) => logs.push(line) });
 
 	const requests: Message[][] = [];
 	let summaries = 0;

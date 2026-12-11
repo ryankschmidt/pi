@@ -5,9 +5,9 @@
 // run in is test/fixtures/live-ledger-world.ts; the kill tests start test/fixtures/live-ledger-kill-program.ts.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Message } from "@earendil-works/pi-ai";
@@ -1141,20 +1141,28 @@ test("a compaction lists the files the conversation's open or blocked deliverabl
 });
 
 // A program loads Live Ledger at its start (Dec 11, 2026: thread 076a04d0 compacted at 9:06 AM PST with a module older than
-// the one installed at 9:05). At a run end after a new copy is installed, the program is asked once to close between turns.
-test("after a new Live Ledger copy is installed, the next run end asks the program once to close between turns", async () => {
-	const copy = join(mkdtempSync(join(tmpdir(), "live-ledger-copy-")), "live-ledger");
-	cpSync(MODULE, copy, { recursive: true });
-	let asked = 0;
-	const w = await world({ settings: { jev: false }, dir: copy, newModule: () => asked++ });
+// the one installed at 9:05; thread 27dc057f, in one long run, compacted at 9:49 AM with the old one). At a compaction after
+// a new copy is installed, that copy is loaded in place, from a copy of its own folder, and makes the account.
+test("after a new Live Ledger copy is installed, the next compaction loads it in place and its account comes from the new copy", async () => {
+	const root = mkdtempSync(join(tmpdir(), "live-ledger-copy-"));
+	const installed = join(root, "installed");
+	cpSync(MODULE, installed, { recursive: true });
+	const w = await world({ settings: { jev: false, keepRecentTokens: 400 }, dir: installed, loadedCopies: join(root, "loaded") });
 	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
-	assert.equal(asked, 0, "the copy it loaded is still the one installed");
-	writeFileSync(join(copy, "package.json"), `${readFileSync(join(copy, "package.json"), "utf8")}\n`);
+	await w.compact();
+	const before = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.ok(before.includes("LOOKING BACK — ") && !before.includes("LOOKING BACK (new copy)"), before);
+	// A new copy is installed: one line of its account changes, and its package.json with it.
+	const boundary = join(installed, "dist", "Boundary.js");
+	writeFileSync(boundary, readFileSync(boundary, "utf8").replace("'LOOKING BACK — ", "'LOOKING BACK (new copy) — "));
+	writeFileSync(join(installed, "package.json"), `${readFileSync(join(installed, "package.json"), "utf8")}\n`);
 	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
-	await w.say("And the smallest.", w.root, OPERATOR);
-	assert.equal(asked, 1);
-	assert.ok(w.logs.some((line) => line.includes("a new copy is installed")), w.logs.join("\n"));
-	rmSync(dirname(copy), { recursive: true, force: true });
+	await w.compact();
+	const after = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.ok(after.includes("LOOKING BACK (new copy) — "), after);
+	assert.ok(w.logs.some((line) => line.includes("is loaded, from this compaction on")), w.logs.join("\n"));
+	assert.equal(readdirSync(join(root, "loaded")).length, 1, "one copy of the new version");
+	rmSync(root, { recursive: true, force: true });
 });
 
 test("by default the settings a new agent starts with name the shipped reader, ten minutes for one model call and twenty-five in all, and JEV off", () => {

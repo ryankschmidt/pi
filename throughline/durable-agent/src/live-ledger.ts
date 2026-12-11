@@ -56,7 +56,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -594,20 +594,37 @@ export type LiveLedgerOptions = {
 	settingsFile?: string;
 	/** Sends one request to the JEV broker; default the module's own fetch with its 30-second timeout. */
 	post?: Post;
-	/**
-	 * Called once, at a run end, when the installed module copy has changed since this program loaded it; default asks
-	 * the program to close between turns (the signal `ryan ship durable` sends), so the next turn loads the new copy.
-	 */
-	newModule?: () => void;
+	/** Where a newly installed module copy is copied before it is loaded in place; default `~/.local/state/live-ledger/loaded`. */
+	loadedCopies?: string;
 };
 
 /**
- * Close between turns, as after a ship of the agent program (main.ts: SIGUSR2 aborts newBuild, program.ts closes once
- * idle). Nothing happens when nothing listens for the signal: a program already closing, or a test.
+ * A copy of the installed module folder under `root`, one per installed version and stamp, shared by every program on
+ * the machine. Loading from a new folder gives every file of the module a new URL, so the whole module is fresh: an ES
+ * module re-imported from the same folder would load its entry files again and keep the files they import from the
+ * first load, two versions mixed. The folder holds only `dist`, `commands` and `package.json` (no dependencies).
  */
-const closeBetweenTurns = (): void => {
-	if (process.listenerCount("SIGUSR2") > 0) process.kill(process.pid, "SIGUSR2");
-};
+function moduleCopy(dir: string, root: string, stamp: string): string {
+	let version = "unknown";
+	try {
+		version = String((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version?: unknown }).version ?? "unknown");
+	} catch {
+		// the stamp alone names the copy
+	}
+	const copy = join(root, `${version}-${createHash("sha256").update(stamp).digest("hex").slice(0, 12)}`);
+	if (existsSync(join(copy, "package.json"))) return copy;
+	mkdirSync(root, { recursive: true });
+	const making = `${copy}.making-${process.pid}`;
+	cpSync(dir, making, { recursive: true, filter: (from) => basename(from) !== "node_modules" });
+	try {
+		renameSync(making, copy);
+	} catch (error) {
+		// Another program made the same copy first; that one is used.
+		rmSync(making, { recursive: true, force: true });
+		if (!existsSync(join(copy, "package.json"))) throw error;
+	}
+	return copy;
+}
 
 /**
  * The ledger of one conversation. Its history is kept and a fork starts from the value stored at the entry it forks at
@@ -892,8 +909,10 @@ async function newestOwnUserEntry(tx: Tx, conversationId: ConversationId): Promi
 function build(module: LedgerModule, current: () => LiveLedgerSettings, options: LiveLedgerOptions) {
 	// A program loads Live Ledger once, at its start, so a ship of the module reached a running thread only when its program
 	// started again: on Dec 11, 2026 Live Ledger 0.6.12 was installed at 9:05 AM PST and thread 076a04d0, whose program had
-	// started at 5:41 AM, compacted at 9:06 AM with the old module and its 275 index rows. At each run end the installed
-	// copy's package.json is compared with the one loaded; once it differs, the program closes between turns.
+	// started at 5:41 AM, compacted at 9:06 AM with the old module and its 275 index rows; thread 27dc057f, signalled to
+	// close between turns at 9:18 AM, was still in the same run when it compacted at 9:49 AM with the old module. At each
+	// compaction the installed copy's package.json is compared with the one loaded; when it differs, the new copy is loaded
+	// in place before the account is made, and every later use of the module in this program is the new copy's.
 	const moduleDir = options.dir ?? LIVE_LEDGER_MODULE_DIR;
 	const moduleStamp = (): string => {
 		try {
@@ -903,13 +922,23 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			return "absent";
 		}
 	};
-	const loadedStamp = moduleStamp();
-	let toldNewModule = false;
-	const newModuleInstalled = (): void => {
-		if (toldNewModule || loadedStamp === "absent" || moduleStamp() === loadedStamp) return;
-		toldNewModule = true;
-		options.log(`live ledger: a new copy is installed at ${moduleDir}; this program closes between turns so the next turn loads it`);
-		(options.newModule ?? closeBetweenTurns)();
+	let loadedStamp = moduleStamp();
+	const refreshModule = async (): Promise<void> => {
+		const now = moduleStamp();
+		if (now === loadedStamp || now === "absent") return;
+		loadedStamp = now;
+		let fresh: LedgerModule | string;
+		try {
+			fresh = await liveLedgerModule(moduleCopy(moduleDir, options.loadedCopies ?? join(homedir(), ".local", "state", "live-ledger", "loaded"), now));
+		} catch (error) {
+			fresh = `its copy could not be made (${message(error)})`;
+		}
+		if (typeof fresh === "string") {
+			options.log(`live ledger: a new copy is installed at ${moduleDir} and was not loaded: ${fresh}; this program keeps the copy it has`);
+			return;
+		}
+		module = fresh;
+		options.log(`live ledger: the copy newly installed at ${moduleDir} is loaded, from this compaction on`);
 	};
 	const { log, storeDir } = options;
 	// The broker and the reading list are fixed at start; the boundary numbers below read `current()` at each use.
@@ -1500,6 +1529,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 			try {
 				const kept = await api.memo<string>(ACCOUNT_MEMO, context);
 				if (kept !== undefined) return { kind: "summary", summary: kept };
+				await refreshModule();
 				const now = current();
 				const read: Reader = (query, limit, cursor) => api.entries(query, limit, cursor, context);
 				const ledger = await aboveReset(read, Number(api.conversationId), ledgerOf(await api.snapshot(doc, api.conversationId, context), await api.snapshot(beganDoc, context)));
@@ -1664,10 +1694,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				return undefined;
 			}
 		},
-		afterRun: (run) => {
-			newModuleInstalled();
-			return { tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] };
-		},
+		afterRun: (run) => ({ tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
 		beforeRequest: async (request, api, context) => {
 			try {
 				const text = await ask(request.messages, api, context);
