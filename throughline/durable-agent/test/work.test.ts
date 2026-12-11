@@ -407,6 +407,29 @@ test("a reply on a quoted passage is recorded with the sender's own words, not t
 	} finally { await w.harness.close(context); }
 });
 
+// Dec 11, 2026: a reply of Ryan's that is only comments on quoted passages has no text outside its links; his words are
+// in each link's `comment=`, URL-encoded. The first link is the real opening of entry 25284 in thread 076a04d0's store
+// (Citation-Format-Evidence-2026-12-08.json, old_throughline_install.opening, beside the Dec 8 pi-trial findings), closed
+// where the evidence was cut.
+test("a reply that is only comments on quoted passages is recorded with his comments, decoded, in its title and quote", async () => {
+	const w = await owedWorld();
+	try {
+		const opening = "[Assistant quote](t3-citation://v1/01fd2de3-5b5f-45e3-8907-93f97f730165/076a04d0-f5aa-4f38-a431-52e9e73f98e7/message%3Aprovider%3Api%3Anative-item%3Aprovider-turn%253Aprovider%253Api%253Anative-turn%253Aprovider-thread%25253Aprovider%25253Api%25253Anative-thread%25253Apending%2525253Arun%2525253Athread%2525253A076a04d0-f5aa-4f38-a431-52e9e73f98e7%2525253Aordinal%2525253A1%25253Aattempt%25253Arun-attempt%25253Arun%25253Arun%2525253Athread%2525253A076a04d0-f5aa-4f38-a431-52e9e73f98e7%2525253Aordinal%2525253A38%25253Aattempt%25253A1%253Aanswer%253A63?text=+I+spent+no+step+on+who+wrote+the+note%2C+because+the+tag+said+it.&start=900&end=964&prefix=edger+refused+both.+Then+I+read.&suffix=+This+is+one+run+on+the+old+word&comment=You+spent+no+step+on+who+wrote+the+note%3F+Below+is+all+you.+Granted%2C+I+have+you+on+extra+high+thinking%2C+which+means+extra+high+tokens.+So+you+probably+thought+more)";
+		const second = "[Assistant quote](t3-citation://v1/env/thread%3Aa/message%3Ab?text=The+next+step+is+yours.&start=1&end=2&prefix=x&suffix=y&comment=No%2C+it+is+yours.+Do+it+now.)";
+		w.faux.setResponses([fauxAssistantMessage("Ok."), fauxAssistantMessage("Ok.")]);
+		const id = await w.send(`${opening}\n\n${second}`);
+		await w.settle(id);
+		const item = (await w.doc()).items[`m${Number(id)}`]!;
+		assert.equal(item.source?.quote, "You spent no step on who wrote the note? Below is all you. Granted, I have you on extra high thinking, which means extra high tokens. So you probably thought more\nNo, it is yours. Do it now.");
+		assert.equal(item.title, "Ryan's message: “You spent no step on who wrote the note? Below is all you. G…”");
+		// His words outside the links and in them, in the order he wrote them.
+		w.faux.setResponses([fauxAssistantMessage("Ok."), fauxAssistantMessage("Ok.")]);
+		const mixed = await w.send(`First this. ${second} And then this.`);
+		await w.settle(mixed);
+		assert.equal((await w.doc()).items[`m${Number(mixed)}`]!.source?.quote, "First this.\nNo, it is yours. Do it now.\nAnd then this.");
+	} finally { await w.harness.close(context); }
+});
+
 test("a message sent while the agent is busy is on the record before Durable places it and before the request that carries it", async () => {
 	const w = await owedWorld();
 	try {

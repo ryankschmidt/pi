@@ -617,12 +617,28 @@ export function delegationResult(text: string): { taskId: string; status: string
 const CITATION = /\[[^\]]*\]\(t3-citation:\/\/[^)\s]*\)/g;
 
 /**
- * The sender's own words: the first passage of the message outside its citation links, still an exact passage of it. A
- * reply on a quoted passage starts with a link of several hundred characters; Dec 6, 2026, 4:21 PM PST, Ryan's reply in
- * the Order A worker's thread was recorded with the link as its title and quote and none of his words.
+ * The sender's own words, in the order written: each passage outside the message's citation links, and the comment on
+ * each quoted passage, which its link carries URL-encoded as `comment=`. A reply on a quoted passage starts with a link of
+ * several hundred characters; Dec 6, 2026, 4:21 PM PST, Ryan's reply in the Order A worker's thread was recorded with the
+ * link as its title and quote and none of his words. Until Dec 11, 2026 only the first passage outside the links was
+ * taken, so a reply made only of comments on quoted passages still fell back to its whole text, link text with his words
+ * encoded inside it (thread 076a04d0, items m10048 and m18544 among 17 of 62 open items). The words are decoded, so
+ * they are not a byte-exact passage of the stored message; the readers of a recorded quote (the title here, the
+ * end-of-answer reminder, the shared workspace page, the work-record ingester) show it and do not look it up. A message
+ * with neither keeps its whole text.
  */
 function ownWords(text: string): string {
-	return text.split(CITATION).map((part) => part.trim()).find((part) => part.length > 0) ?? text;
+	const words: string[] = [];
+	let at = 0;
+	for (const link of text.matchAll(CITATION)) {
+		words.push(text.slice(at, link.index).trim());
+		const query = link[0].indexOf("?");
+		words.push(query < 0 ? "" : (new URLSearchParams(link[0].slice(query + 1, -1)).get("comment") ?? "").trim());
+		at = link.index + link[0].length;
+	}
+	words.push(text.slice(at).trim());
+	const own = words.filter((part) => part.length > 0);
+	return own.length === 0 ? text : own.join("\n");
 }
 
 function messageText(content: UserInput): string {
