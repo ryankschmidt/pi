@@ -1473,13 +1473,25 @@ test("round 7, change 1: a pass reads only the entries of the runs it records or
 });
 
 // A compaction with a broker that is slow and still answers. The requests go through the module's own post (fetch with a
-// timeout a try) to a real endpoint; only the timeout is scaled, 400 ms for the module's 30,000, so "just under the
-// timeout" is 300 ms. The tries, the 1 and 2 second waits between them and the six at once are the module's own.
+// timeout a try) to a real endpoint; only the timeout is scaled, 2,000 ms for the module's 30,000, so "just under the
+// timeout" is 1,500 ms. The tries, the 1 and 2 second waits between them and the six at once are the module's own.
+// The broker records when each try of each request reached it, so the tests read the six at once, the seventh's wait
+// and the waits between tries from the requests themselves.
+// Dec 11, 2026: until then the timeout was 400 ms, the answer came at 300 ms, and the tests read the six at once and
+// the waits from the whole compaction's time against a window 300 ms wide. Both measured the Mac's load as well: the ship
+// test that morning failed all three with 607, 4,827 and 956 ms while the load average was 30 to 85, every count right,
+// and at a load of 161 one answer missed the 100 ms left before the timeout, because the broker and the compaction share
+// one process. 500 ms is left now.
+const TRY_TIMEOUT_MS = 2000;
+const ANSWER_DELAY_MS = 1500;
 async function slowBroker() {
-	const tries = new Map<string, number>();
 	const broker = {
+		/** For each request (its state and questions), when each of its tries reached the broker, in milliseconds. */
+		arrivals: new Map<string, number[]>(),
+		/** How many requests first reached the broker after it had sent its first answer. */
+		arrivedAfterFirstAnswer: 0,
 		/** Milliseconds before each answer. */
-		delay: 300,
+		delay: ANSWER_DELAY_MS,
 		/** How many tries of each request get no answer before one does. */
 		unanswered: 0,
 		received: 0,
@@ -1503,9 +1515,14 @@ async function slowBroker() {
 			}
 			// A try of the same request carries a new request id; its state and questions are the same.
 			const key = JSON.stringify([request.state, request.questions]);
-			const n = (tries.get(key) ?? 0) + 1;
-			tries.set(key, n);
-			if (n === 1) broker.received++;
+			const times = broker.arrivals.get(key) ?? [];
+			times.push(Date.now());
+			broker.arrivals.set(key, times);
+			const n = times.length;
+			if (n === 1) {
+				broker.received++;
+				if (broker.heldAtFirstAnswer > 0) broker.arrivedAfterFirstAnswer++;
+			}
 			if (n <= broker.unanswered) return;
 			setTimeout(() => {
 				if (broker.heldAtFirstAnswer === 0) broker.heldAtFirstAnswer = broker.received;
@@ -1530,7 +1547,7 @@ async function slowCompaction(shapes: number, broker: Awaited<ReturnType<typeof 
 		await w.say("Then tell me which is the largest.", w.root, OPERATOR);
 		// From here on: the module's own post, with the scaled timeout, to the slow broker.
 		const { fetchPost } = (await import(pathToFileURL(join(MODULE, "dist/Commands.js")).href)) as { fetchPost: (broker: string | null, timeoutMs?: number) => typeof w.jev.post };
-		w.jev.post = fetchPost(broker.url, 400);
+		w.jev.post = fetchPost(broker.url, TRY_TIMEOUT_MS);
 		const started = Date.now();
 		await w.compact();
 		return { took: Date.now() - started, account: textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")) };
@@ -1547,7 +1564,8 @@ test("round 7, change 3: a broker that answers each request just under the timeo
 		const compaction = await slowCompaction(240, broker);
 		assert.equal(broker.received, 6);
 		assert.equal(broker.heldAtFirstAnswer, 6, "all six were with the broker before its first answer");
-		assert.ok(compaction.took >= 300 && compaction.took < 600, `the compaction took ${compaction.took} ms: one answer's time`);
+		assert.deepEqual([...broker.arrivals.values()].map((times) => times.length), [1, 1, 1, 1, 1, 1], "each was answered at its first try");
+		assert.ok(compaction.took >= ANSWER_DELAY_MS, `the compaction took ${compaction.took} ms: it waited for the answers`);
 		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
@@ -1559,8 +1577,18 @@ test("round 7, change 3: the longest a compaction can wait for one request: two 
 	broker.unanswered = 2;
 	try {
 		const compaction = await slowCompaction(240, broker);
-		// 400 + 1,000 + 400 + 2,000 + 300 ms: with the module's 30-second timeout that is 30 + 1 + 30 + 2 + 30 = 93 seconds.
-		assert.ok(compaction.took >= 4100 && compaction.took < 4700, `the compaction took ${compaction.took} ms: one request's tries`);
+		// 2,000 + 1,000 + 2,000 + 2,000 + 1,500 ms: with the module's 30-second timeout that is 30 + 1 + 30 + 2 + 30 = 93 seconds.
+		const requests = [...broker.arrivals.values()];
+		assert.deepEqual(requests.map((times) => times.length), [3, 3, 3, 3, 3, 3], "each of the six was tried three times");
+		for (const [first, second, third] of requests) {
+			// Between two tries: the try's timeout, then the module's wait. A first try can reach the broker late while the
+			// compaction builds the other five in the same process (2,766 ms between tries at a load of 107), so each window
+			// runs from halfway between the wait and the next shorter one to halfway to the next longer one: no wait, 1 second,
+			// 2 seconds, 4 seconds.
+			assert.ok(second! - first! >= TRY_TIMEOUT_MS + 500 && second! - first! < TRY_TIMEOUT_MS + 1500, `the second try came ${second! - first!} ms after the first: a timeout and the 1 second wait`);
+			assert.ok(third! - second! >= TRY_TIMEOUT_MS + 1500 && third! - second! < TRY_TIMEOUT_MS + 3000, `the third try came ${third! - second!} ms after the second: a timeout and the 2 second wait`);
+		}
+		assert.ok(compaction.took >= TRY_TIMEOUT_MS + 1000 + TRY_TIMEOUT_MS + 2000 + ANSWER_DELAY_MS, `the compaction took ${compaction.took} ms: it waited for the third tries' answers`);
 		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
@@ -1574,7 +1602,9 @@ test("round 7, change 3: a seventh request waits for a second round, because the
 		const compaction = await slowCompaction(241, broker);
 		assert.equal(broker.received, 7);
 		assert.equal(broker.heldAtFirstAnswer, 6);
-		assert.ok(compaction.took >= 600 && compaction.took < 900, `the compaction took ${compaction.took} ms: two answers' time`);
+		assert.equal(broker.arrivedAfterFirstAnswer, 1, "the seventh was sent when an answer freed one of the six places");
+		assert.deepEqual([...broker.arrivals.values()].map((times) => times.length), [1, 1, 1, 1, 1, 1, 1], "each was answered at its first try");
+		assert.ok(compaction.took >= 2 * ANSWER_DELAY_MS, `the compaction took ${compaction.took} ms: it waited for the seventh's answer after a first one`);
 		assert.match(compaction.account, READ_SHAPE);
 	} finally {
 		broker.close();
