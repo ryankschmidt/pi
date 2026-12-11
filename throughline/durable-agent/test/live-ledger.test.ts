@@ -5,9 +5,9 @@
 // run in is test/fixtures/live-ledger-world.ts; the kill tests start test/fixtures/live-ledger-kill-program.ts.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Message } from "@earendil-works/pi-ai";
@@ -462,7 +462,7 @@ test("(f) the agent is asked for a note near the boundary line, ledger_note save
 	assert.match(ask, /^\[live ledger\] Your context is at [\d,]+ tokens\. At 2,250 it is compacted: you keep the last 400 tokens word for word and get the ledger's account of everything before them\. /);
 	assert.ok(ask.includes("Write down where you are stopping, which the account cannot hold: the user's last request") && ask.endsWith("Call ledger_note with it. It comes back to you first, word for word."));
 	const results = (await w.entries()).filter((entry) => entry.kind === "pi.tool-result").map(textOf);
-	assert.ok(ask.includes("The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read."), "the one sentence of the note request that says what the account and ledger_view hold");
+	assert.ok(ask.includes("The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, the file that holds an index of every turn, and the documents to read again: a document stays on that list to read in full when your note names it, an open step names it as evidence, or it was named or written since the last compaction; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read."), "the one sentence of the note request that says what the account and ledger_view hold");
 	const view = results.find((text) => text.startsWith("LIVE LEDGER · this thread's record · as of entry "))!;
 	assert.ok(view, results.join("\n---\n").slice(0, 400));
 	assert.ok(view.includes("MESSAGES THIS THREAD RECEIVED — 3; each with its entry number, sender, time and first words"));
@@ -1128,6 +1128,33 @@ test("a compaction lists the files the conversation's open or blocked deliverabl
 	assert.ok(account.includes(`READ ${concept} | evidence of your blocked step w1.1 (“Layout round”); not opened by you so far | 15 characters`), account);
 	assert.ok(!account.includes(done), "a met deliverable lists nothing");
 	assert.deepEqual(w.logs.filter((line) => line.includes("deliverables were not read")), []);
+	// Live Ledger 0.6.14 (thread 076a04d0, Dec 11, 2026: 28 evidence documents, 3 of them of the one deliverable that had
+	// changed): at the next compaction, only the evidence of a deliverable that changed since is read again.
+	await w.say("Go on.", w.root, OPERATOR);
+	await w.harness.commit(async (tx) => {
+		await tx.appendEntry(w.root.id, { kind: "throughline.work-change", data: { action: "updated", ids: ["w1"] } });
+	}, context);
+	await w.compact();
+	const next = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.match(next, new RegExp(`READ ${design.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\| evidence of your open deliverable w1`), next);
+	assert.ok(!next.includes(`READ ${concept}`) && /NAMED EARLIER — [^\n]*Design-Concept\.html \(evidence of your blocked step w1\.1 \(“Layout round”\), no change recorded/.test(next), next);
+});
+
+// A program loads Live Ledger at its start (Dec 11, 2026: thread 076a04d0 compacted at 9:06 AM PST with a module older than
+// the one installed at 9:05). At a run end after a new copy is installed, the program is asked once to close between turns.
+test("after a new Live Ledger copy is installed, the next run end asks the program once to close between turns", async () => {
+	const copy = join(mkdtempSync(join(tmpdir(), "live-ledger-copy-")), "live-ledger");
+	cpSync(MODULE, copy, { recursive: true });
+	let asked = 0;
+	const w = await world({ settings: { jev: false }, dir: copy, newModule: () => asked++ });
+	await w.say("First, list the files in the store folder.", w.root, OPERATOR);
+	assert.equal(asked, 0, "the copy it loaded is still the one installed");
+	writeFileSync(join(copy, "package.json"), `${readFileSync(join(copy, "package.json"), "utf8")}\n`);
+	await w.say("Then tell me which is the largest.", w.root, OPERATOR);
+	await w.say("And the smallest.", w.root, OPERATOR);
+	assert.equal(asked, 1);
+	assert.ok(w.logs.some((line) => line.includes("a new copy is installed")), w.logs.join("\n"));
+	rmSync(dirname(copy), { recursive: true, force: true });
 });
 
 test("by default the settings a new agent starts with name the shipped reader, ten minutes for one model call and twenty-five in all, and JEV off", () => {

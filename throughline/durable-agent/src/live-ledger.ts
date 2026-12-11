@@ -212,7 +212,7 @@ type LedgerModule = {
 		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; messages: Received[]; after: Lite[]; reading: TemplateReading; documents: string[]; cwd?: string; lens?: string | null },
 	): string;
 	/** The documents to read again, from the record: named in the note, named in a message, or kept by the agent. */
-	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null; work?: { id: string; title: string; status: string; step: boolean; files: string[] }[] }): string[];
+	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null; work?: { id: string; title: string; status: string; step: boolean; files: string[]; changed?: number | null }[] }): string[];
 	/** The reading recorded in an account's own text (its READING line), or undefined for an account that has none. */
 	parseReaderLine(account: string): { ok: boolean } | undefined;
 	/** ledger_view's text: the thread's record as code keeps it, and JEV's sections after it when its filing is switched on. */
@@ -594,6 +594,19 @@ export type LiveLedgerOptions = {
 	settingsFile?: string;
 	/** Sends one request to the JEV broker; default the module's own fetch with its 30-second timeout. */
 	post?: Post;
+	/**
+	 * Called once, at a run end, when the installed module copy has changed since this program loaded it; default asks
+	 * the program to close between turns (the signal `ryan ship durable` sends), so the next turn loads the new copy.
+	 */
+	newModule?: () => void;
+};
+
+/**
+ * Close between turns, as after a ship of the agent program (main.ts: SIGUSR2 aborts newBuild, program.ts closes once
+ * idle). Nothing happens when nothing listens for the signal: a program already closing, or a test.
+ */
+const closeBetweenTurns = (): void => {
+	if (process.listenerCount("SIGUSR2") > 0) process.kill(process.pid, "SIGUSR2");
 };
 
 /**
@@ -877,6 +890,27 @@ async function newestOwnUserEntry(tx: Tx, conversationId: ConversationId): Promi
 }
 
 function build(module: LedgerModule, current: () => LiveLedgerSettings, options: LiveLedgerOptions) {
+	// A program loads Live Ledger once, at its start, so a ship of the module reached a running thread only when its program
+	// started again: on Dec 11, 2026 Live Ledger 0.6.12 was installed at 9:05 AM PST and thread 076a04d0, whose program had
+	// started at 5:41 AM, compacted at 9:06 AM with the old module and its 275 index rows. At each run end the installed
+	// copy's package.json is compared with the one loaded; once it differs, the program closes between turns.
+	const moduleDir = options.dir ?? LIVE_LEDGER_MODULE_DIR;
+	const moduleStamp = (): string => {
+		try {
+			const stat = statSync(join(moduleDir, "package.json"));
+			return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+		} catch {
+			return "absent";
+		}
+	};
+	const loadedStamp = moduleStamp();
+	let toldNewModule = false;
+	const newModuleInstalled = (): void => {
+		if (toldNewModule || loadedStamp === "absent" || moduleStamp() === loadedStamp) return;
+		toldNewModule = true;
+		options.log(`live ledger: a new copy is installed at ${moduleDir}; this program closes between turns so the next turn loads it`);
+		(options.newModule ?? closeBetweenTurns)();
+	};
 	const { log, storeDir } = options;
 	// The broker and the reading list are fixed at start; the boundary numbers below read `current()` at each use.
 	const settings = current();
@@ -1292,12 +1326,15 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 	 * earlier version wrote, a summary the model wrote) is not such a start: nothing has read what lies before it.
 	 * A reset shows the model nothing from before it (rewind.ts), so everything starts again above one.
 	 */
-	const gather = async (read: Reader, file: string): Promise<{ kept: Lite[]; from: number | null }> => {
+	const gather = async (read: Reader, file: string): Promise<{ kept: Lite[]; from: number | null; changed: Map<string, number> }> => {
 		const header = `${JSON.stringify({ type: "session", version: 3, id: `durable:${basename(storeDir)}`, timestamp: new Date().toISOString(), cwd: options.cwd })}\n`;
 		let fd = openSync(file, "w");
 		let kept: Lite[] = [];
 		let parent: string | null = null;
 		let from: number | null = null;
+		// The newest recorded change of each deliverable (work.ts appends a throughline.work-change entry naming the ids it
+		// changed): Live Ledger 0.6.14 reads a deliverable's evidence again only at the compaction after it changed.
+		const changed = new Map<string, number>();
 		const again = () => {
 			closeSync(fd);
 			fd = openSync(file, "w");
@@ -1318,6 +1355,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 						again();
 						from = Number(entry.id);
 					}
+					if (entry.kind === "throughline.work-change") for (const id of ((entry.data as { ids?: unknown } | undefined)?.ids as unknown[] | undefined) ?? []) if (typeof id === "string") changed.set(id, Number(entry.id));
 					if (entry.kind === "pi.user" || entry.kind === "throughline.sender" || entry.kind === "pi.compaction") kept.push(lite(entry));
 					for (const model of entry.model ?? []) {
 						const at = (model as { timestamp?: unknown }).timestamp;
@@ -1330,7 +1368,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		} finally {
 			closeSync(fd);
 		}
-		return { kept, from };
+		return { kept, from, changed };
 	};
 	/**
 	 * Whether a file's first 8,000 bytes hold a zero byte: a program or other binary, which nobody reads back. The module
@@ -1484,10 +1522,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// The files this conversation's open or blocked deliverables name as evidence are listed with the deliverable as the
 				// reason (Live Ledger 0.6.10; thread 27dc057f, Dec 11, 2026: its open work's files were left out). A failed read of the
 				// work document lists nothing for it; the rest of the account is still written.
-				let work: { id: string; title: string; status: string; step: boolean; files: string[] }[] = [];
+				let work: { id: string; title: string; status: string; step: boolean; files: string[]; changed: number | null }[] = [];
 				try {
 					const items = Object.values((await api.snapshot(WorkDoc, api.conversationId, context))?.items ?? {});
-					work = items.map((item) => ({ id: item.id, title: item.title, status: item.status, step: item.parent !== null, files: item.evidence.filter((e) => e.kind === "file").map((e) => e.ref) }));
+					work = items.map((item) => ({ id: item.id, title: item.title, status: item.status, step: item.parent !== null, files: item.evidence.filter((e) => e.kind === "file").map((e) => e.ref), changed: gathered.changed.get(item.id) ?? null }));
 				} catch (error) {
 					context.abortSignal?.throwIfAborted();
 					log(`live ledger: the deliverables were not read for the readback list: ${message(error)}`);
@@ -1626,7 +1664,10 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				return undefined;
 			}
 		},
-		afterRun: (run) => ({ tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] }),
+		afterRun: (run) => {
+			newModuleInstalled();
+			return { tasks: [hookTask(start, { first: Number(run.first), answer: Number(run.answer), last: Number(run.last) })] };
+		},
 		beforeRequest: async (request, api, context) => {
 			try {
 				const text = await ask(request.messages, api, context);
@@ -1711,7 +1752,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 		const now = current();
 		if (tokens < boundaryAt - now.noteWindowTokens) return undefined;
 		if (ledger.note === undefined) {
-			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, an index of every turn and the documents to read again; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
+			return `[live ledger] Your context is at ${numbers(tokens)} tokens. At ${numbers(boundaryAt)} it is compacted: you keep the last ${numbers(now.keepRecentTokens)} tokens word for word and get the ledger's account of everything before them. The account will hold a reading of the whole conversation that an outside reader writes from Ryan's re-entry template, his last message whole, the file that holds an index of every turn, and the documents to read again: a document stays on that list to read in full when your note names it, an open step names it as evidence, or it was named or written since the last compaction; ledger_view shows this thread's record now: every message with its sender and entry number, and the files you wrote and read. Write down where you are stopping, which the account cannot hold: the user's last request (with its entry number when ledger_view lists it); what you have already delivered for it; what is still owed, or that nothing is; what may arrive late (a child's report, a wake, a review) and must not restart finished work; which items were your proposal and not the user's decision; what you worked out and have not written anywhere. Call ledger_note with it. It comes back to you first, word for word.`;
 		}
 		return `[live ledger] Your note is saved (${numbers(ledger.note.words.length)} characters). The boundary comes at ${numbers(boundaryAt)} tokens. If your work has moved on since you wrote it, call ledger_note again; the newest note is the one that comes back.`;
 	}
