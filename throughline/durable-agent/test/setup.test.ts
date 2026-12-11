@@ -152,11 +152,18 @@ function probe(
 	};
 	return new Promise((resolve) => {
 		const child = spawn(process.execPath, [PROBE, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
-		// A probe that never finishes (no idle timeout, say) is a failed probe, not a hung test run.
-		const deadline = setTimeout(() => child.kill("SIGKILL"), 8_000);
+		// A probe that never finishes (no idle timeout, say) is a failed probe, not a hung test run. Its 8 seconds start when
+		// it says it is set up: starting node and loading pi took up to about 8 seconds on Dec 11, 2026 at a load average
+		// near 100 and over 20 at 289, and the ship test killed a probe that had already been cut off on time. A probe that
+		// never gets set up is killed at 45 seconds; the tests' own timeouts leave room for that.
+		let deadline = setTimeout(() => child.kill("SIGKILL"), 45_000);
 		let out = "";
 		let err = "";
 		child.stdout.on("data", (chunk) => {
+			if (!out.startsWith("ready\n") && `${out}${chunk}`.startsWith("ready\n")) {
+				clearTimeout(deadline);
+				deadline = setTimeout(() => child.kill("SIGKILL"), 8_000);
+			}
 			out += chunk;
 		});
 		child.stderr.on("data", (chunk) => {
@@ -164,13 +171,13 @@ function probe(
 		});
 		child.on("exit", (code) => {
 			clearTimeout(deadline);
-			const lines = out.trim().split("\n");
+			const lines = out.trim().split("\n").filter((line) => line !== "ready");
 			resolve({ code, result: lines[0] ? (JSON.parse(lines[0]) as Record<string, unknown>) : {}, alive: lines.includes("alive"), stderr: err });
 		});
 	});
 }
 
-test("a stream that stalls is cut off near pi's idle timeout, and the process lives on", { timeout: 30_000 }, async () => {
+test("a stream that stalls is cut off near pi's idle timeout, and the process lives on", { timeout: 60_000 }, async () => {
 	const port = await server((_req, res) => {
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.write("data: first\n\n"); // then nothing more, connection held open
@@ -182,7 +189,7 @@ test("a stream that stalls is cut off near pi's idle timeout, and the process li
 	assert.ok(run.alive && run.code === 0, run.stderr);
 });
 
-test("a body closed mid-stream fails that fetch only; the process does not end", { timeout: 30_000 }, async () => {
+test("a body closed mid-stream fails that fetch only; the process does not end", { timeout: 120_000 }, async () => {
 	const port = await server((_req, res) => {
 		res.writeHead(200, { "content-type": "text/plain", "content-length": "1000" });
 		res.write("partial");
@@ -203,7 +210,7 @@ test("a body closed mid-stream fails that fetch only; the process does not end",
 	assert.ok(abandoned.alive && abandoned.code === 0, `exit ${String(abandoned.code)}: ${abandoned.stderr}`);
 });
 
-test("undici's internal Client error, raised when a cut response meets a finished handler, does not end the process", { timeout: 30_000 }, async () => {
+test("undici's internal Client error, raised when a cut response meets a finished handler, does not end the process", { timeout: 60_000 }, async () => {
 	// The socket is cut mid-response; the request's error handler throws, so undici emits "error" on the origin Client.
 	// Without the listener configureHttp puts on every Client and Pool, EventEmitter throws it and the process ends.
 	const port = await server((_req, res) => {
@@ -216,7 +223,7 @@ test("undici's internal Client error, raised when a cut response meets a finishe
 	assert.doesNotMatch(run.stderr, /Unhandled 'error' event/);
 });
 
-test("pi's httpProxy setting sends requests through the proxy as a tunnel", { timeout: 30_000 }, async () => {
+test("pi's httpProxy setting sends requests through the proxy as a tunnel", { timeout: 120_000 }, async () => {
 	const target = await server((_req, res) => res.end("from target"));
 	// The dispatcher tunnels every request (proxyTunnel, as the coding agent sets it), so the proxy sees a CONNECT.
 	const tunnels: string[] = [];

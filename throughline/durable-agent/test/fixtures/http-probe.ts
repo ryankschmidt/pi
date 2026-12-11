@@ -1,6 +1,7 @@
 // A process that sets up HTTP exactly as the agent program does (configureHttp over pi's settings) and fetches one
 // URL, so the setup's effects on a whole process can be observed: the idle timeout, a body cut off mid-stream, the
-// proxy setting. Prints one JSON line with what happened, then "alive" once the event loop has turned again.
+// proxy setting. Prints "ready" once set up, then one JSON line with what happened, then "alive" once the event loop has
+// turned again.
 //   node test/fixtures/http-probe.ts <url> <idleTimeoutMs> [<httpProxy>]
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import * as undici from "undici";
@@ -9,6 +10,7 @@ import { configureHttp } from "../../src/http.ts";
 const [url, timeout, proxy] = process.argv.slice(2) as [string, string, string | undefined];
 const abandon = process.env.PROBE_ABANDON === "1";
 configureHttp(SettingsManager.inMemory({ httpIdleTimeoutMs: Number(timeout), ...(proxy ? { httpProxy: proxy } : {}) }));
+process.stdout.write("ready\n");
 const started = Date.now();
 let result: object;
 if (process.env.PROBE_HANDLER_THROWS === "1") {
