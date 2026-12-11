@@ -21,7 +21,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { forkConversation, rewind } from "../src/rewind.ts";
-import { createWorkCheckExtension, createWorkExtension } from "../src/work.ts";
+import { createWorkCheckExtension, createWorkExtension, type WorkItem, WorkDoc } from "../src/work.ts";
 import { cleanup, context, countingScans, fakeJev, type Ledger, LONG, lastText, MARK, MODULE, OPERATOR, textOf, userEntry, type World, world } from "./fixtures/live-ledger-world.ts";
 import { answeredSince, unopenedSince } from "../src/live-ledger.ts";
 
@@ -1104,6 +1104,30 @@ test("by default JEV is asked nothing: a run is recorded by code alone, with no 
 	assert.equal(ledger.processedThrough, Number((await w.entries()).at(-1)!.id));
 	assert.deepEqual([fileOf(w).processedThrough, fileOf(w).runs], [ledger.processedThrough, 2]);
 	assert.deepEqual(w.logs, []);
+});
+
+// Thread 27dc057f, Dec 11, 2026, compaction at its entry 19887: the files its open deliverables name as evidence were left
+// off the readback list while old documents it had written twice were on it. The hook passes the work document's items.
+test("a compaction lists the files the conversation's open or blocked deliverables name as evidence, with the deliverable as the reason; a settled one lists nothing", async () => {
+	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
+	const design = join(w.tmp, "Design-Note.md");
+	const concept = join(w.tmp, "Design-Concept.html");
+	const done = join(w.tmp, "Done-Receipt.md");
+	for (const [path, text] of [[design, "# Design\n"], [concept, "<p>concept</p>\n"], [done, "# Done\n"]] as const) writeFileSync(path, text);
+	const item = (id: string, parent: string | null, title: string, status: WorkItem["status"], ref: string): WorkItem => ({ id, parent, title, deliverable: title, source: null, status, progress: "", evidence: [{ kind: "file", ref, note: "", check: "file-exists" }], blocker: null, taskId: 0 as WorkItem["taskId"], revision: 1, wake: 0, runtimeIssue: null, runtimeOutcome: null, mutations: {}, requested: null });
+	await w.harness.commit(async (tx) => {
+		const doc = await tx.doc(WorkDoc, w.root.id);
+		doc.items.w1 = item("w1", null, "Make the reader quiet", "open", design);
+		doc.items["w1.1"] = item("w1.1", "w1", "Layout round", "blocked", concept);
+		doc.items.w2 = item("w2", null, "Audit fixes", "met", done);
+	}, context);
+	await w.say("Build it.", w.root, OPERATOR);
+	await w.compact();
+	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.ok(account.includes(`READ ${design} | evidence of your open deliverable w1 (“Make the reader quiet”); not opened by you so far | 9 characters`), account);
+	assert.ok(account.includes(`READ ${concept} | evidence of your blocked step w1.1 (“Layout round”); not opened by you so far | 15 characters`), account);
+	assert.ok(!account.includes(done), "a met deliverable lists nothing");
+	assert.deepEqual(w.logs.filter((line) => line.includes("deliverables were not read")), []);
 });
 
 test("by default the settings a new agent starts with name the shipped reader, ten minutes for one model call and twenty-five in all, and JEV off", () => {

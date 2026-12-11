@@ -95,6 +95,7 @@ import { forChildren } from "./built-env.ts";
 import type { SubmitSender } from "./protocol.ts";
 import { type BoundarySettings, boundaryLine } from "./setup.ts";
 import { LIVE_LEDGER_FEATURE } from "./shipped.ts";
+import { WorkDoc } from "./work.ts";
 
 /** Where the logic module sits: the folder Ship Warden ships it to. */
 export const LIVE_LEDGER_MODULE_DIR = LIVE_LEDGER_FEATURE.folder;
@@ -211,7 +212,7 @@ type LedgerModule = {
 		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; messages: Received[]; after: Lite[]; reading: TemplateReading; documents: string[]; cwd?: string; lens?: string | null },
 	): string;
 	/** The documents to read again, from the record: named in the note, named in a message, or kept by the agent. */
-	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null }): string[];
+	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null; work?: { id: string; title: string; status: string; step: boolean; files: string[] }[] }): string[];
 	/** The reading recorded in an account's own text (its READING line), or undefined for an account that has none. */
 	parseReaderLine(account: string): { ok: boolean } | undefined;
 	/** ledger_view's text: the thread's record as code keeps it, and JEV's sections after it when its filing is switched on. */
@@ -1480,7 +1481,18 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// Ryan's design lens is first on every readback list (Ryan, Nov 30, 2026: "The lens is too important to hope it makes
 				// it into every list"); the settings file's designDocument names it, and "" leaves it off.
 				const lens = now.designDocument === "" ? null : now.designDocument;
-				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths(), lens });
+				// The files this conversation's open or blocked deliverables name as evidence are listed with the deliverable as the
+				// reason (Live Ledger 0.6.10; thread 27dc057f, Dec 11, 2026: its open work's files were left out). A failed read of the
+				// work document lists nothing for it; the rest of the account is still written.
+				let work: { id: string; title: string; status: string; step: boolean; files: string[] }[] = [];
+				try {
+					const items = Object.values((await api.snapshot(WorkDoc, api.conversationId, context))?.items ?? {});
+					work = items.map((item) => ({ id: item.id, title: item.title, status: item.status, step: item.parent !== null, files: item.evidence.filter((e) => e.kind === "file").map((e) => e.ref) }));
+				} catch (error) {
+					context.abortSignal?.throwIfAborted();
+					log(`live ledger: the deliverables were not read for the readback list: ${message(error)}`);
+				}
+				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths(), lens, work });
 				if (now.jev) {
 					// The retiring path: JEV's own picks follow the record's, each on its own line, when its filing is switched on.
 					try {
