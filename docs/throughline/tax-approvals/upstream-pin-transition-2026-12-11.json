@@ -1,0 +1,149 @@
+{
+  "schema": "throughline.upstream-pin-transition.v1",
+  "requested_by": "Pi fold seat (Claude on Pi Durable), delegated task pi-fold-1_9_1-2026-12-11-a of lead thread 076a04d0",
+  "approved_by": "jev-gate",
+  "approved_at": "2026-12-11T18:06:48.007Z",
+  "reason": "Ryan, Dec 10, 2026: 'we need to adopt v1.9 anyway because it contains accomodation for Google's new pilot program' and 'You can give the current throughline the same customizations so we have pi 1.9 running for both installs'. The Pi Durable agent program the current ThroughLine starts is built from this fork on upstream Pi 1.8.0 while the newest release is 1.9.1. Merge the upstream v1.9.1 release tag into the fork so the next built program runs on that release, preserving every ThroughLine customization. The pinned upstream moves from v1.8.0 (867444aa64) to v1.9.1 (85d8aa1104). No stock file is newly edited: the one stock-file difference is the existing two-line read-only schemaStep mount in packages/durable/src/storage/sqlite/storage.ts, carried unchanged from the previous pin; upstream did not change that file between the two releases.",
+  "from_pin": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+  "to_pin": "85d8aa1104042064da11f68c1f77cbd931dbb769",
+  "merge_parent": "42952a3ae627845a8423d8848059dd5e07778915",
+  "max_count": 1,
+  "jev_decision": {
+    "schema": "throughline.jev-gate-decision.v1",
+    "gate": "jev-gate",
+    "question_version": "tax-jev-gate.q2",
+    "facts": {
+      "repository": "fold-1.9.1",
+      "head": "42952a3ae627845a8423d8848059dd5e07778915",
+      "staged_tree": "a35d69fdd4e289522584c7ee06c570c7963f6410",
+      "requested_by": "Pi fold seat (Claude on Pi Durable), delegated task pi-fold-1_9_1-2026-12-11-a of lead thread 076a04d0",
+      "reason": "Ryan, Dec 10, 2026: 'we need to adopt v1.9 anyway because it contains accomodation for Google's new pilot program' and 'You can give the current throughline the same customizations so we have pi 1.9 running for both installs'. The Pi Durable agent program the current ThroughLine starts is built from this fork on upstream Pi 1.8.0 while the newest release is 1.9.1. Merge the upstream v1.9.1 release tag into the fork so the next built program runs on that release, preserving every ThroughLine customization. The pinned upstream moves from v1.8.0 (867444aa64) to v1.9.1 (85d8aa1104). No stock file is newly edited: the one stock-file difference is the existing two-line read-only schemaStep mount in packages/durable/src/storage/sqlite/storage.ts, carried unchanged from the previous pin; upstream did not change that file between the two releases.",
+      "kind": "pin-transition",
+      "from_pin": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+      "to_pin": "85d8aa1104042064da11f68c1f77cbd931dbb769",
+      "merge_parent": "42952a3ae627845a8423d8848059dd5e07778915",
+      "previous_baseline_count": 1,
+      "count": 1,
+      "max_count": 1,
+      "edited_paths": [
+        "packages/durable/src/storage/sqlite/storage.ts"
+      ],
+      "edited_before": [
+        "packages/durable/src/storage/sqlite/storage.ts"
+      ],
+      "change": {
+        "entries": [
+          {
+            "path": "packages/durable/src/storage/sqlite/storage.ts",
+            "reason": "Lets a Pi thread be read as a transcript from its store without writing to it: SqliteStorageOptions gains an optional schemaStep, and SqliteStorage.open calls it in place of applySqliteMigrationsForSchema when given (two lines). The fork-owned reader (throughline/durable-agent/src/store-read.ts) passes requireCurrentSchema, which reads the recorded schema version once and refuses any other, so a read-only open never migrates or writes. Without the option nothing changes. Approved by the growth gate: docs/throughline/tax-approvals/durable-storage-schema-step-mount-2026-11-23.json (commit eb947c8dc).",
+            "feature": "durable-store-read",
+            "seam_side": "upstream-mount"
+          }
+        ],
+        "plan": null
+      },
+      "seam_check": {
+        "ok": true,
+        "violations": []
+      },
+      "code_checks": [
+        {
+          "id": "requester-named",
+          "ok": true,
+          "detail": "requested_by is named and is not the gate"
+        },
+        {
+          "id": "reason-present",
+          "ok": true,
+          "detail": "a reason is written"
+        },
+        {
+          "id": "seam-check",
+          "ok": true,
+          "detail": "seam check with mounts passed"
+        },
+        {
+          "id": "to-pin-sha",
+          "ok": true,
+          "detail": "the new pin is a full commit id"
+        },
+        {
+          "id": "pin-moves",
+          "ok": true,
+          "detail": "the new pin differs from the current pin"
+        },
+        {
+          "id": "staged-ledger",
+          "ok": true,
+          "detail": "the staged tree carries a readable ledger"
+        },
+        {
+          "id": "staged-pin",
+          "ok": true,
+          "detail": "the staged ledger names the new pin in both places"
+        },
+        {
+          "id": "to-pin-upstream",
+          "ok": true,
+          "detail": "the new pin is an ancestor of the fetched upstream/main"
+        },
+        {
+          "id": "target-unchanged",
+          "ok": true,
+          "detail": "the target count is unchanged"
+        },
+        {
+          "id": "baseline-fork",
+          "ok": true,
+          "detail": "the staged baseline_fork is HEAD, the merge parent"
+        },
+        {
+          "id": "count-measured",
+          "ok": true,
+          "detail": "measured 1 stock files edited at the new pin; the staged baseline says 1"
+        },
+        {
+          "id": "count-history-row",
+          "ok": true,
+          "detail": "the first new-pin history row witnesses the measured count"
+        },
+        {
+          "id": "ledger-lists-approval",
+          "ok": true,
+          "detail": "the staged ledger lists the approval file docs/throughline/tax-approvals/upstream-pin-transition-2026-12-11.json"
+        },
+        {
+          "id": "from-pin-measured",
+          "ok": true,
+          "detail": "the current pin is a readable commit, so the edits before the fold can be measured"
+        }
+      ]
+    },
+    "facts_sha256": "939a60cc7aabc5ab5508c5ff38cc3f6a4d5b8041218dcd26cce4ae66a96690f5",
+    "jev": {
+      "request_id": "tax-jev-gate-f89f8200-3903-4c5a-9ace-3f8c3d44d36a",
+      "model": "jev-1.14.0",
+      "answers": {
+        "reason_states_purpose": 0.97,
+        "change_puts_logic_in_stock_file": 0.24,
+        "reason_misstates_edits": 0.05,
+        "reason_misstates_measured": 0.12
+      },
+      "usage": {
+        "input_tokens": 1789,
+        "output_tokens": 89
+      }
+    },
+    "jev_refusal": null,
+    "verdict": "approve",
+    "reasons": [
+      "code checks passed",
+      "jev: all four answers inside the approve band"
+    ],
+    "route": "approval-written",
+    "reasoning_seat_reason": null,
+    "decided_at": "2026-12-11T18:06:48.007Z",
+    "refusal_meaning": [],
+    "next_step": null
+  }
+}
