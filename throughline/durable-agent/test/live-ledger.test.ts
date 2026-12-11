@@ -885,7 +885,8 @@ test("a named document that cannot be read is not listed, JEV's own list that ca
 	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction"));
 	assert.ok(account.includes(MARK), w.logs.join("\n"));
 	assert.ok(!account.includes(`READ ${named}`), "a document nobody can open is not one to read back");
-	assert.ok(account.includes("READBACK LIST — nothing is listed"));
+	// Since live-ledger 0.6.9 (Dec 10, 2026) a document that can no longer be opened is said under NOT FOUND, not dropped.
+	assert.match(account, new RegExp(`NOT FOUND — 1 document [^\\n]*${named.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 	assert.match(account, /\nRYAN'S LAST MESSAGE, whole — entry \d+, [^\n]*\nThen tell me which step is the largest\.\n/);
 	assert.equal(w.summaries(), 0, "no model wrote a summary");
 	assert.ok(w.logs.some((line) => line.startsWith("live ledger: JEV's reading list was not picked for this compaction: ")), w.logs.join("\n"));
