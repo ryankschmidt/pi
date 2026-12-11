@@ -32,7 +32,7 @@ const workStateFields = compile(obj({ items: map(obj({
 	runtimeOutcome: nullable(oneOf(["completed", "failed", "aborted", "orphaned", "faulted", "missing"])),
 	mutations: map(obj({ taskId: idField, settlement: nullable(oneOf(["met", "cancelled"])), outcome: oneOf(["pending", "applied", "interrupted"]) }, { open: true })),
 	requested: nullable(obj({ status: oneOf(["met", "cancelled"]), progress: str(), evidence: arr(evidenceField), mutation: str() }, { open: true })),
-	origin: opt(obj({ from: oneOf(["ryan", "agent", "scheduled"]), submissionId: idField, threadId: nullable(str()), adoptedBy: nullable(str()), reminded: bool() }, { open: true })),
+	origin: opt(obj({ from: oneOf(["ryan", "agent", "scheduled", "page"]), submissionId: idField, threadId: nullable(str()), adoptedBy: nullable(str()), reminded: bool() }, { open: true })),
 	delegation: opt(obj({ taskId: str(), link: nullable(str()) }, { open: true })),
 }, { open: true })) }, { open: true }));
 const taskAddressFields = { id: idField, conversationId: idField, kind: str(), owner: opt(idField) };

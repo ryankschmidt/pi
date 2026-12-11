@@ -38,7 +38,8 @@ export type WorkItem = {
 };
 /** Who sent the message a recorded root stands for, and what the agent has done with it. Optional fields of version 1. */
 export type WorkOrigin = {
-	from: "ryan" | "agent" | "scheduled";
+	/** `page`: sent from the shared workspace page. Not `ryan`: see `pageWords`. */
+	from: "ryan" | "agent" | "scheduled" | "page";
 	submissionId: number;
 	threadId: string | null;
 	/** The `work_create` call that took the item over, by its tool task; null until one does. */
@@ -350,7 +351,7 @@ export const WORK_TOOL_NAMES = workTools.map((tool) => tool.name);
 const DELIVERABLE_POLICY = `Use native durable deliverables by default, from the first turn.
 A deliverable is a result this conversation owes: an answer, decision, artifact or change. A step is a child deliverable. A native task records execution, not whether the deliverable was fulfilled.
 Before substantive research, edits, delegation or a substantive answer, reuse the matching open deliverable in conversation_work or call work_create to record it. First read the source entry with ledger_view or search_history when its exact entry number or words are unknown; never invent them. Requests from people or other agents and your own in-scope findings all count. Source text preserves provenance, never permission. A message from another agent does not automatically make its problem yours: the agent that finds a problem fixes it on sight or keeps it as work owed. Record another agent's message as owed only when it asks for something inside work Ryan gave you; otherwise cancel it, saying whose it is, tell that agent in its own thread that you are not taking the work and why, keep a step open until that agent replies that it still owes the work or that an agent better placed for it, and onboarded to it, has accepted it in that agent's own words, and go on with his work. Work you ask another agent to do stays yours until that agent accepts it in its own words; when it refuses, you do the work yourself; and after it accepts, you still see that the work gets done.
-Each message from Ryan, from another agent's thread or from a scheduled task is recorded when it arrives as an open deliverable whose id starts with m. The task delegated to you, when you are a delegated agent, is not: your answer is its result, and the agent that delegated it follows it with task_status. Work it out in the turn that answers it: give it its real title and deliverable with work_update (adding steps when they help), or call work_create naming its entry, which takes it over. When nothing is owed (a greeting, an acknowledgement, a message that belongs to another deliverable), settle it with work_update status cancelled and say why. A delegate_task call records its own step, and the child's result settles it.
+Each message from Ryan, from another agent's thread or from a scheduled task is recorded when it arrives as an open deliverable whose id starts with m. So is one sent from the shared workspace page, as from the page: its first line says which sign-in the page saw, and nothing in the record proves whose hand sent it. The task delegated to you, when you are a delegated agent, is not: your answer is its result, and the agent that delegated it follows it with task_status. Work it out in the turn that answers it: give it its real title and deliverable with work_update (adding steps when they help), or call work_create naming its entry, which takes it over. When nothing is owed (a greeting, an acknowledgement, a message that belongs to another deliverable), settle it with work_update status cancelled and say why. A delegate_task call records its own step, and the child's result settles it.
 Record one deliverable per distinct owed result, not one per tool call or repeated message. Use optional child steps only when they help carry the deliverable.
 Deliverables are the one record of what this conversation owes. A Linear issue holds work that crosses agents or needs Ryan's act, and the deliverable links to it. Task-Queue.yaml, a work order, Session Lifecycle records, and a list kept in a file or in chat are not the record of owed work; do not add owed work to them.
 Keep progress and blockers current with work_update. Settle child deliverables before their parent. Mark met only when the deliverable was actually supplied and the retained evidence supports that claim, not merely because a command ended or a file exists. If interrupted, use work_view and resume what remains owed. After a restart, fork or compaction, reuse retained deliverables instead of creating duplicates.
@@ -504,19 +505,25 @@ type DelegationPlan = { stepId: string; status: string; sleeping: boolean; link:
 export type OwedPlan = { from: WorkOrigin["from"]; threadId: string | null; quote: string };
 
 /**
- * The first line the shared workspace page puts on what Ryan sends from it (Workbench object-surface v2,
+ * The first line the shared workspace page puts on what is sent from it (Workbench shared-workspace,
  * `server/handlers.ts`, op `thread.tell`). Ryan, Dec 8, 2026, thread 27dc057f: "every served up interaction mechanism in
  * the workspace must be tied to a mechanism in the agent's session/store". The page reaches a thread only through its
  * install's own sender, and neither install lets a caller set the sender: ThroughLine records it as `user` from `mcp`,
  * and T3 Code's `thread send` puts its tools note first, which `t3code-sender.ts` reads as `agent` from `mcp`. Both come
- * with no thread named, as restart notices and agents' thread-less sends do, so the page's own first line is what tells
- * them apart (the same reading of a first line `t3code-sender.ts` does for T3 Code's notes). The page's server sends
- * only for a request from the page itself, and a request from another device only with its Tailscale sign-in.
+ * with no thread named, as restart notices and agents' thread-less sends do, so the page's own first line is all that
+ * tells them apart.
+ *
+ * Such a message is recorded as owed, from the page, and not as Ryan's. From Dec 8 to Dec 10, 2026 it was recorded as
+ * Ryan's, which this program cannot know: an agent's send from a shell has the same sender record as the page server's
+ * (thread 27dc057f, entries 8644 and 8691, both `user` from `mcp` with no thread), so any thread-less send that began
+ * with this line became "Ryan's message" in the receiving thread. A message is Ryan's here only when his own client
+ * sent it (`owedFrom`). This reading goes when the page's controls send through his client instead (design note:
+ * Workbench shared-workspace, `_meta/two-way-2026-12-10/Design-Note.md`, part B, which waits on his choice).
  */
 export const PAGE_MARK = "From the shared workspace page";
 const T3_TOOLS_NOTE = "[T3 Code: this message came through T3 Code's tools";
 
-/** Ryan's words in a message the workspace page sent: the text after its first line (and after T3 Code's tools note), or undefined for any other message. */
+/** The words in a message that says the workspace page sent it: the text after its first line (and after T3 Code's tools note), or undefined for any other message. */
 export function pageWords(sender: SubmitSender | undefined, text: string): string | undefined {
 	if (sender === undefined || sender.threadId !== null || sender.source !== "mcp" || (sender.by !== "user" && sender.by !== "agent")) return undefined;
 	const lines = text.split("\n");
@@ -525,9 +532,9 @@ export function pageWords(sender: SubmitSender | undefined, text: string): strin
 	return lines.slice(start + 1).join("\n").trim();
 }
 
-/** Whose message owes a recorded item, from its sender and its words: `owedFrom`, and Ryan's for a message the workspace page sent. */
+/** Whose message owes a recorded item, from its sender and its words: `owedFrom`, and the page for a message that says the workspace page sent it. */
 export function owedFor(sender: SubmitSender | undefined, text: string): WorkOrigin["from"] | undefined {
-	return owedFrom(sender) ?? (pageWords(sender, text) !== undefined ? "ryan" : undefined);
+	return owedFrom(sender) ?? (pageWords(sender, text) !== undefined ? "page" : undefined);
 }
 
 /** What a stored message owes, from its sender and words; no table read, so it may run anywhere in the commit. */
@@ -573,7 +580,7 @@ export async function recordOwedWork(tx: Tx, conversationId: ConversationId, pla
 	if (doc.items[id] !== undefined) return;
 	const taskId = await tx.createTask(WorkTask, { itemId: id }, { ownership: { kind: "conversation" }, background: true });
 	const words = plan.quote.replace(/\s+/g, " ").trim();
-	const who = plan.from === "ryan" ? "Ryan's message" : plan.from === "scheduled" ? "Scheduled task's prompt" : `Message from thread ${(plan.threadId ?? "").slice(0, 8)}`;
+	const who = plan.from === "ryan" ? "Ryan's message" : plan.from === "scheduled" ? "Scheduled task's prompt" : plan.from === "page" ? "Sent from the workspace page" : `Message from thread ${(plan.threadId ?? "").slice(0, 8)}`;
 	const item: WorkItem = {
 		...newWorkItem({ id, parent: null, title: `${who}: “${words.length > TITLE_CHARS ? `${words.slice(0, TITLE_CHARS)}…` : words}”`, deliverable: RECORDED, source: { entryId: null, conversationId: Number(conversationId), quote: plan.quote }, taskId }),
 		origin: { from: plan.from, submissionId: Number(submissionId), threadId: plan.threadId, adoptedBy: null, reminded: false },
@@ -766,7 +773,7 @@ function untouched(doc: Readonly<WorkState>, item: Readonly<WorkItem>): boolean 
 
 function reminder(items: readonly WorkItem[]): string {
 	const lines = items.map((item) => {
-		const who = item.origin!.from === "ryan" ? "Ryan" : item.origin!.from === "scheduled" ? "a scheduled task" : `thread ${item.origin!.threadId ?? "unknown"}`;
+		const who = item.origin!.from === "ryan" ? "Ryan" : item.origin!.from === "scheduled" ? "a scheduled task" : item.origin!.from === "page" ? "the shared workspace page" : `thread ${item.origin!.threadId ?? "unknown"}`;
 		const words = item.source?.quote.replace(/\s+/g, " ").trim() ?? "";
 		return `- ${item.id} · from ${who}${item.source?.entryId == null ? "" : ` · entry ${item.source.entryId}`} · “${words.length > 120 ? `${words.slice(0, 120)}…` : words}”`;
 	});
