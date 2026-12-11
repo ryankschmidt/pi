@@ -212,7 +212,7 @@ type LedgerModule = {
 		extra: { reason: string; firstKept: number | null; last: number; instructions?: string; messages: Received[]; after: Lite[]; reading: TemplateReading; documents: string[]; cwd?: string; lens?: string | null },
 	): string;
 	/** The documents to read again, from the record: named in the note, named in a message, or kept by the agent. */
-	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null; work?: { id: string; title: string; status: string; step: boolean; files: string[]; changed?: number | null }[] }): string[];
+	documentsFromRecord(ledger: Ledger, extra: { messages: Received[]; after: Lite[]; cwd?: string; file: (path: string) => number | null; lens?: string | null; work?: { id: string; title: string; status: string; step: boolean; files: string[]; changed?: number | null }[]; thread?: string }): string[];
 	/** The reading recorded in an account's own text (its READING line), or undefined for an account that has none. */
 	parseReaderLine(account: string): { ok: boolean } | undefined;
 	/** ledger_view's text: the thread's record as code keeps it, and JEV's sections after it when its filing is switched on. */
@@ -594,6 +594,12 @@ export type LiveLedgerOptions = {
 	settingsFile?: string;
 	/** Sends one request to the JEV broker; default the module's own fetch with its 30-second timeout. */
 	post?: Post;
+	/**
+	 * The other thread a conversation belongs to (threads.ts), as bash gets it in PI_SESSION_ID; a conversation with none
+	 * is the store's own thread, named by the store's folder. Live Ledger 0.6.15 reads what that thread's shared workspace
+	 * saved before Dec 10, 2026 by this name.
+	 */
+	threadOf?: (conversationId: number) => string | undefined;
 	/** Where a newly installed module copy is copied before it is loaded in place; default `~/.local/state/live-ledger/loaded`. */
 	loadedCopies?: string;
 };
@@ -1560,7 +1566,11 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 					context.abortSignal?.throwIfAborted();
 					log(`live ledger: the deliverables were not read for the readback list: ${message(error)}`);
 				}
-				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths(), lens, work });
+				// The thread's own name, so the list carries what its shared workspace saved (Ryan, Dec 11, 2026, thread 88ac3fb1:
+				// "wire workspace objects into the readback list … everything i touched in the workspace"). A module older than
+				// 0.6.15 does not read it.
+				const thread = options.threadOf?.(Number(api.conversationId)) ?? basename(storeDir);
+				const documents = module.documentsFromRecord(ledger, { messages, after, cwd: options.cwd, file: fileLengths(), lens, work, thread });
 				if (now.jev) {
 					// The retiring path: JEV's own picks follow the record's, each on its own line, when its filing is switched on.
 					try {

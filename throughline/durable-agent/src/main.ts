@@ -163,7 +163,8 @@ const tools = createThroughLineToolsExtension([], toolLink);
 // around one. Absent, switched off or unusable, the agent runs as it does without it and says why.
 // PI_LIVE_LEDGER_SETTINGS names another settings file than the one in pi's agent folder, which every running agent
 // reads again whenever it changes: a proof on a throwaway store uses it so that it changes no other agent's settings.
-const liveLedger = await loadLiveLedger({ storeDir, cwd, log, ...(process.env.PI_LIVE_LEDGER_SETTINGS ? { settingsFile: process.env.PI_LIVE_LEDGER_SETTINGS } : {}) });
+// The thread map is declared below; Live Ledger asks it only at a compaction, long after it is loaded.
+const liveLedger = await loadLiveLedger({ storeDir, cwd, log, threadOf: (conversationId) => threads.of(conversationId), ...(process.env.PI_LIVE_LEDGER_SETTINGS ? { settingsFile: process.env.PI_LIVE_LEDGER_SETTINGS } : {}) });
 if (liveLedger.boundary !== undefined) {
 	// Its boundary settings take the place of pi's compaction keys (setup.ts, `boundaryCompaction`); say which set keys that leaves unread.
 	const ignored = ignoredCompactionKeys(settings);

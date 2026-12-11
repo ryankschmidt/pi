@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Message } from "@earendil-works/pi-ai";
@@ -1138,6 +1138,33 @@ test("a compaction lists the files the conversation's open or blocked deliverabl
 	const next = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
 	assert.match(next, new RegExp(`READ ${design.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\| evidence of your open deliverable w1`), next);
 	assert.ok(!next.includes(`READ ${concept}`) && /NAMED EARLIER — [^\n]*Design-Concept\.html \(evidence of your blocked step w1\.1 \(“Layout round”\), no change recorded/.test(next), next);
+});
+
+// Ryan, Dec 11, 2026, 7:52 AM PST, thread 88ac3fb1: "we have not implemented the tie in that you identified from how to wire
+// workspace objects into the readback list … everything i touched in the workspace". The hook names the thread; Live Ledger
+// 0.6.15 reads what that thread's shared workspace saved before Dec 10, 2026 from the workspace's own folder.
+test("a compaction lists what the thread's shared workspace saved: a document kept from the page is read, and the shelf is named on one line", async () => {
+	const w = await world({ settings: { jev: false, keepRecentTokens: 400 } });
+	const saved = join(w.tmp, "saved-here-only");
+	const folder = join(saved, "thread-test");
+	const body = join(folder, "objects", "doc-20261209T044036Z-kmfg.body");
+	mkdirSync(join(folder, "objects"), { recursive: true });
+	writeFileSync(body, "the ask, nine parts");
+	writeFileSync(join(folder, "objects", "doc-20261209T044036Z-kmfg.json"), JSON.stringify({ id: "doc-20261209T044036Z-kmfg", kind: "doc", title: "Ryan's ask, word for word", via: { how: "command" }, made_at: "2026-12-09T04:40:36.087Z" }));
+	writeFileSync(join(folder, "workspace.json"), JSON.stringify({ id: "thread-test", threads: [basename(w.storeDir)], kept: [{ ref: "doc-20261209T044036Z-kmfg", at: "2026-12-09T06:30:00.000Z", via: { how: "page", login: "ryankschmidt@github" }, label: "the ask" }] }));
+	writeFileSync(join(saved, "workspaces.json"), JSON.stringify({ "thread-test": folder }));
+	const before = process.env.SURFACE_SAVED;
+	process.env.SURFACE_SAVED = saved;
+	try {
+		await w.say("Build it.", w.root, OPERATOR);
+		await w.compact();
+	} finally {
+		if (before === undefined) delete process.env.SURFACE_SAVED;
+		else process.env.SURFACE_SAVED = before;
+	}
+	const account = textOf((await w.entries()).findLast((entry) => entry.kind === "pi.compaction")!);
+	assert.ok(account.includes(`READ ${body} | kept on the shared workspace page, signed in as ryankschmidt@github, Dec 8, 2026, 10:30 PM PST; not opened by you so far | 19 characters`), account);
+	assert.ok(account.includes("KEPT IN YOUR WORKSPACE — 1 thing on the shelf of this thread's shared workspace (thread-test)") && account.includes("the ask — doc-20261209T044036Z-kmfg.body, 19 characters; kept on the shared workspace page"), account);
 });
 
 // A program loads Live Ledger at its start (Dec 11, 2026: thread 076a04d0 compacted at 9:06 AM PST with a module older than
