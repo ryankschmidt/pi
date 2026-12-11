@@ -6,12 +6,19 @@
 // version 2.1.290 or newer is required"), while the pinned Claude Code was 2.1.322.
 // The version comes from the same pin the standard prompt is captured from (claude-standard-prompt.ts, the FCCL
 // config's real_targets.claude, which `ryan model list` reports as pinned_claude), so it moves with every pin move and
-// needs no fork edit. The stock file is not edited: the program's model runtime is wrapped, and only a request header
-// that already says `claude-cli/` is changed, so API-key, Bedrock and every other request goes out as Pi sends it.
+// needs no fork edit. The stock file is not edited: the program's model runtime is wrapped. Only a call on a model that
+// speaks Anthropic Messages is given the wrapper's fetch, and in it only a request header that already says `claude-cli/` is
+// changed, so an API-key request goes out as Pi sends it and every other API's call reaches Pi with the caller's options as
+// given. Until Dec 11, 2026 the fetch was added to every model call. An adapter that refuses a custom fetch then failed every
+// call at once: Pi 1.5.2's Google adapter ("Custom fetch is not supported by the Google Generative AI adapter": the only
+// answer in two Gemini conversations, Nov 21 and Dec 4, 2026), and Pi 1.9.1's Amazon Bedrock adapter refuses one the same way.
 import type { FetchFunction, Models } from "@earendil-works/pi-ai";
 
 /** The product prefix of the `user-agent` Pi's Anthropic provider sends as Claude Code. */
 export const CLAUDE_CLI_PREFIX = "claude-cli/";
+
+/** The one API of Pi's whose requests can carry that `user-agent` (packages/ai/src/api/anthropic-messages.ts, the subscription path). */
+const ANTHROPIC_MESSAGES = "anthropic-messages";
 
 /** A version the pin may name: digits and dots, with an optional suffix (`2.1.322`, `2.1.322-beta.1`). */
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -23,7 +30,8 @@ export interface AnnouncedVersion {
 }
 
 /**
- * `models` with every request's `user-agent: claude-cli/<x>` replaced by `claude-cli/<version>`. A `version` that is
+ * `models` with the `user-agent: claude-cli/<x>` of every Anthropic Messages request replaced by `claude-cli/<version>`; a
+ * call on any other API is handed to `models` with its options untouched. A `version` that is
  * not a version (the pinned binary's folder name is not one) leaves `models` unchanged: Pi's own constant is sent, and
  * the log line says so.
  */
@@ -31,8 +39,8 @@ export function withPinnedClaudeCodeVersion(models: Models, version: string): An
 	if (!VERSION.test(version)) {
 		return { models, log: `claude code version: the pin names "${version}", not a version; Pi's built-in version is announced` };
 	}
-	const withFetch = <T extends { fetch?: FetchFunction }>(options: T | undefined): T =>
-		({ ...options, fetch: claudeCliFetch(version, options?.fetch) }) as T;
+	const withFetch = <T extends { fetch?: FetchFunction }>(model: { api: string }, options: T | undefined): T | undefined =>
+		model.api === ANTHROPIC_MESSAGES ? ({ ...options, fetch: claudeCliFetch(version, options?.fetch) } as T) : options;
 	const wrapped: Models = {
 		getProviders: () => models.getProviders(),
 		getProvider: (id) => models.getProvider(id),
@@ -49,13 +57,13 @@ export function withPinnedClaudeCodeVersion(models: Models, version: string): An
 		getAuth: models.getAuth.bind(models),
 		login: (providerId, type, interaction, options) => models.login(providerId, type, interaction, options),
 		logout: (providerId, options) => models.logout(providerId, options),
-		stream: (model, context, options) => models.stream(model, context, withFetch(options)),
-		complete: (model, context, options) => models.complete(model, context, withFetch(options)),
-		streamSimple: (model, context, options) => models.streamSimple(model, context, withFetch(options)),
-		completeSimple: (model, context, options) => models.completeSimple(model, context, withFetch(options)),
-		streamDeferred: (model, handle, options) => models.streamDeferred(model, handle, withFetch(options)),
-		fetchDeferred: (model, handle, options) => models.fetchDeferred(model, handle, withFetch(options)),
-		cancelDeferred: (model, handle, options) => models.cancelDeferred(model, handle, withFetch(options)),
+		stream: (model, context, options) => models.stream(model, context, withFetch(model, options)),
+		complete: (model, context, options) => models.complete(model, context, withFetch(model, options)),
+		streamSimple: (model, context, options) => models.streamSimple(model, context, withFetch(model, options)),
+		completeSimple: (model, context, options) => models.completeSimple(model, context, withFetch(model, options)),
+		streamDeferred: (model, handle, options) => models.streamDeferred(model, handle, withFetch(model, options)),
+		fetchDeferred: (model, handle, options) => models.fetchDeferred(model, handle, withFetch(model, options)),
+		cancelDeferred: (model, handle, options) => models.cancelDeferred(model, handle, withFetch(model, options)),
 		generateImages: (model, context, options) => models.generateImages(model, context, options),
 		classify: (model, context, options) => models.classify(model, context, options),
 	};
@@ -98,7 +106,7 @@ export async function claudeCodeFacts(models: Models, wiring: (models: Models, v
 
 /** The Claude Code version one Claude subscription request through `models` announces, caught by its fetch. */
 async function announcedBy(models: Models): Promise<string | undefined> {
-	const model = models.getModels("anthropic").find((candidate) => candidate.api === "anthropic-messages");
+	const model = models.getModels("anthropic").find((candidate) => candidate.api === ANTHROPIC_MESSAGES);
 	if (model === undefined) throw new Error("Pi's models have no Anthropic Messages model to check the announced version on");
 	let seen: string | undefined;
 	// A token of the subscription's shape (`sk-ant-oat`) takes the provider's Claude Code path; the request is answered
