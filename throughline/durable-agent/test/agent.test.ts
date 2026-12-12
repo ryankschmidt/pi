@@ -1583,3 +1583,40 @@ test("the RPC program, started as T3 Code starts it: Ryan's comment on a quoted 
 	assert.equal((await rpc.send({ type: "get_last_assistant_text" })).data?.text, "done");
 	assert.equal(await rpc.end(), 0, rpc.stderr());
 });
+
+// On Dec 12, 2026 most of Ryan's threads ended their turns with "Provider error: fetch failed: other side closed
+// (UND_ERR_SOCKET)" under a finished answer. A model request had failed on a closed connection, the program had retried
+// it within seconds and the turn had finished; but T3 Code keeps a failed request as its turn's failure until Pi's
+// `auto_retry_end` says the retry succeeded, and this program never sent one.
+test("the RPC program says so when a failed model request is retried and answers, so T3 Code does not end a finished turn as failed", { timeout: 120_000 }, async () => {
+	let requests = 0;
+	const server = createServer((req, res) => {
+		if (req.method !== "POST") {
+			res.writeHead(404).end();
+			return;
+		}
+		req.resume();
+		req.on("end", () => {
+			requests += 1;
+			// The first request's connection is closed with no answer, as the provider broker's was.
+			if (requests === 1) return void req.socket.destroy();
+			const chunk = (body: object) => `data: ${JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 0, model: "echo", ...body })}\n\n`;
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(chunk({ choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: null }] }));
+			res.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }));
+			res.end("data: [DONE]\n\n");
+		});
+	});
+	servers.push(server);
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const rpc = layout((server.address() as AddressInfo).port, { images: "none" }).startRpc();
+	assert.equal((await rpc.send({ type: "set_model", provider: "local", modelId: "echo" })).success, true, rpc.stderr());
+	const recovered = rpc.until("auto_retry_end");
+	const settled = rpc.until("agent_settled");
+	assert.deepEqual((await rpc.send({ type: "prompt", message: "Say done." })).data, { disposition: "started" }, rpc.stderr());
+	assert.deepEqual(await recovered, { type: "auto_retry_end", success: true, attempt: 1 }, "the recovery is announced before the turn settles");
+	await settled;
+	assert.ok(requests >= 2, `the failed request was retried: ${requests} request(s)`);
+	assert.equal((await rpc.send({ type: "get_last_assistant_text" })).data?.text, "done");
+	assert.equal(await rpc.end(), 0, rpc.stderr());
+});

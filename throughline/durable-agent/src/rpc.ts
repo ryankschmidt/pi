@@ -329,12 +329,19 @@ async function session(): Promise<void> {
 	let stream: { blocks: { type: string; sent: number; ended: boolean }[] } | undefined;
 	const messages: Json[] = [];
 	let compacting = false;
+	/**
+	 * Model requests of the current run that ended in an error and have not been followed by an answer yet. The program
+	 * retries such a request by itself; T3 Code keeps a failed request as its turn's failure until Pi's `auto_retry_end`
+	 * says the retry succeeded, and without it a turn that recovered and finished is shown as failed with the error.
+	 */
+	let failedRequests = 0;
 
 	/** Forget what was remembered of the conversation followed until now (an engine start, a fork, another session). */
 	const resetView = () => {
 		lastEntry = 0;
 		running = false;
 		compacting = false;
+		failedRequests = 0;
 		stream = undefined;
 		messages.length = 0;
 		callArgs.clear();
@@ -399,6 +406,12 @@ async function session(): Promise<void> {
 				stream = undefined;
 				for (const part of message.content ?? []) if (part.type === "toolCall") callArgs.set(part.id, { name: part.name, args: part.arguments ?? {} });
 				out({ type: "message_end", message });
+				if (message.stopReason === "error") failedRequests += 1;
+				else if (failedRequests > 0 && message.stopReason !== "aborted") {
+					// The retried request answered: the earlier error is no longer this turn's failure.
+					out({ type: "auto_retry_end", success: true, attempt: failedRequests });
+					failedRequests = 0;
+				}
 			} else if (message.role === "toolResult") {
 				messages.push(message);
 				startCall(message.toolCallId, message.toolName);
@@ -425,6 +438,7 @@ async function session(): Promise<void> {
 		const live = (next.docs["pi.live"] ?? {}) as Json;
 		if (live.run !== undefined && !running) {
 			running = true;
+			failedRequests = 0;
 			out({ type: "agent_start" });
 			out({ type: "turn_start" });
 		}
