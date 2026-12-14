@@ -505,6 +505,28 @@ test("work_create naming a recorded message takes it over, and work_update can a
 	} finally { await w.harness.close(context); }
 });
 
+test("a second outcome from one message preserves the first outcome and its steps after work_update", async () => {
+	const w = await owedWorld();
+	try {
+		const source = async () => Number((await w.root.entries({}, 50, undefined, context)).items.find((entry) => UserEntry.is(entry))!.id);
+		w.faux.setResponses([
+			async () => fauxAssistantMessage(fauxToolCall("work_update", { id: Object.keys((await w.doc()).items)[0]!, revision: 1, status: "open", progress: "In progress", title: "Directions", deliverable: "Apply the instruction.", steps: [{title:"Check", deliverable:"Compare the next result."}] }), { stopReason: "toolUse" }),
+			async () => fauxAssistantMessage(fauxToolCall("work_create", { title: "Video", deliverable: "Direct a song.", source: {entryId: await source(), quote:"direct a song"} }), { stopReason:"toolUse" }),
+			fauxAssistantMessage("Both recorded."),
+		]);
+		const a = await w.send("Apply the instruction and direct a song.");
+		await w.settle(a);
+		const items = (await w.doc()).items;
+		const root = `m${Number(a)}`;
+		assert.equal(items[root]!.title, "Directions");
+		assert.equal(items[root + ".1"]!.parent, root);
+		const other = Object.values(items).find((item) => item.title === "Video");
+		assert.equal(other?.parent, null);
+		assert.equal(other?.source?.entryId, items[root]!.source?.entryId);
+		assert.equal(other?.source?.quote, "direct a song");
+	} finally { await w.harness.close(context); }
+});
+
 test("an answer that leaves a recorded message untouched goes on once, naming it; the next answer ends the run", async () => {
 	const w = await owedWorld();
 	try {
