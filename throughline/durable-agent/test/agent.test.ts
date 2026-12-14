@@ -1178,6 +1178,8 @@ async function jevEndpoint(silent = false) {
 	return { states, port: (server.address() as AddressInfo).port };
 }
 
+const unansweredOnboarding = /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\. Read each document on the readback list in full\. What jumps out at you, and how does it map to your work\? Read “Choose the Strongest Design for the Outcome Requested” in full too\. What jumps out at you about it\?/;
+
 test("with Live Ledger's module pinned, the real program folds each run, writes the thread's file, compacts with the account, asks what jumps out, and a rewind adds no Live Ledger message", { timeout: 120_000 }, async () => {
 	const jev = await jevEndpoint();
 	const long = `Here is what I found. ${"The store keeps every entry and each one has a number. ".repeat(40)}`;
@@ -1253,7 +1255,7 @@ test("with Live Ledger's module pinned, the real program folds each run, writes 
 	assert.deepEqual(inputLines.map((line) => given[0]!.facts[`E${line.id}`]?.speaker), ["ryan", "system", "ryan", "system"], "the two untouched human requests also produce system deliverable reminders, never extra Ryan messages");
 	assert.deepEqual(inputLines.filter((line) => given[0]!.facts[`E${line.id}`]?.speaker === "ryan").map((line) => line.message!.content), ["List the files in the store folder and say which is the largest.", "Show me the ledger before you go on."]);
 	const second = await say("Carry on from where you left off.", "l3");
-	assert.match(lastUser(second.firstRequest), /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\. In his words: “Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\./);
+	assert.match(lastUser(second.firstRequest), unansweredOnboarding);
 	assert.ok(!(await storedUserTexts(program)).some((text) => text.includes("[live ledger]")), "the ask is stored nowhere");
 	assert.ok(file().lastAccount?.includes("LIVE LEDGER ACCOUNT v1 ·"));
 
@@ -1401,7 +1403,7 @@ test("by default the real program asks JEV nothing: each run is recorded by code
 	assert.equal(given.length, 1);
 	assert.deepEqual(given[0]!.lines.filter((line) => line.message?.role === "user").map((line) => given[0]!.facts[`E${line.id}`]), [{ speaker: "agent-sent", from: "thread 708f03b5" }, { speaker: "system", from: "deliverables" }, { speaker: "ryan", from: null }, { speaker: "system", from: "deliverables" }]);
 	const resumed = await say("Carry on from where you left off.", "d3", ryan, 3);
-	assert.match(userTexts(resumed).at(-1) ?? "", /\[live ledger\] Ryan's two questions at the end of the account have no answer from you yet\. In his words: “Your context was compacted\. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding\. First, read “Your Defensible Design Sucks” lens in full\. What jumps out at you about it\?/);
+	assert.match(userTexts(resumed).at(-1) ?? "", unansweredOnboarding);
 	assert.equal(jev.states.length, 0, "nor at the compaction, nor for the answer after it");
 	assert.doesNotMatch(program.stderr(), /live ledger unavailable|live ledger:/, program.stderr());
 	await stop(program);
