@@ -318,7 +318,7 @@ export const DEFAULT_SETTINGS: LiveLedgerSettings = {
 	shapes: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/shape-adapter/corpus"),
 	corrections: join(VAULT, "00_Core/Architecture/Intent-Layer/foundation/calibration-adapter/corpus"),
 	lenses: LENSES,
-	designDocument: join(LENSES, "Lens-Your-Defensible-Design-Sucks-Antidote-Principles-Opus-5-5-2026-11-07.md"),
+	designDocument: join(LENSES, "Lens-Choose-the-Strongest-Design-for-the-Outcome-Requested-Opus-5-5-2026-11-07.md"),
 	jevBroker: null,
 	jev: false,
 	reader: join(homedir(), "core-root/src/tools/handoff-reader/dist/handoff-reader.js"),
@@ -508,7 +508,7 @@ function keepWorkingTask(keep: (input: KeepWorking, runtime: KeepRuntime, contex
  * runs again, and you go back to that message then."). Chosen by an agent, not dictated by Ryan (Linear WCC-462, WCC-497).
  */
 const keepWorkingWords = (): string =>
-	"[live ledger] Your answer is saved, and every tool runs again. Go back now to what this compaction interrupted: the work you were doing or the message you had just been sent.";
+	"[live ledger] Your answer is saved. Tools are available again. Resume the outcome Ryan asked for, not a plan your reflection ruled out. Check his original words and later changes against the next step. If you found a material conflict, withdraw the affected proposal and any request to approve it. Keep the useful work. Adopt the strongest alternative or investigate until you find one. Within your authority, change the work and test it against the failure before you ask for approval. Show what changed and what remains unproved. If the plan still serves the outcome, continue from the first unfinished step. Honor any hold or stop.";
 /** The sender stored with that message: the program, never a person. Live Ledger lists it as the system's. */
 const KEEP_WORKING_SENDER: SubmitSender = { by: "system", source: "live-ledger", threadId: null, scheduledTaskId: null, messageId: null };
 /** How that sender record's request id begins; the compaction's entry follows. */
@@ -1770,7 +1770,7 @@ function build(module: LedgerModule, current: () => LiveLedgerSettings, options:
 				// person again, behind a lead-in that says whose they are. He approved the redesign of the message that day
 				// ("I approve your revised system prompt append and post-compacting message live ledger edits. please ship
 				// both"); its opening tells the agent that the two questions are his and that this program delivers them.
-				return "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”";
+				return "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. Read each document on the readback list in full. What jumps out at you, and how does it map to your work? Read “Choose the Strongest Design for the Outcome Requested” in full too. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?";
 			}
 			const boundary = ledger.boundaries.at(-1);
 			if (boundary !== undefined && boundary.entry === Number(compaction.id) && boundary.secondAsk === "due" && boundary.dueAt !== null && !answeredAfter(boundary.dueAt)) {

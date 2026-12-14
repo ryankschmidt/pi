@@ -168,7 +168,7 @@ test("(d, e) a compaction carries Live Ledger's account, no model writes a summa
 	// (e) The next request ends with the ask; it is in no stored entry; a 400-character answer ends it.
 	const asked = w.requests.length;
 	await w.say("carry on");
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. Read each document on the readback list in full. What jumps out at you, and how does it map to your work? Read “Choose the Strongest Design for the Outcome Requested” in full too. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	for (const entry of await w.entries()) assert.ok(!textOf(entry).includes("[live ledger]"), `entry ${Number(entry.id)} holds the ask`);
 	const next = w.requests.length;
 	await w.say("and now the smallest");
@@ -211,7 +211,7 @@ const readsPastTheLine = (w: World, answer: string = LONG): void => {
 	for (let i = 0; i < 8; i++) w.script.push((transcript) => (lastText(transcript.messages).startsWith("[live ledger]") ? fauxAssistantMessage(answer) : fauxAssistantMessage(fauxToolCall("read", { path: big }), { stopReason: "toolUse" })));
 };
 const ASKED = "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. ";
-const KEEP_WORKING = "[live ledger] Your answer is saved, and every tool runs again. Go back now to what this compaction interrupted: the work you were doing or the message you had just been sent.";
+const KEEP_WORKING = "[live ledger] Your answer is saved. Tools are available again. Resume the outcome Ryan asked for, not a plan your reflection ruled out. Check his original words and later changes against the next step. If you found a material conflict, withdraw the affected proposal and any request to approve it. Keep the useful work. Adopt the strongest alternative or investigate until you find one. Within your authority, change the work and test it against the failure before you ask for approval. Show what changed and what remains unproved. If the plan still serves the outcome, continue from the first unfinished step. Honor any hold or stop.";
 
 // Ryan, Nov 30, 2026, thread 708f03b5: "If it's automatic compacting, we can keep trying where the agent keeps moving and doesn't have to stop."
 test("after an automatic compaction the answer to the onboarding question does not end the run: it goes on once, on a message recorded as the system's", async () => {
@@ -1250,7 +1250,7 @@ test("by default a compaction carries the note first, Ryan's last message whole,
 	const asked = w.requests.length;
 	w.script.push(() => fauxAssistantMessage(fauxToolCall("read", { path: lens }), { stopReason: "toolUse" }), () => fauxAssistantMessage(fauxToolCall("read", { path: order }), { stopReason: "toolUse" }));
 	await w.say("carry on", w.root, OPERATOR);
-	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. In his words: “Your context was compacted. You need to restore the high fidelity context you lost by doing this gated post boundary onboarding. First, read “Your Defensible Design Sucks” lens in full. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?”");
+	assert.equal(lastText(w.requests[asked]!), "[live ledger] Ryan's two questions at the end of the account have no answer from you yet. Read each document on the readback list in full. What jumps out at you, and how does it map to your work? Read “Choose the Strongest Design for the Outcome Requested” in full too. What jumps out at you about it? Do you notice anything defensible in your work or your environment, and what's the strongest design choice for each, measured against the words I used to ask for it?");
 	const boundary = (await w.doc()).boundaries.at(-1)! as unknown as { entry: number; byLiveLedger: boolean; secondAsk: string; reading: { path: string; read: boolean }[]; reader: { ok: boolean; turns: number; folder: string; from: number | null }; answer: { asked: boolean; ownWords: number | null } };
 	assert.deepEqual([boundary.entry, boundary.byLiveLedger, boundary.secondAsk], [Number(compaction.id), true, "none"]);
 	assert.deepEqual(boundary.reading.map((listed) => [listed.path, listed.read]), [[lens, true], [order, true]], "the record of which listed documents were opened");
