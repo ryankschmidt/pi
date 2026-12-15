@@ -264,7 +264,7 @@ test("the shipped agent-instruments module loads beside a stand-in ask-jev: eigh
 });
 
 test("the program loads the tool modules the features manifest names, each from its own Ship Warden folder", () => {
-	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")], ["image-notes", join(homedir(), "core-root/src/tools/image-notes")], ["work-record", join(homedir(), "core-root/src/tools/work-record")]]);
+	assert.deepEqual(TOOL_FEATURES.map((feature) => [feature.id, feature.folder]), [["agent-instruments", join(homedir(), "core-root/src/tools/agent-instruments")], ["ask-jev", join(homedir(), "core-root/src/tools/ask-jev")], ["image-notes", join(homedir(), "core-root/src/tools/image-notes")], ["conversation-index", join(homedir(), "core-root/src/tools/conversation-index")]]);
 });
 
 test("hooks from shipped components: only modules that offer them get a hook; the run-end task is defined in every form of the extension; a run's entries become plain steps", async () => {
@@ -279,7 +279,7 @@ test("hooks from shipped components: only modules that offer them get a hook; th
 	const withoutHooks = pinned();
 	writeModule(join(withoutHooks, "plain"), [tool("plain_read", { readOnly: true })]);
 	assert.equal((await loadToolModules("/work", { dir: withoutHooks })).extension.hooks?.length ?? 0, 0, "no module with hooks, no hook");
-	// A component may offer only a hook (work-record's run-end feed): it loads with no tools and its hook is installed.
+	// A component may offer only a hook (conversation-index's run-end feed): it loads with no tools and its hook is installed.
 	const hookOnly = pinned();
 	writeModule(join(hookOnly, "plain"), [tool("plain_read", { readOnly: true })]);
 	mkdirSync(join(hookOnly, "feeder"), { recursive: true });

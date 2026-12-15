@@ -718,6 +718,8 @@ test("without FCCL config the real program resolves Claude on PATH and still put
 	const setup = layout(model.port, { images: "none", claudeModel: true });
 	const config = join(setup.claude.home, ".local/state/ryan/fccl/static-shim-config.json");
 	rmSync(config);
+	// Exercise fresh capture even when the temporary HOME and the resolved PATH symlink share the same real path.
+	rmSync(setup.claude.recordPath);
 	const bin = join(setup.root, "bin"); mkdirSync(bin);
 	symlinkSync(setup.claude.claudeBin, join(bin, "claude"));
 	const program = setup.start({ PATH: `${bin}:/usr/bin:/bin` });
