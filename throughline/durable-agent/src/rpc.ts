@@ -22,6 +22,8 @@
 // own session file.
 
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { pickerResponse } from "./skill-policy.ts";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -100,10 +102,15 @@ const flag = (name: string): string | undefined => {
 };
 const isRpc = flag("--mode") === "rpc";
 // Not an agent session: a version or login question, a one-answer print, or a short RPC run with no session (T3 Code's
-// model list and its title and commit-message text). Stock Pi answers these unchanged; nothing here needs to be durable.
+// model list and its title and commit-message text). Only skill discovery needs the same exclusions as Durable.
 if (!isRpc || argv.includes("--no-session")) {
-	const child = spawn(NODE, [stockPi(), ...argv], { stdio: "inherit" });
-	child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+	const child = spawn(NODE, [stockPi(), ...argv], { stdio: ["inherit", isRpc ? "pipe" : "inherit", "inherit"] });
+	if (child.stdout) {
+		const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+		lines.on("line", line => { if (!process.stdout.write(`${pickerResponse(line)}\n`)) lines.pause(); });
+		process.stdout.on("drain", () => lines.resume());
+	}
+	child.on("close", (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
 	for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
 } else {
 	await session();
