@@ -29,6 +29,7 @@ import { claudeCodeFacts, withPinnedClaudeCodeVersion } from "./claude-code-vers
 import { claudeStandardPromptAtStart } from "./claude-standard-prompt.ts";
 import { SEARCH_HISTORY_TOOL } from "./history.ts";
 import { createHistoryExtension } from "./history-tool.ts";
+import { checkSkills } from "./skill-request.ts";
 import { checkComponents, loadedAtStart } from "./component-check.ts";
 import { configureHttp } from "./http.ts";
 import { loadImageTools, NO_IMAGE_TOOLS, READ_ONLY_IMAGE_TOOLS } from "./image-tools.ts";
@@ -74,6 +75,7 @@ const parsed = (() => {
 				"runtime-mode": { type: "string" },
 				"carry-from": { type: "string" },
 				"check-components": { type: "boolean" },
+				"check-skills": { type: "boolean" },
 				"read-store": { type: "string" },
 				"read-work": { type: "string" },
 				conversation: { type: "string" },
@@ -108,6 +110,13 @@ if (values["read-owed"] !== undefined) process.exit(await owedReadCommand({ ...v
 // version a Claude subscription request of this program announces, found by sending one request through the same
 // models and wiring the program hands the harness (below), caught before it leaves the machine; the build record takes
 // it from here (build.ts), and `ryan model check` reads it there.
+if (values["check-skills"]) {
+	const folder = resolve(values.cwd ?? process.cwd());
+	const { skills, decisions } = new AgentResources(SettingsManager.create(folder), folder).folder();
+	const result = checkSkills(skills, decisions ?? []);
+	await new Promise<void>(done => process.stdout.write(`${JSON.stringify({ commit: BUILD?.commit, folder, ...result })}\n`, () => done()));
+	process.exit(result.ok ? 0 : 1);
+}
 if (values["check-components"]) {
 	const result = await checkComponents(resolve(values.cwd ?? process.cwd()));
 	// One Code Mode script in this program's own sandbox: a build that cannot run one is refused here (codemode-sandbox.ts).

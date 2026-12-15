@@ -228,7 +228,7 @@ function claudeHome(root: string) {
 
 /** The program copied as an install lays it out, a pi agent folder pointing at the endpoint, and a working folder. */
 function layout(port: number, options: { images: Images; sameNamedShowMe?: boolean; claudeModel?: boolean; claudeApiKey?: string; agentId?: string; liveLedger?: { jevPort: number; jev?: boolean }; toolModules?: Record<string, string>; entry?: string }) {
-	const root = mkdtempSync(join(tmpdir(), "durable-agent-real-"));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "durable-agent-real-")));
 	roots.push(root);
 	const programDir = join(root, "throughline/durable-agent");
 	const built = process.env.DURABLE_AGENT_TEST_ENTRY;
@@ -268,6 +268,9 @@ function layout(port: number, options: { images: Images; sameNamedShowMe?: boole
 	mkdirSync(dirname(showMe), { recursive: true });
 	if (existsSync(showMeSource)) cpSync(showMeSource, showMe);
 	else writeFileSync(showMe, "---\nname: show-me\ndescription: Show the current work.\ndisable-model-invocation: true\n---\nShow $ARGUMENTS as one visual.\n");
+	const showMeOwner = join(root, "home/core-root/vault/01_Projects/workbench/tools/show-me/show-me.md");
+	mkdirSync(dirname(showMeOwner), { recursive: true });
+	cpSync(showMe, showMeOwner);
 	// From source the program needs the fork's node_modules; the built program needs none, and gets none.
 	if (built === undefined) {
 		let up = AGENT_DIR;
@@ -549,10 +552,52 @@ test("show-me is listed as a command with the read-first rule, with pi's setting
 	assert.match(commands, /<name>show-me<\/name>/);
 	assert.ok(commands.includes(`<location>${setup.showMe}</location>`), "the shipped show-me file is the listed location");
 	assert.match(system, /read that file with read before anything else[\s\S]*where the file says \$ARGUMENTS, use that text/);
-	assert.match(system, /<available_skills>[\s\S]*<name>other<\/name>/, "model-callable skills are listed as before");
+	assert.doesNotMatch(system, /<name>other<\/name>/, "an unknown skill is not suggested by default");
 	// ThroughLine's skill picker inserts $<name>; the rule names that form so a picked skill is read first like a typed command.
 	assert.match(system, /or names one as \$<name>, the form ThroughLine's skill picker inserts,[\s\S]*read that file with read before anything else/);
 	assert.equal(userTexts(model.bodies[0] as RequestBody).at(-1), "/show-me the next step", "the command reaches the model as typed");
+	await stop(program);
+});
+
+test("skills reaching the provider: ordinary commit breakdown, deliberate picker request, drift and retirement", { timeout: 60_000 }, async () => {
+	const model = await modelEndpoint(() => ({ text: "ok" }));
+	const setup = layout(model.port, { images: "none" });
+	const root = join(setup.root, "home/core-root");
+	const shared = join(root, "src/skills");
+	for (const name of ["provider-version-pin", "strategic-prompt-advisor", "plan-pipeline", "design-concept", "using-sp", "writing-plans"]) {
+		for (const dir of [shared, join(root, "vault/01_Projects/workbench/skills")]) {
+			mkdirSync(join(dir, name), { recursive: true });
+			writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Use whenever planning.\n---\n${name === "design-concept" ? dir : name}\n`);
+		}
+	}
+	writeFileSync(join(setup.root, "pi-agent/settings.json"), JSON.stringify({ skills: [shared] }));
+	const program = setup.start();
+	// Dec 15, typography E497; Dec 8, remix E678. Neither requested the old planning stack.
+	const cases = [
+		["Break this work down into incremental commits on top of each other. We dont want anything too small, but we dont want one mega commit either. We want to prioritize each commit shipping incremental work that is reviewable.", ""],
+		["ok yes, run $strategic-prompt-advisor  and write this prompt to a fresh opus", "strategic-prompt-advisor"],
+		["Break this work down into incremental commits on top of each other. We dont want anything too small, but we dont want one mega commit either. We want to prioritize each commit shipping incremental shipping incremental work that is reviewable.", ""],
+		["/skill:plan-pipeline validate a REC handoff", "plan-pipeline"],
+		["Discuss `/skill:plan-pipeline` without running it. $writing-plans", ""],
+	] as const;
+	for (const [i, [question, command]] of cases.entries()) {
+		assert.equal(await turn(program, question, `scope-${i}`), "done", program.stderr());
+		const body = model.bodies.at(-1)!;
+		const system = systemText(body);
+		assert.equal(userTexts(body).at(-1), question);
+		assert.match(system, /<available_skills>[\s\S]*<name>provider-version-pin<\/name>/);
+		assert.doesNotMatch(system, /<name>(?:writing-plans|using-sp|design-concept)<\/name>|Use whenever planning/);
+		for (const name of ["strategic-prompt-advisor", "plan-pipeline"]) {
+			assert.equal(system.includes(`<location>${join(shared, name, "SKILL.md")}</location>`), name === command, `${i}: ${name}`);
+		}
+	}
+	const body = "---\nname: provider-version-pin\ndescription: Pin.\n---\nRevised.\n";
+	writeFileSync(join(root, "vault/01_Projects/workbench/skills/provider-version-pin/SKILL.md"), body);
+	assert.equal(await turn(program, "run $provider-version-pin", "stale"), "done");
+	assert.doesNotMatch(systemText(model.bodies.at(-1)!), /<name>provider-version-pin<\/name>/);
+	writeFileSync(join(shared, "provider-version-pin/SKILL.md"), body);
+	assert.equal(await turn(program, "run $provider-version-pin", "restored"), "done");
+	assert.match(systemText(model.bodies.at(-1)!), /<name>provider-version-pin<\/name>/);
 	await stop(program);
 });
 

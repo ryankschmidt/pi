@@ -9,7 +9,6 @@ import { dirname, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
-	formatSkillsForPrompt,
 	getAgentDir,
 	getDocsPath,
 	getExamplesPath,
@@ -24,6 +23,8 @@ import {
 import {
 	createRegistry,
 	defineExtension,
+	GenerationTask,
+	hook,
 	type EnvTarget,
 	type Extension,
 	type HarnessSettings,
@@ -36,6 +37,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createBashTool, createEditTool, createReadTool, createWriteTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { forChildren } from "./built-env.ts";
 import { packageFilesDir, SHIPPED_SHOW_ME, SHIPPED_SHOW_ME_SKILL } from "./shipped.ts";
+import { catalog, selectForRequest, skillSection } from "./skill-request.ts";
 import { createWorkExtension } from "./work.ts";
 
 export { ModelRuntime, SettingsManager };
@@ -205,7 +207,16 @@ export function harnessSettings(settings: SettingsManager, boundary?: BoundarySe
 }
 
 /** What the prompt and the skill commands read for one working folder: its context files and skills. */
-export type FolderResources = { contextFiles: { path: string; content: string }[]; skills: Skill[] };
+export type FolderResources = { contextFiles: { path: string; content: string }[]; skills: Skill[]; decisions?: ReturnType<typeof catalog>["decisions"]; changed?: () => boolean };
+
+// Check revisions at request boundaries. Re-hash only when a managed body changes, including a
+// previously mismatched source becoming identical again after the installer finishes.
+function revision(path: string) {
+	try {
+		const s = statSync(path, { bigint: true });
+		return [s.ino, s.ctimeNs, s.size].join(":");
+	} catch { return undefined; }
+}
 
 /**
  * Skills Ship Warden ships beside the program (show-me), so the skill commands ThroughLine's menu offers are listed for
@@ -218,7 +229,7 @@ if (existsSync(join(SHIPPED_SHOW_ME, "dist/cli.js"))) process.env.SHOW_ME_HOME =
 
 /**
  * Pi's resources for the program: the global APPEND_SYSTEM.md, refreshed at request time, and each folder's context files and skills,
- * loaded once per folder as pi does at startup. The prompt and skill-command submission share one copy.
+ * cached per folder until a managed skill revision changes. Context files retain startup semantics.
  */
 export class AgentResources {
 	readonly #settings: SettingsManager;
@@ -239,16 +250,19 @@ export class AgentResources {
 	/** Context files and skills of a working folder; the program's own folder when none is given. */
 	folder(cwd: string = this.#fallbackCwd): FolderResources {
 		let found = this.#folders.get(cwd);
-		if (found === undefined) {
+		if (found === undefined || found.changed?.()) {
 			const agentDir = getAgentDir();
 			// Pi's loader keeps the first skill of a name, so the pinned ones are loaded on their own and replace same-named others.
 			const shipped = SHIPPED_SKILLS.filter((file) => existsSync(file));
 			const pinned = shipped.length > 0 ? loadSkills({ cwd, agentDir, skillPaths: shipped, includeDefaults: false }).skills : [];
 			const pinnedNames = new Set(pinned.map((skill) => skill.name));
 			const others = loadSkills({ cwd, agentDir, skillPaths: this.#settings.getSkillPaths(), includeDefaults: true }).skills;
+			const selected = catalog([...others.filter((skill) => !pinnedNames.has(skill.name)), ...pinned]);
+			const watched = selected.decisions.flatMap(d => d.source ? [d.source, d.path] : []).map(path => ({ path, stamp: revision(path) }));
 			found = {
-				contextFiles: loadProjectContextFiles({ cwd, agentDir }),
-				skills: [...others.filter((skill) => !pinnedNames.has(skill.name)), ...pinned],
+				contextFiles: found?.contextFiles ?? loadProjectContextFiles({ cwd, agentDir }),
+				...selected,
+				changed: () => watched.some(f => revision(f.path) !== f.stamp),
 			};
 			this.#folders.set(cwd, found);
 		}
@@ -313,33 +327,6 @@ const DOCS = `Pi and Pi Durable documentation (read when working on the Pi harne
 - Before changing the harness or Pi Durable, read the relevant docs and examples in full, following related cross-references.
 - This agent runs on Pi Durable, not interactive pi: interactive pi's TUI, keybindings and themes do not apply to it.`;
 
-// Skill commands are ordinary text: the user's message is stored as typed, and the model opens the named skill's file
-// with read, so its body is a stored tool result of the run the message started. Stock pi's skill list leaves out
-// command-only skills (disable-model-invocation), so they are listed here with the rule that reads them.
-function commandsText(skills: readonly Skill[]): string {
-	const commands = skills.filter((skill) => skill.disableModelInvocation);
-	const lines = [
-		"When the user's message begins with /<name> for a command listed below, or /skill:<name> for any listed skill or command, or names one as $<name>, the form ThroughLine's skill picker inserts, read that file with read before anything else and follow it. The rest of the message is its arguments; where the file says $ARGUMENTS, use that text.",
-	];
-	if (commands.length > 0) {
-		lines.push("", "<available_commands>");
-		for (const command of commands) {
-			lines.push(
-				"  <command>",
-				`    <name>${escapeXml(command.name)}</name>`,
-				`    <description>${escapeXml(command.description)}</description>`,
-				`    <location>${escapeXml(command.filePath)}</location>`,
-				"  </command>",
-			);
-		}
-		lines.push("</available_commands>");
-	}
-	return commands.length > 0 || skills.length > 0 ? lines.join("\n") : "";
-}
-
-const escapeXml = (text: string) =>
-	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-
 /** The program's system prompt as one Durable extension: preamble, tools, rules, addendum, context, skills, folder. */
 export function createPiPrompt(
 	resources: AgentResources,
@@ -350,6 +337,7 @@ export function createPiPrompt(
 	const ownTools = (input: PromptInput) => input.agent.tools.map((tool) => tool.name).filter((name) => name in TOOL_LINES);
 	return defineExtension({
 		name: PI_PROMPT_NAME,
+		hooks: [hook(GenerationTask, { beforeRequest: ({ messages }) => ({ messages: selectForRequest(messages) }) })],
 		sections: [
 			section("preamble", () => PREAMBLE, { tag: false }),
 			section("tools", (input) => {
@@ -376,11 +364,7 @@ export function createPiPrompt(
 					...files.map(({ path, content }) => `<project_instructions path="${path}">\n${content}\n</project_instructions>`),
 				].join("\n\n");
 			}),
-			section("skills", (input) => {
-				const skills = resources.folder(resources.cwdOf(input)).skills;
-				const text = [formatSkillsForPrompt(skills, "read").trim(), commandsText(skills)].filter((part) => part.length > 0).join("\n\n");
-				return text.length > 0 ? text : undefined;
-			}),
+			section("skills", (input) => skillSection(resources.folder(resources.cwdOf(input)).skills)),
 			// The old show-me body asks for "the transcript path your system prompt names"; the store folder is that path now, and
 			// show-me asks the agent that owns it for the live branch (owner-read.ts). If the read socket failed, the thread says so.
 			section("transcript", (input) => {
