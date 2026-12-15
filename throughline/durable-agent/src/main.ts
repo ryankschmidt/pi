@@ -276,7 +276,7 @@ if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
 	approvals.readOnly = new Set([...readOnlyTools, ...toolModules.readOnly]);
 	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
-	if (toolModules.hooks.beforeRequest.length + toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: beforeRequest ${toolModules.hooks.beforeRequest.join(", ") || "none"}; afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}`);
+	if (toolModules.hooks.beforeRequest.length + toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}; beforeRequest ${toolModules.hooks.beforeRequest.join(", ") || "none"}`);
 }
 // What this program loaded, as it loaded it: the read socket's status reports it (Interface-Owner-Status.md).
 const loaded = loadedAtStart({
