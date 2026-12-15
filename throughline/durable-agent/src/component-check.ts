@@ -28,7 +28,7 @@ export type ComponentState = {
 	/** sha256 over the files the loader reads, as sorted "path\0hash" lines. */
 	sha256?: string;
 	tools?: string[];
-	/** The hook exports a tool module offers (piAfterTool, piAfterRun), as the program installs them. */
+	/** The hook exports a tool module offers (piBeforeRequest, piAfterTool, piAfterRun), as the program installs them. */
 	hooks?: string[];
 };
 
@@ -130,7 +130,7 @@ async function toolModuleStates(cwd: string): Promise<ComponentState[]> {
 		const dir = toolFolder(entry.module);
 		const module = await toolModule(dir, cwd);
 		const files = typeof module === "string" ? [] : module.files;
-		const hooks = [...(loaded.hooks.afterTool.includes(entry.module) ? ["afterTool"] : []), ...(loaded.hooks.afterRun.includes(entry.module) ? ["afterRun"] : [])];
+		const hooks = [...(loaded.hooks.beforeRequest.includes(entry.module) ? ["beforeRequest"] : []), ...(loaded.hooks.afterTool.includes(entry.module) ? ["afterTool"] : []), ...(loaded.hooks.afterRun.includes(entry.module) ? ["afterRun"] : [])];
 		states.push({ name: entry.module, kind: "tool-module", path: dir, ok: true, sha256: filesHash(dir, files), tools: entry.tools, ...(hooks.length > 0 ? { hooks } : {}) });
 	}
 	for (const { module, reason } of loaded.unavailable) {

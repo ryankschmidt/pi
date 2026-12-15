@@ -272,7 +272,7 @@ test("hooks from shipped components: only modules that offer them get a hook; th
 	writeModule(join(dir, "plain"), [tool("plain_read", { readOnly: true })]);
 	writeModule(join(dir, "seer"), [tool("seer_read", { readOnly: true })], `${moduleSource([tool("seer_read", { readOnly: true })])}export async function piAfterTool() { return undefined; }\nexport async function piAfterRun() {}\n`);
 	const loaded = await loadToolModules("/work", { dir });
-	assert.deepEqual(loaded.hooks, { afterTool: ["seer"], afterRun: ["seer"] });
+	assert.deepEqual(loaded.hooks, { beforeRequest: [], afterTool: ["seer"], afterRun: ["seer"] });
 	assert.equal(loaded.extension.hooks?.length, 2, "one afterTool hook and one afterRun hook for all modules");
 	const none = await loadToolModules("/work", { dir: join(pinned(), "not-there") });
 	for (const form of [loaded.extension, loaded.empty, none.extension]) assert.ok((form.tasks ?? []).some((task) => task.definition.name === AFTER_RUN_TASK), "a store holding the task finds its definition");
@@ -287,7 +287,7 @@ test("hooks from shipped components: only modules that offer them get a hook; th
 	const fed = await loadToolModules("/work", { dir: hookOnly });
 	assert.deepEqual(fed.missing, []);
 	assert.deepEqual(fed.loaded, [{ module: "feeder", tools: [] }, { module: "plain", tools: ["plain_read"] }]);
-	assert.deepEqual(fed.hooks, { afterTool: [], afterRun: ["feeder"] });
+	assert.deepEqual(fed.hooks, { beforeRequest: [], afterTool: [], afterRun: ["feeder"] });
 	assert.deepEqual((fed.extension.tools ?? []).map((entry) => entry.name), ["plain_read"]);
 	const at = Date.UTC(2026, 10, 30, 2, 0, 0);
 	const steps = runSteps([

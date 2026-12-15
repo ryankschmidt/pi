@@ -2,10 +2,11 @@
 // needs no new file in this program. A component offers tools by shipping `pi-tools.mjs` in its folder, exporting
 //   piTools    [{ name, description, parameters (a JSON Schema object), readOnly, deferred? }]
 //   runPiTool  (name, args, { cwd, signal, callId, store, conversation }) => { text, isError? }
-//   (a component that offers only hooks exports neither; it must then export at least one of the two hooks below)
+//   (a component that offers only hooks exports neither; it must then export at least one of the hooks below)
 //   piFiles    (optional) the other files of the component pi-tools.mjs needs, as paths inside its folder
 //   piWatch    (optional) absolute paths outside the folder whose change makes the component's tools out of date
 //              (agent-instruments names the ryan launcher, which every engine install rewrites, for ryan_commands)
+//   piBeforeRequest (optional) (facts, {signal}) => {append:string} | undefined. See request-hooks.ts.
 //   piAfterTool (optional) (call, result, ctx) => { append? } | undefined: text to add to a top-level tool call's result
 //   piAfterRun  (optional) (run, ctx) => unknown: what a finished run did, as plain steps, for the component to record
 // Hooks from shipped components (added Nov 29, 2026, for image-notes): the two hook exports arrive the way tools do, so
@@ -69,6 +70,7 @@ import {
 	type ToolRegistration,
 	ToolTask,
 } from "@earendil-works/pi-durable";
+import { requestHook, type BeforeRequest } from "./request-hooks.ts";
 import { TOOL_FEATURES } from "./shipped.ts";
 
 /** The file a shipped component offers its tools in. */
@@ -128,6 +130,7 @@ export type ToolModule = {
 	/** What an install pins of the component: pi-tools.mjs, then its piFiles. */
 	files: string[];
 	/** Its hook exports, when it offers them. */
+	beforeRequest?: BeforeRequest;
 	afterTool?: AfterTool;
 	afterRun?: AfterRun;
 	/** Absolute paths whose change makes these tools out of date: pi-tools.mjs, its piFiles, then its piWatch. */
@@ -155,7 +158,7 @@ export async function toolModule(dir: string, defaultCwd: string, storeDir?: str
 		// A component may offer hooks and no tools (work-record's run-end feed, Dec 6, 2026); one that offers neither is refused.
 		const hooks = hooksOf(exports);
 		const offersTools = exports.piTools !== undefined || exports.runPiTool !== undefined;
-		if (!offersTools && hooks.afterTool === undefined && hooks.afterRun === undefined) throw new Error("it exports no tools (piTools, runPiTool) and no hooks (piAfterTool, piAfterRun)");
+		if (!offersTools && hooks.beforeRequest === undefined && hooks.afterTool === undefined && hooks.afterRun === undefined) throw new Error("it exports no tools (piTools, runPiTool) and no hooks (piBeforeRequest, piAfterTool, piAfterRun)");
 		const files = [TOOL_MODULE_FILE, ...filesOf(exports, dir)];
 		return { ...(offersTools ? toolsOf(exports, defaultCwd, storeDir) : { tools: [], readOnly: [] }), files, ...hooks, watch: [...files.map((entry) => join(dir, entry)), ...watchOf(exports)] };
 	} catch (error) {
@@ -164,11 +167,12 @@ export async function toolModule(dir: string, defaultCwd: string, storeDir?: str
 }
 
 /** The optional hook exports; a name that is present and not a function breaks the contract. */
-function hooksOf(exports: Record<string, unknown>): { afterTool?: AfterTool; afterRun?: AfterRun } {
-	for (const name of ["piAfterTool", "piAfterRun"]) {
+function hooksOf(exports: Record<string, unknown>): { beforeRequest?: BeforeRequest; afterTool?: AfterTool; afterRun?: AfterRun } {
+	for (const name of ["piBeforeRequest", "piAfterTool", "piAfterRun"]) {
 		if (exports[name] !== undefined && typeof exports[name] !== "function") throw new Error(`${name} is not a function`);
 	}
 	return {
+		...(typeof exports.piBeforeRequest === "function" ? { beforeRequest: exports.piBeforeRequest as BeforeRequest } : {}),
 		...(typeof exports.piAfterTool === "function" ? { afterTool: exports.piAfterTool as AfterTool } : {}),
 		...(typeof exports.piAfterRun === "function" ? { afterRun: exports.piAfterRun as AfterRun } : {}),
 	};
@@ -291,7 +295,7 @@ export type LoadedToolModules = {
 	/** What the start says: one line per unavailable component, or one line when no component is pinned. */
 	missing: string[];
 	/** The components whose hooks are installed, by hook. */
-	hooks: { afterTool: string[]; afterRun: string[] };
+	hooks: { beforeRequest: string[]; afterTool: string[]; afterRun: string[] };
 	/** What `watchToolModules` watches: each loaded module's `watch`, and the pi-tools.mjs of each that did not load. */
 	watched: string[];
 };
@@ -306,13 +310,14 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	// The components the features manifest names, each in its own Tier 2 folder; a test names one folder of stand-ins.
 	const modules = options.dir === undefined ? TOOL_FEATURES.map((feature) => ({ name: feature.id, dir: feature.folder })) : foldersIn(options.dir);
 	if (modules.length === 0) {
-		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, watched: [], missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
+		return { extension: empty, empty, readOnly: [], loaded: [], unavailable: [], hooks: { beforeRequest: [], afterTool: [], afterRun: [] }, watched: [], missing: [`tool modules: none named ${options.dir === undefined ? "in the features manifest" : `at ${options.dir}`}; this agent has only its own tools and ThroughLine's`] };
 	}
 	const owner = new Map<string, string>();
 	const tools: ToolRegistration[] = [];
 	const readOnly: string[] = [];
 	const loaded: LoadedToolModules["loaded"] = [];
 	const unavailable: LoadedToolModules["unavailable"] = [];
+	const beforeRequests: { module: string; run: BeforeRequest }[] = [];
 	const afterTools: { module: string; run: AfterTool }[] = [];
 	const afterRuns: { module: string; run: AfterRun }[] = [];
 	const watched: string[] = [];
@@ -330,6 +335,7 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 			continue;
 		}
 		for (const tool of module.tools) owner.set(tool.name, folder);
+		if (module.beforeRequest) beforeRequests.push({ module: folder, run: module.beforeRequest });
 		if (module.afterTool) afterTools.push({ module: folder, run: module.afterTool });
 		if (module.afterRun) afterRuns.push({ module: folder, run: module.afterRun });
 		tools.push(...module.tools);
@@ -339,13 +345,13 @@ export async function loadToolModules(defaultCwd: string, options: { dir?: strin
 	const missing = unavailable.map(({ module, reason }) => `tool module ${module} unavailable: ${reason}`);
 	const parts = componentHooks(afterTools, afterRuns, defaultCwd, options.storeDir ?? defaultCwd, options.log ?? (() => {}));
 	return {
-		extension: defineExtension({ name: EXTENSION_NAME, tools, tasks: [parts.task], hooks: parts.hooks }),
+		extension: defineExtension({ name: EXTENSION_NAME, tools, tasks: [parts.task], hooks: beforeRequests.length ? [requestHook(beforeRequests, options.log ?? (() => {})), ...parts.hooks] : parts.hooks }),
 		empty,
 		readOnly,
 		loaded,
 		unavailable,
 		missing,
-		hooks: { afterTool: afterTools.map((entry) => entry.module), afterRun: afterRuns.map((entry) => entry.module) },
+		hooks: { beforeRequest: beforeRequests.map((entry) => entry.module), afterTool: afterTools.map((entry) => entry.module), afterRun: afterRuns.map((entry) => entry.module) },
 		watched,
 	};
 }

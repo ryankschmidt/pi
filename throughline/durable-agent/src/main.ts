@@ -14,6 +14,7 @@
 
 // First: in a built program it points the coding agent at its package files before that package loads (built-env.ts).
 import "./built-env.ts";
+import { restoreAstraUpdates } from "./astra-updates.ts";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -139,6 +140,8 @@ try {
 	process.exit(EXIT.failed);
 }
 const models = await ModelRuntime.create();
+const resolveChatModel = models.getModel.bind(models);
+models.getModel = (provider, id) => restoreAstraUpdates(resolveChatModel(provider, id));
 // Before anything is served: a prompt that cannot be had stops the program here, never a Claude turn later.
 const standard = await claudeStandardPromptAtStart((provider, modelId) => models.getModel(provider, modelId)?.api);
 if (!standard.ok) {
@@ -245,7 +248,7 @@ try {
 // that takes one of them is left out and named. Their read-only tools pass approvals like read.
 // Component hooks can do host-side file I/O too. A confined worker receives no unscoped component tools or hooks.
 const toolModules: LoadedToolModules = confinement
-	? { extension: NO_TOOL_MODULES, empty: NO_TOOL_MODULES, readOnly: [], loaded: [], unavailable: [], hooks: { afterTool: [], afterRun: [] }, watched: [], missing: ["execution confinement: unscoped component tools and hooks are not admitted"] }
+	? { extension: NO_TOOL_MODULES, empty: NO_TOOL_MODULES, readOnly: [], loaded: [], unavailable: [], hooks: { beforeRequest: [], afterTool: [], afterRun: [] }, watched: [], missing: ["execution confinement: unscoped component tools and hooks are not admitted"] }
 	: await loadToolModules(cwd, { taken: new Set(registry.snapshot().tools().map(({ tool }) => tool.name)), storeDir, log });
 for (const line of toolModules.missing) log(line);
 // A component shipped again, or a path one names changed (the ryan launcher, which every engine install rewrites): load
@@ -259,7 +262,7 @@ const reloadToolModules = (watched: readonly string[]) =>
 				registry.install(next.extension);
 				approvals.readOnly = new Set([...readOnlyTools, ...next.readOnly]);
 				for (const line of next.missing) log(line);
-				log(`tool modules reloaded after ${changed.join(", ")} changed: ${next.loaded.map((entry) => `${entry.module} (${entry.tools.length} tools)`).join("; ") || "none"}`);
+				log(`tool modules reloaded (beforeRequest: ${next.hooks.beforeRequest.join(", ") || "none"}) after ${changed.join(", ")} changed: ${next.loaded.map((entry) => `${entry.module} (${entry.tools.length} tools)`).join("; ") || "none"}`);
 				reloadToolModules(next.watched);
 			},
 			(error: unknown) => {
@@ -273,7 +276,7 @@ if (toolModules.loaded.length > 0) {
 	registry.install(toolModules.extension);
 	approvals.readOnly = new Set([...readOnlyTools, ...toolModules.readOnly]);
 	log(`tool modules: ${toolModules.loaded.map((entry) => `${entry.module} (${entry.tools.join(", ")})`).join("; ")}`);
-	if (toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}`);
+	if (toolModules.hooks.beforeRequest.length + toolModules.hooks.afterTool.length + toolModules.hooks.afterRun.length > 0) log(`tool module hooks: beforeRequest ${toolModules.hooks.beforeRequest.join(", ") || "none"}; afterTool ${toolModules.hooks.afterTool.join(", ") || "none"}; afterRun ${toolModules.hooks.afterRun.join(", ") || "none"}`);
 }
 // What this program loaded, as it loaded it: the read socket's status reports it (Interface-Owner-Status.md).
 const loaded = loadedAtStart({
